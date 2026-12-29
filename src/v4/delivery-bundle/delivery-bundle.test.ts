@@ -3,11 +3,12 @@ import { mkdtemp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/p
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
-import { probeMedia, type MediaTools } from "../media";
+import { exportMp4, probeMedia, type MediaTools } from "../media";
+import { compileOverlay } from "../overlay/domain";
 import { fingerprint } from "../media/process";
 import { compileSubtitles, compileVoiceTracks, type SubtitleDocument } from "../subtitles";
-import { compileTimeline, setVideoTransition, type TimelineDocument } from "../timeline";
-import { digest, exportDeliveryBundle, verifyDeliveryBundle, type DeliveryBundleRequest } from ".";
+import { compileTimeline, type TimelineDocument } from "../timeline";
+import { digest, exportDeliveryBundle, verifyDeliveryBundle, validateManifest, type DeliveryBundleRequest } from ".";
 
 const tools: MediaTools = { ffmpegPath: process.env.AIVORA_V4_FFMPEG ?? "ffmpeg", ffprobePath: process.env.AIVORA_V4_FFPROBE ?? "ffprobe" };
 const T = 240000;
@@ -78,6 +79,9 @@ beforeAll(async () => {
   for (const [id, color] of [["video", "red"], ["video-alt", "blue"]] as const) {
     const path = join(sourceDir, id + ".mp4"); makeVideo(path, color, 300); pathById.set(id, path);
   }
+  const coded=join(sourceDir,"coded.mov"), overlay=join(sourceDir,"overlay.mp4");
+  ff(["-f","lavfi","-i","nullsrc=s=160x90:r=30:d=2,geq=lum=20+N*2:cb=128:cr=128","-f","lavfi","-i","sine=frequency=300:sample_rate=48000:duration=2","-c:v","libx264","-crf","0","-threads","1","-pix_fmt","yuv420p","-c:a","pcm_f32le",coded]);
+  makeVideo(overlay,"yellow",1230);pathById.set("coded",coded);pathById.set("overlay",overlay);
   for (const [id, hz, seconds] of [["ambient", 200, 2], ["zh-voice", 400, .5], ["en-voice", 600, .5]] as const) {
     const path = join(sourceDir, id + ".wav"); makeAudio(path, hz, seconds); pathById.set(id, path);
   }
@@ -138,14 +142,83 @@ describe("real portable multilingual delivery", () => {
     } finally { await rename(sourceDir + "-offline", sourceDir); }
   }, 120000);
 
+
+  it("bakes a single real retime+dissolve+V2 picture for both languages without burning sidecars or overlay audio",async()=>{
+    const base:TimelineDocument={...format,audioMode:"mixed",tracks:[
+      {id:"v",kind:"video",clips:[
+        {id:"slow",assetId:"coded",sourceInTick:8000,sourceOutTick:128000,timelineStartTick:0,
+          retime:{kind:"speed",num:1,den:2},audio:{participation:"replace"}},
+        {id:"a",assetId:"video",sourceInTick:T/2,sourceOutTick:3*T/2,timelineStartTick:T,audio:{participation:"clean-ambient"}},
+        {id:"b",assetId:"video-alt",sourceInTick:T/2,sourceOutTick:3*T/2,timelineStartTick:2*T,audio:{participation:"clean-ambient"},
+          transitionIn:{kind:"dissolve",frames:4,leftClipId:"a"}},
+      ]},
+      {id:"ambient",kind:"audio",clips:[{id:"background",assetId:"ambient",sourceInTick:0,sourceOutTick:2*T,timelineStartTick:0,audioRole:"ambience",gain:.5}]},
+    ]};
+    const variants=["zh-CN","en-US"].map(language=>{
+      const subtitles:SubtitleDocument={version:1,language,lines:[{id:"slow-caption",beatId:"slow-beat",shotId:"slow",originClipId:"slow",videoAssetId:"coded",sourceInTick:8000,sourceOutTick:128000,sourceText:"慢镜",variants:[{language:"zh-CN",text:"慢镜",revision:0,manual:true},{language:"en-US",text:"Slow shot",revision:0,manual:true}]},{id:"line",beatId:"beat",shotId:"a",originClipId:"a",videoAssetId:"video",
+        sourceInTick:T/2,sourceOutTick:T,sourceText:"你好",variants:[
+          {language:"zh-CN",text:"你好",revision:0,manual:true,voice:{assetId:"zh-voice",sourceInTick:0,sourceOutTick:T/2}},
+          {language:"en-US",text:"Hello",revision:0,manual:true,voice:{assetId:"en-voice",sourceInTick:0,sourceOutTick:T/2}},
+        ]}]};
+      const voices=compileVoiceTracks(subtitles,compileTimeline(base),assets);
+      const plan=compileTimeline({...base,tracks:[...base.tracks,...voices]});
+      const overlay=compileOverlay({version:1,clips:[{id:"pip",assetId:"overlay",sha256:assets.find(s=>s.id==="overlay")!.sha256,
+        kind:"video",sourceInTick:0,sourceOutTick:80000,timelineStartTick:432000,timelineEndTick:512000,
+        width:.25,height:.5,keyframes:[{frameOffset:0,x:.5,y:.25,opacity:1}]}]},plan);
+      return {language,plan,subtitles,overlay};
+    });
+    const request:DeliveryBundleRequest={projectId:"p",episodeId:"composed",revision:9,assets,variants};
+    const output=join(root,"composed-delivery"),manifest=await exportDeliveryBundle(request,resolver,output,tools);
+    expect(manifest.schema).toBe("aivora-multilingual-delivery-v2");expect(manifest.pictures).toHaveLength(1);
+    const picture=manifest.pictures[0]!,proof=picture.basis!;
+    expect(proof.cuts[0]!.retime).toEqual({kind:"speed",num:1,den:2});
+    expect(proof.cuts[0]).toMatchObject({assetId:"coded",sourceInTick:8000,sourceOutTick:128000,outputFrames:30});
+    expect(proof.transitions[0]).toMatchObject({frames:4,startFrame:56,endFrame:60,sourceInTick:88000});
+    expect(proof.overlays[0]).toMatchObject({assetId:"overlay",startFrame:54,endFrame:64,sourceInTick:0,sourceOutTick:80000});
+    expect(picture.basisDigest).toBe(digest(proof));expect(manifest.sources.find(s=>s.id==="coded")).toMatchObject({kind:"video",durationTick:2*T});
+    const decoded=(path:string)=>ff(["-i",path,"-map","0:v:0","-an","-pix_fmt","yuv420p","-c:v","rawvideo","-threads","1","-fps_mode","passthrough","-f","hash","-hash","sha256","pipe:1"]).toString().trim();
+    const master=join(output,picture.videoOnly.path);
+    const standalone=join(root,"composed-direct.mp4");
+    await exportMp4(variants[0]!.plan,resolver,standalone,tools,undefined,{overlay:variants[0]!.overlay});
+    expect(decoded(master)).toBe(decoded(standalone));
+    function pixel(path:string,frame:number,x:number,y:number):number[]{
+      const raw=ff(["-i",path,"-vf",`select=eq(n\\,${frame})`,"-frames:v","1","-pix_fmt","rgb24","-f","rawvideo","pipe:1"]);
+      return [...raw.subarray((y*160+x)*3,(y*160+x)*3+3)];
+    }
+    const slow=ff(["-i",master,"-vf","select=eq(n\\,17)+eq(n\\,18)","-fps_mode","passthrough","-pix_fmt","yuv420p","-f","rawvideo","pipe:1"]);
+    expect(slow.length).toBe(2*160*90*3/2);
+    expect(Math.abs(slow[0]!-38)).toBeLessThanOrEqual(2);expect(Math.abs(slow[160*90*3/2]!-40)).toBeLessThanOrEqual(2);
+    const mid=pixel(master,57,5,5),pip=pixel(master,58,100,45);
+    expect(mid[0]!).toBeGreaterThan(100);expect(mid[2]!).toBeGreaterThan(45);
+    expect(pip[0]!).toBeGreaterThan(150);expect(pip[1]!).toBeGreaterThan(150);expect(pip[2]!).toBeLessThan(65);
+    for(const v of manifest.variants){
+      expect(v.pictureId).toBe(picture.id);expect(decoded(join(output,v.mp4.path))).toBe(decoded(master));
+      expect(v.decodedPictureSha256).toBe(picture.decodedPictureSha256);
+      expect(v.format.frames).toBe(90);expect(v.samples48k).toBe(144000);
+      expect(amplitude(join(output,v.pcmMix.path),1230,1.9,.1)).toBeLessThan(.005);
+    }
+    const zh=manifest.variants[0]!,en=manifest.variants[1]!;
+    expect(amplitude(join(output,zh.pcmMix.path),400,1.1,.2)).toBeGreaterThan(.05);
+    expect(amplitude(join(output,en.pcmMix.path),600,1.1,.2)).toBeGreaterThan(.05);
+    expect(amplitude(join(output,zh.pcmMix.path),600,1.1,.2)).toBeLessThan(.005);
+    expect((await readFile(join(output,zh.srt.path),"utf8"))).toContain("你好");
+    expect((await readFile(join(output,en.ass.path),"utf8"))).toContain("Hello");
+    // Integrity proof checks source bounds even with a recomputed manifest digest.
+    const bad=structuredClone(manifest);const source=bad.sources.find(s=>s.id==="coded")!;
+    source.durationTick=8000;source.video!.frameCount=1;
+    const {manifestDigest:oldDigest,...body}=bad;
+    expect(oldDigest).toBe(manifest.manifestDigest);
+    expect(()=>validateManifest({...body,manifestDigest:digest(body)})).toThrow("原始素材");
+    expect(await verifyDeliveryBundle(output,tools,undefined,manifest.manifestDigest)).toEqual(manifest);
+  },120000);
   it("rejects unsupported, wrong-language finalized voice, changed source, stale subtitles and cancellation", async () => {
     const request = makeRequest();
     const output = join(root, "rejected");
     await expect(exportDeliveryBundle({ ...request, unsupportedFeatures: ["unrepresented effect"] }, resolver, output, tools)).rejects.toThrow("未支持");
     const zh = request.variants[0]!, en = request.variants[1]!;
-    const transitionDoc: TimelineDocument = {...format,audioMode:"native",tracks:[{id:"v",kind:"video",clips:[{id:"a",assetId:"video",sourceInTick:0,sourceOutTick:T,timelineStartTick:0},{id:"b",assetId:"video-alt",sourceInTick:T/2,sourceOutTick:3*T/2,timelineStartTick:T}]}]};
-    const transitionPlan = compileTimeline(setVideoTransition(transitionDoc,"v","b",{kind:"dissolve",frames:5}));
-    await expect(exportDeliveryBundle({...request,variants:[{...zh,plan:transitionPlan}]},resolver,output,tools)).rejects.toThrow("叠化");
+    // A forged effect window is rejected by the same finalized timeline validator.
+    const forged={...zh.plan,transitions:[{kind:"dissolve" as const,frames:4,leftClipId:"missing",rightClipId:"clip",startFrame:0,endFrame:4,sourceInTick:0}]};
+    await expect(exportDeliveryBundle({...request,variants:[{...zh,plan:forged}]},resolver,output,tools)).rejects.toThrow("叠化");
     expect(compileSubtitles(zh.subtitles, en.plan).cues).toHaveLength(1);
     await expect(exportDeliveryBundle({ ...request, variants: [{ ...zh, plan: en.plan }] }, resolver, output, tools)).rejects.toThrow();
     await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });

@@ -106,7 +106,8 @@ export type Mutation<T> =
   | { type: "removeEpisode"; id: string }
   | { type: "removeScene"; id: string }
   | { type: "removeShot"; id: string }
-  | { type: "removeAsset"; id: string };
+  | { type: "removeAsset"; id: string }
+  | { type: "removeAssets"; ids: string[] };
 
 export interface MutationResult<T> {
   content: ProjectContent<T>;
@@ -139,6 +140,34 @@ function sameBlob(a: ProjectAsset, b: ProjectAsset): boolean {
     a.kind === b.kind &&
     a.durationTick === b.durationTick
   );
+}
+
+/** Successful external job results have durable ownership independent of manual edit history. */
+export function durableJobOwnsAsset<T>(content: ProjectContent<T>, id: string): boolean {
+  return content.production.jobs.some((job) => job.status === "succeeded" && job.takeId !== undefined &&
+    content.production.takes.some((take) => take.id === job.takeId && take.assetId === id));
+}
+
+function registerAsset<T>(content: ProjectContent<T>, asset: ProjectAsset): boolean {
+  validateAsset(asset);
+  const existing = content.assets.find((entry) => entry.id === asset.id);
+  if (existing) {
+    if (!sameBlob(existing, asset)) throw new Error("素材 ID 已绑定不同的内容。");
+    if (asset.provenance !== undefined &&
+        canonicalJson(existing.provenance ?? null) !== canonicalJson(asset.provenance)) {
+      throw new Error("素材 ID 已登记不同的原始来源，不能覆盖不可变 VFR 来源。");
+    }
+    return false;
+  }
+  append(content.assets, asset, "素材");
+  return true;
+}
+
+function undoAssetRegistration<T>(content: ProjectContent<T>, id: string): ProjectAsset {
+  const asset = content.assets.find((entry) => entry.id === id);
+  if (!asset) throw new Error("历史指向不存在的素材。");
+  // Undo the manual ownership, not the later independent durable job result.
+  return durableJobOwnsAsset(content, id) ? asset : remove<ProjectAsset>(content.assets, id);
 }
 
 export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T>): MutationResult<T> {
@@ -213,20 +242,26 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       append(content.shots, mutation.shot, "镜头");
       inverse = { type: "removeShot", id: mutation.shot.id };
       break;
-    case "addAsset": {
-      validateAsset(mutation.asset);
-      const existing = content.assets.find((asset) => asset.id === mutation.asset.id);
-      if (existing) {
-        if (!sameBlob(existing, mutation.asset)) throw new Error("素材 ID 已绑定不同的内容。");
-        if (mutation.asset.provenance !== undefined &&
-            canonicalJson(existing.provenance ?? null) !== canonicalJson(mutation.asset.provenance)) {
-          throw new Error("素材 ID 已登记不同的原始来源，不能覆盖不可变 VFR 来源。");
-        }
-        // Same bytes: preserve the first canonical record and the user's name.
-        return { content, inverse: null };
+    case "addImportedAssetCandidate": {
+      if (mutation.asset.kind !== "image" || mutation.candidate.assetId !== mutation.asset.id) {
+        throw new Error("图片候选与导入素材身份不一致。");
       }
-      append(content.assets, mutation.asset, "素材");
+      // One atomic history edit. Undo retains registered returned image bytes.
+      const imported = applyMutation(content, { type: "addAsset", asset: mutation.asset });
+      const candidate = applyMutation(imported.content, { type: "addAssetCandidate", candidate: mutation.candidate });
+      if (!candidate.inverse && imported.inverse) throw new Error("现有候选没有完整素材登记。");
+      return {content: candidate.content, inverse: candidate.inverse};
+    }
+    case "addAsset":
+      if (!registerAsset(content, mutation.asset)) return { content, inverse: null };
       inverse = { type: "removeAsset", id: mutation.asset.id };
+      break;
+    case "addAssets": {
+      if (!Array.isArray(mutation.assets) || !mutation.assets.length) throw new Error("批量素材列表为空或无效。");
+      const ids: string[] = [];
+      for (const asset of mutation.assets) if (registerAsset(content, asset)) ids.push(asset.id);
+      if (!ids.length) return { content, inverse: null };
+      inverse = { type: "removeAssets", ids };
       break;
     }
     case "replaceTimeline":
@@ -246,7 +281,10 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       inverse = { type: "addShot", shot: remove<ProjectShot>(content.shots, mutation.id) };
       break;
     case "removeAsset":
-      inverse = { type: "addAsset", asset: remove<ProjectAsset>(content.assets, mutation.id) };
+      inverse = { type: "addAsset", asset: undoAssetRegistration(content, mutation.id) };
+      break;
+    case "removeAssets":
+      inverse = { type: "addAssets", assets: mutation.ids.map((id) => undoAssetRegistration(content, id)) };
       break;
     default:
       throw new Error("未知工程命令。");

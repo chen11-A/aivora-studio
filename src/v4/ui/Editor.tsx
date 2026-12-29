@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ticksToSeconds, isRetimed, mapVideoFrame, type RenderPlan, type TimelineDocument } from "../timeline";
 import { currentDirectorProposal } from "../film";
 import {PortableDelivery} from "./PortableDelivery";
@@ -13,6 +13,7 @@ import {compileSubtitles} from "../subtitles";
 import { SubtitlePanel } from "./SubtitlePanel";
 import { AudioInspector } from "./AudioInspector";
 import { formatTimecode,parseTimecode } from "./timecode";
+import { playbackFrame, playbackStartSeconds } from "./playback-clock";
 import type { DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
 
 type Clip = TimelineDocument["tracks"][number]["clips"][number];
@@ -22,9 +23,9 @@ type Props = {
   importOverlay(kind:"reference"|"video"):void;
   normalizeAudio:boolean;setNormalizeAudio(value:boolean):void;subtitleExport():void;
   frame: number; setFrame(frame: number): void; scrub(frame: number): void; seek(frame: number): Promise<void>;
-  preview?: { url: string; frame?: number }; rendering: string;
+  preview?: { url: string; frame?: number; startFrame?: number; autoplay?: boolean; session?: number }; rendering: string;
   edit(edit: RevisionEdit, description: string): void;
-  render(kind: "preview" | "export" | "handoff"): Promise<void>; cancel(): void; busy: boolean; frameTick: number; quality?:Extract<DesktopResponse,{kind:"export"}>; importAudio():void; handoff?:Extract<DesktopResponse,{kind:"handoff"}>;
+  render(kind: "preview" | "export" | "handoff", autoplay?: boolean): Promise<void>; cancel(): void; busy: boolean; frameTick: number; quality?:Extract<DesktopResponse,{kind:"export"}>; importAudio():void; handoff?:Extract<DesktopResponse,{kind:"handoff"}>;
 };
 
 export function Editor(props: Props) {
@@ -37,12 +38,47 @@ export function Editor(props: Props) {
   const [rollDelta,setRollDelta]=useState("1");
   const video=useRef<HTMLVideoElement>(null);
   const [playing,setPlaying]=useState(false);
+  const [playError,setPlayError]=useState("");
+  const pendingFrame=useRef<number | null>(null);
+  const initialReady=useRef(false);
+  const [playerReady,setPlayerReady]=useState(false);
   const [trimDraft, setTrimDraft] = useState<{ id: string; revision: number; start: string; end: string }>();
   const mapping=mapVideoFrame(plan,frame);
   const selected = clips.find(clip=>clip.id===mapping?.span.clipId)??clips.find(clip => clip.id === props.selectedClip) ?? clips[0];
   const selectedSpan=plan.videoSpans.find(span=>span.clipId===selected?.id);
-  const locate=(next:number)=>{ if(mode==="stage")props.scrub(next);else void props.seek(next); };
-  useEffect(()=>{const element=video.current;if(!element||props.preview?.frame!==undefined||mode!=="video")return;let stopped=false;let callback=0;const onFrame=(_now:number,metadata:VideoFrameCallbackMetadata)=>{if(stopped)return;props.setFrame(Math.min(plan.totalFrames-1,Math.round(metadata.mediaTime*plan.frameRate.num/plan.frameRate.den)));callback=element.requestVideoFrameCallback(onFrame);};callback=element.requestVideoFrameCallback(onFrame);return()=>{stopped=true;element.cancelVideoFrameCallback(callback);};},[mode,props.preview?.url,plan.totalFrames,plan.frameRate.num,plan.frameRate.den,props.setFrame,props.preview?.frame]);
+  const locate=(next:number)=>{ video.current?.pause(); if(mode==="stage")props.scrub(next);else void props.seek(next); };
+  const movie=mode==="video"&&props.preview?.frame===undefined?props.preview:undefined;
+  function startPlayer(element:HTMLVideoElement){
+    void element.play().catch(error=>{if(video.current===element)setPlayError(`无法播放：${String(error)}`);});
+  }
+  useLayoutEffect(()=>{
+    const element=video.current;
+    setPlaying(false);setPlayError("");setPlayerReady(false);initialReady.current=false;
+    if(!element||!movie)return;
+    let stopped=false;let callback=0;
+    pendingFrame.current=movie.startFrame??0;
+    const onFrame=(_now:number,metadata:VideoFrameCallbackMetadata)=>{
+      if(stopped||video.current!==element)return;
+      const presented=playbackFrame(metadata.mediaTime,plan.frameRate,plan.totalFrames,pendingFrame.current,initialReady.current);
+      // The browser may present frame zero before its initial nonzero seek has
+      // decoded. It must not replace the user's current master frame.
+      if(presented!==null){
+        pendingFrame.current=null;props.setFrame(presented);
+      }
+      callback=element.requestVideoFrameCallback(onFrame);
+    };
+    callback=element.requestVideoFrameCallback(onFrame);
+    return()=>{stopped=true;element.pause();element.cancelVideoFrameCallback(callback);};
+  },[movie,plan.totalFrames,plan.frameRate.num,plan.frameRate.den,props.setFrame]);
+  function preparePlayer(element:HTMLVideoElement){
+    if(!movie||video.current!==element)return;
+    const target=movie.startFrame??0;
+    // Select inside the target presentation interval to avoid floating-point
+    // conversion placing an exact rational boundary on the preceding frame.
+    const seconds=playbackStartSeconds(target,plan.frameRate);
+    if(target!==0){element.currentTime=seconds;}
+    else {initialReady.current=true;setPlayerReady(true);if(movie.autoplay)startPlayer(element); }
+  }
   const duration = ticksToSeconds(plan.totalTicks);
   const cursorPct = plan.totalFrames ? (frame + 0.5) / plan.totalFrames * 100 : 0;
   const sourceLabel = selected ? snapshot.assets.find(a => a.id === selected.assetId)?.name : undefined;
@@ -81,7 +117,7 @@ export function Editor(props: Props) {
   }
   return <section className="editor stage-content">
     <div className="stage-head"><div><p className="eyebrow">04 / EDIT</p><h1>剪辑 <span className="subtle">· 整集</span></h1><p>精确帧预览、非破坏性裁切、单步撤销和实际 MP4。</p></div>
-      <div className="row"><button disabled={!!props.rendering || !plan.totalFrames || overlayStale} onClick={() => {setMode("video");void props.render("preview");}}>预览整集</button>
+      <div className="row"><button disabled={!!props.rendering || !plan.totalFrames || overlayStale} onClick={() => {video.current?.pause();setMode("video");void props.render("preview");}}>预览整集</button>
         <label className="row"><input type="checkbox" aria-label="导出统一响度" checked={props.normalizeAudio} onChange={e=>props.setNormalizeAudio(e.target.checked)}/>响度统一 -16 LUFS</label><button className="primary" disabled={!!props.rendering || !plan.totalFrames || overlayStale} onClick={() => void props.render("export")}>导出 MP4</button>
         {props.rendering && <button onClick={props.cancel}>取消渲染</button>}</div></div>
     {!!subtitleIssues.length&&<p className="hint" role="alert">字幕有 {subtitleIssues.length} 项待复核问题；请打开字幕面板。失效素材的旧字幕不会被烧录。</p>}
@@ -91,11 +127,11 @@ export function Editor(props: Props) {
     {props.quality&&<details className="panel qc-panel" data-testid="qc-report"><summary>导出技术 QC · 修订 {props.quality.revision}{props.quality.revision===snapshot.revision?"":"（历史结果）"}</summary><p className="hint">实际导出文件：{props.quality.path}。技术检测不代表创作、口型或表演通过。</p>{props.quality.qcError?<p role="alert">QC 未完成：{props.quality.qcError}</p>:props.quality.qc?<>{props.quality.loudness&&<p data-testid="loudness-result">响度处理：{props.quality.loudness.status==="normalized"?"实测已处理":"静音保留"} · AAC 实测 {props.quality.loudness.delivery.integratedLufs??"未测得"} LUFS · {props.quality.loudness.withinTargets?"目标范围内":"超出目标范围"}</p>}<p>技术结果：{({pass:"技术检测通过",warning:"有警告",fail:"技术检测未通过"})[props.quality.qc.technicalStatus]} · 创作未审查</p><p>综合响度 {props.quality.qc.loudness.integratedLufs??"未测得"} LUFS / 真峰 {props.quality.qc.loudness.truePeakDbtp??"未测得"} dBTP</p>{props.quality.qc.issues.map((issue,index)=><p key={index}>{issue.message}</p>)}<pre>{JSON.stringify(props.quality.qc,null,2)}</pre></>:<p>QC 尚未验证</p>}</details>}
     <div className="edit-top">
       <section className="panel monitor">
-        <div className="row monitor-tabs"><button aria-pressed={mode==="video"} onClick={()=>{setMode("video");void props.seek(frame);}}>实际视频</button><button aria-pressed={mode==="stage"} onClick={()=>{video.current?.pause();setPlaying(false);setMode("stage");}}>3D 代理</button></div>
+        <div className="row monitor-tabs"><button aria-pressed={mode==="video"} onClick={()=>{setMode("video");void props.seek(frame);}}>实际视频</button><button aria-pressed={mode==="stage"} onClick={()=>{video.current?.pause();setPlaying(false);props.scrub(frame);setMode("stage");}}>3D 代理</button></div>
         <div className="viewer">
           {mode==="stage"?<StageView snapshot={snapshot} plan={plan} frame={frame} edit={props.edit} busy={props.busy}/>:props.preview ? props.preview.frame !== undefined
             ? <img data-frame={props.preview.frame} src={props.preview.url} alt="实际解码预览帧" />
-            : <video ref={video} preload="auto" src={props.preview.url} aria-label="整集真实视频预览" onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} />
+            : <video key={props.preview.session} ref={video} preload="auto" src={props.preview.url} aria-label="整集真实视频预览" onLoadedMetadata={e=>preparePlayer(e.currentTarget)} onSeeked={e=>{if(video.current!==e.currentTarget)return;initialReady.current=true;setPlayerReady(true);if(movie?.autoplay&&e.currentTarget.paused)startPlayer(e.currentTarget);}} onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onEnded={()=>setPlaying(false)} onError={()=>setPlayError("整集预览读取失败，请重新打开工程再生成预览。")} />
             : <div className="monitor-empty"><span>▶</span><strong>{plan.totalFrames ? "选择时间位置或生成整集预览" : "尚未采用视频镜头"}</strong><small>不会将静态占位图作为成片。</small></div>}
         </div>
         <div className="transport">
@@ -103,8 +139,9 @@ export function Editor(props: Props) {
           <div className="row"><button aria-label="前一帧" disabled={!plan.totalFrames || !!props.rendering || frame === 0} onClick={() => locate(frame - 1)}>◀|</button>
             <button aria-label="定位预览帧" disabled={!plan.totalFrames || !!props.rendering} onClick={() => locate(frame)}>定位帧</button>
             <button aria-label="后一帧" disabled={!plan.totalFrames || !!props.rendering || frame >= plan.totalFrames - 1} onClick={() => locate(frame + 1)}>|▶</button></div>
-          {mode==="video"&&props.preview&&props.preview.frame===undefined&&<button onClick={()=>{if(video.current?.paused)void video.current.play();else video.current?.pause();}}>{playing?"暂停":"播放"}</button>}<span data-testid="current-frame" data-frame={frame} data-source-tick={mapping?.sourceTick}>{plan.totalFrames ? frame + 1 : 0} / {plan.totalFrames} 帧</span>
+          {mode==="video"&&<button disabled={!plan.totalFrames||!!props.rendering||overlayStale||!!movie&&!playerReady} onClick={()=>{if(!video.current){void props.render("preview",true);return;}if(video.current.paused){if(video.current.ended)video.current.currentTime=0;startPlayer(video.current);}else video.current.pause();}}>{playing?"暂停":"播放"}</button>}<span data-testid="current-frame" data-frame={frame} data-source-tick={mapping?.sourceTick}>{plan.totalFrames ? frame + 1 : 0} / {plan.totalFrames} 帧</span>
         </div>
+        {playError&&<p role="alert">{playError}</p>}
         {mapping&&mapping.contributors.length>1&&<div className="transition-samples" data-testid="transition-samples">{mapping.contributors.map((item,index)=><span key={item.span.clipId} data-source-tick={item.sourceTick} data-weight-num={item.weightNumerator} data-weight-den={item.weightDenominator}>{index===0?"A":"B（预滚画面）"} · {ticksToSeconds(item.sourceTick).toFixed(3)}s · {(100*item.weightNumerator/item.weightDenominator).toFixed(1)}%</span>)}</div>}
       </section>
       <aside className="panel inspector"><h2>{mode==="stage"?"3D 场次卡点":"镜头调整"}</h2>
@@ -132,7 +169,7 @@ export function Editor(props: Props) {
     <section className="panel timeline"><div className="row between"><h2>时间线</h2><small>{plan.frameRate.num}/{plan.frameRate.den} FPS · {plan.width} × {plan.height}</small></div>
       <div className="timeline-scale" aria-hidden="true">{markers.map((marker, i) => <span key={i}>{marker.toFixed(2)}s</span>)}</div>
       <input aria-label="主时间线播放头" className="playhead-range" type="range" min="0" max={Math.max(0, plan.totalFrames - 1)}
-        value={frame} disabled={!plan.totalFrames || !!props.rendering} onChange={event => props.scrub(Number(event.target.value))}
+        value={frame} disabled={!plan.totalFrames || !!props.rendering} onChange={event => {video.current?.pause();props.scrub(Number(event.target.value));}}
         onPointerUp={event => locate(Number(event.currentTarget.value))}
         onKeyUp={event => locate(Number(event.currentTarget.value))} />
       <div className="track-row"><span className="track-title">V1/A1</span><div className="track" data-testid="timeline-clips">

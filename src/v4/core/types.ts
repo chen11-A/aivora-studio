@@ -1,6 +1,6 @@
 import type { ProductionCommand, ProductionState } from "../production/types";
 import type { StageCommand, StageState } from "../stage/types";
-import type { FilmCommand, FilmState } from "../film/types";
+import type { AssetCandidate, FilmCommand, FilmState } from "../film/types";
 
 /** Pure v4 project contracts. These records are structured-clone / JSON data, not DB handles. */
 export interface ProjectRecord {
@@ -95,6 +95,8 @@ export type ProjectCommand<Timeline> =
   | { type: "addScene"; scene: ProjectScene }
   | { type: "addShot"; shot: ProjectShot }
   | { type: "addAsset"; asset: ProjectAsset }
+  | { type: "addAssets"; assets: ProjectAsset[] }
+  | { type: "addImportedAssetCandidate"; asset: ProjectAsset; candidate: AssetCandidate }
   | { type: "replaceTimeline"; timeline: Timeline };
 
 export interface ProjectCommandRequest<Timeline> {

@@ -9,15 +9,18 @@ protocol.registerSchemesAsPrivileged([{
   privileges: { secure: true, standard: true, stream: true, supportFetchAPI: true },
 }]);
 
-interface PreviewFile { path: string; contentType: string }
+interface PreviewFile { path: string; contentType: string; reusableMovie: boolean }
 const files = new Map<string, PreviewFile>();
 
-export function publishPreview(path: string, contentType: string): string {
+export function publishPreview(path: string, contentType: string, reusableMovie = false): string {
+  if (reusableMovie) {
+    for (const [key,file] of files) if (file.reusableMovie) { files.delete(key); void unlink(file.path).catch(() => {}); }
+  }
   const token = randomUUID();
-  files.set(token, { path, contentType });
+  files.set(token, { path, contentType, reusableMovie });
   // Bound render-cache lifetime. Main exclusively creates these paths in a session cache.
   while (files.size > 24) {
-    const oldest = files.keys().next().value;
+    const oldest = Array.from(files).find(([,file])=>!file.reusableMovie)?.[0];
     if (!oldest) break;
     const file = files.get(oldest);
     files.delete(oldest);

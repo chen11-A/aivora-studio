@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { RevisionEdit,Snapshot } from "../app/contracts";
 import {ticksToSeconds,isRetimed,type TimelineClip} from "../timeline";
+import {isSubtitleVoiceTrack} from "../subtitles";
 type Role=NonNullable<TimelineClip["audioRole"]>;
 type Participation=NonNullable<TimelineClip["audio"]>["participation"];
 const roles:Record<Role,string>={dialogue:"对白",ambience:"环境",sfx:"音效",music:"配乐"};
@@ -19,7 +20,8 @@ export function AudioInspector({snapshot,clip,frameTick,frame,busy,edit,importAu
     <label className="row">音量倍率<input aria-label="音频音量倍率" type="number" min="0" max="2" step=".1" value={gain} onChange={e=>setGain(e.target.value)}/></label>
     <button disabled={busy||!asset||gain.trim()===""||!Number.isFinite(Number(gain))||Number(gain)<0||Number(gain)>2} onClick={()=>edit({type:"addAudio",assetId:asset,timelineStartTick:frame*frameTick,audioRole:role,gain:Number(gain)},"添加独立音频")}>添加到当前播放头</button></div>
   {clips.map(({track,clip})=><div className="row wrap audio-edit-row" key={clip.id}><strong>{roles[clip.audioRole??"ambience"]} · {snapshot.assets.find(a=>a.id===clip.assetId)?.name}</strong><small>{ticksToSeconds(clip.timelineStartTick).toFixed(3)}s · {ticksToSeconds(clip.sourceOutTick-clip.sourceInTick).toFixed(3)}s · 音量 {clip.gain??1}</small>
+    {isSubtitleVoiceTrack(track.id)?<small>随字幕源定位 · 修改字幕后可重新应用配音</small>:<>
     <label className="row">起始帧<input type="number" min="0" step="1" aria-label={`音轨起始帧 ${clip.id}`} value={move[clip.id]??String(Math.round(clip.timelineStartTick/frameTick))} onChange={e=>setMove(old=>({...old,[clip.id]:e.target.value}))}/></label>
-    <button disabled={busy||move[clip.id]===undefined||!Number.isSafeInteger(Number(move[clip.id]))||Number(move[clip.id])<0} onClick={()=>edit({type:"moveAudio",trackId:track.id,clipId:clip.id,timelineStartTick:Number(move[clip.id])*frameTick},"移动独立音频")}>应用音频位置</button></div>)}
+    <button disabled={busy||move[clip.id]===undefined||!Number.isSafeInteger(Number(move[clip.id]))||Number(move[clip.id])<0} onClick={()=>edit({type:"moveAudio",trackId:track.id,clipId:clip.id,timelineStartTick:Number(move[clip.id])*frameTick},"移动独立音频")}>应用音频位置</button></>}</div>)}
  </details>;
 }

@@ -5,9 +5,12 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { build } from "vite";
-import { createProject, openProject } from "../core";
-import { appendVideoClip, type TimelineDocument } from "../timeline";
-import { importMedia, probeMedia } from "../media";
+import { createProject, openProject, type ProjectCommand } from "../core";
+import { appendVideoClip, compileTimeline, type TimelineDocument } from "../timeline";
+import { importMedia, probeMedia, exportMp4 } from "../media";
+import { compileVoiceTracks, type SubtitleDocument } from "../subtitles";
+import { overlayTimelineBasis } from "../overlay/domain";
+import { prepareProductionComposition } from "../app/production-composition";
 import { createHash } from "node:crypto";
 
 type Rpc = { id?: number; result?: {
@@ -30,9 +33,9 @@ class Client {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly pending = new Map<number, { resolveValue: (r: Rpc) => void; rejectValue: (e: Error) => void }>();
   private readonly errors: string[] = [];
-  constructor(path: string, id: string, edits = false, output?: string) {
+  constructor(path: string, id: string, edits = false, output?: string, subtitleFontPath?: string) {
     this.child = spawn(process.execPath, [entry, "--project", path, "--project-id", id, ...(edits ? ["--allow-edits"] : []), ...(output ? ["--output-directory", output] : [])],
-      { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AIVORA_MCP_TEST_SECRET: "never-send-this-synthetic-secret" } });
+      { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AIVORA_MCP_TEST_SECRET: "never-send-this-synthetic-secret", AIVORA_V4_SUBTITLE_FONT: subtitleFontPath ?? "" } });
     this.child.stderr.on("data", data => this.errors.push(String(data)));
     this.child.on("error", error => { for (const pending of this.pending.values()) pending.rejectValue(error); });
     this.child.on("exit", code => {
@@ -222,6 +225,59 @@ describe("actual local MCP child transport", () => {
     try { await restarted.initialize(); expect((await restarted.call("export_status",{projectId,exportId})).result?.isError).toBe(true); }
     finally {await restarted.close();}
   },30000);
+
+  it("MCP and desktop preparation share actual dissolve, V2, subtitle pixels and explicit voice PCM", async () => {
+    const p=join(folder,"composite-project"), out=join(folder,"composite-output"); await mkdir(out);
+    const mediaTools={ffmpegPath:process.env.AIVORA_V4_FFMPEG||"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE||"ffprobe"};
+    const font=resolve("resources/fonts/NotoSansCJK-Regular.ttc");
+    const ffmpeg=(args:string[])=>{const r=spawnSync(mediaTools.ffmpegPath,["-v","error","-threads","1","-filter_threads","1",...args],{maxBuffer:32*1024*1024});if(r.status!==0)throw Error(r.stderr.toString());return r.stdout;};
+    const blank:TimelineDocument={...timeline,width:640,height:360,audioMode:"mixed"};
+    const repo=createProject(p,{projectId,title:"Composite fixture",timeline:blank,episodes:[{id:"e",title:"第一集"}],scenes:[{id:"s",episodeId:"e",title:"站台"}],shots:[{id:"a",sceneId:"s",title:"A"},{id:"b",sceneId:"s",title:"B"}]});
+    let serial=0;const run=(command:ProjectCommand<TimelineDocument>)=>repo.execute({expectedRevision:repo.snapshot().revision,operationId:`fixture-${++serial}`,command});
+    const aPath=join(folder,"composite-a.mov"),bPath=join(folder,"composite-b.mov"),overlayPath=join(folder,"composite-overlay.mov"),voicePath=join(folder,"composite-voice.wav");
+    for(const [path,color,level] of [[aPath,"0x303030",.03],[bPath,"0x909090",.07],[overlayPath,"red",.5]] as const){
+      ffmpeg(["-f","lavfi","-i",`color=${color}:s=320x180:r=30:d=3`,"-f","lavfi","-i",`aevalsrc=${level}|${level}:s=48000:d=3:c=stereo`,"-c:v","libx264","-pix_fmt","yuv420p","-c:a","pcm_f32le",path]);
+    }
+    ffmpeg(["-f","lavfi","-i","aevalsrc=0.25|0.25:s=48000:d=0.2:c=stereo","-c:a","pcm_f32le",voicePath]);
+    const a=await importMedia(aPath,p,mediaTools),b=await importMedia(bPath,p,mediaTools),overlay=await importMedia(overlayPath,p,mediaTools),voice=await importMedia(voicePath,p,mediaTools);
+    for(const asset of [a,b,overlay,voice])run({type:"addAsset",asset});
+    const doc:TimelineDocument={...blank,tracks:[{id:"v",kind:"video",clips:[
+      {id:"a",assetId:a.id,sourceInTick:0,sourceOutTick:480000,timelineStartTick:0,audio:{participation:"clean-ambient",gain:1}},
+      {id:"b",assetId:b.id,sourceInTick:120000,sourceOutTick:600000,timelineStartTick:480000,audio:{participation:"clean-ambient",gain:1},transitionIn:{kind:"dissolve",leftClipId:"a",frames:4}},
+    ]}]};
+    run({type:"replaceTimeline",timeline:doc});
+    const subtitles:SubtitleDocument={version:1,language:"zh-CN",lines:[{id:"line",beatId:"line",shotId:"b",originClipId:"b",videoAssetId:b.id,sourceInTick:120000,sourceOutTick:216000,sourceText:"继续往前走。",variants:[{language:"zh-CN",text:"继续往前走。",revision:0,manual:true,voice:{assetId:voice.id,sourceInTick:0,sourceOutTick:48000}}]}]};
+    run({type:"setEpisodeSubtitles",episodeId:"e",document:subtitles});
+    run({type:"replaceTimeline",timeline:{...doc,tracks:[...doc.tracks,...compileVoiceTracks(subtitles,compileTimeline(doc),repo.snapshot().assets)]}});
+    run({type:"setEpisodeOverlay",episodeId:"e",timelineBasis:overlayTimelineBasis(compileTimeline(repo.snapshot().timeline)),document:{version:1,clips:[{id:"pip",assetId:overlay.id,sha256:overlay.sha256,kind:"video",sourceInTick:0,sourceOutTick:96000,timelineStartTick:432000,timelineEndTick:528000,width:1,height:.5,keyframes:[{frameOffset:0,x:0,y:.5,opacity:1}]}]}});
+    const snap=repo.snapshot(), request={projectId,expectedRevision:snap.revision};
+    const c=prepareProductionComposition(snap,{subtitleFontPath:font}),control=join(folder,"composite-desktop-control.mp4");
+    await exportMp4(c.plan,id=>repo.resolveAssetPath(id),control,mediaTools,undefined,c.options);repo.close();
+    const noFont=new Client(p,projectId,false,out);
+    try{await noFont.initialize();expect((await noFont.call("prepare_export",request)).result?.isError).toBe(true);}finally{await noFont.close();}
+    const client=new Client(p,projectId,false,out,font);
+    try{
+      await client.initialize();const prep=(await client.call("prepare_export",request)).result?.structuredContent??{};
+      expect(prep).toMatchObject({status:"prepared",frames:120,subtitleCues:1,overlayClips:1,transitionCount:1});
+      expect(JSON.stringify(prep)).not.toContain(font);
+      const done=(await client.call("apply_export",{...request,exportId:prep.exportId})).result?.structuredContent??{};
+      expect(done).toMatchObject({status:"completed",frames:120});const path=join(out,String(done.fileName));
+      expect((await probeMedia(path,mediaTools)).audio?.durationTick).toBe(960000);
+      const decode=(file:string)=>ffmpeg(["-i",file,"-map","0:v","-vf","select=eq(n\\,56)+eq(n\\,57)+eq(n\\,60)+eq(n\\,66)","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","pipe:1"]);
+      const pixels=decode(path);expect(pixels.equals(decode(control))).toBe(true);const pitch=640*360*3;
+      expect(pixels.length).toBe(4*pitch);
+      const pixel=(frame:number,x:number,y:number)=>pixels.subarray(frame*pitch+(y*640+x)*3,frame*pitch+(y*640+x)*3+3);
+      expect(pixel(1,10,10)[0]).toBeGreaterThan(pixel(0,10,10)[0]!+10); // actual dissolve
+      expect(pixel(2,320,200)[0]).toBeGreaterThan(220);expect(pixel(2,320,200)[1]).toBeLessThan(25); // actual V2
+      expect(pixel(3,320,200)[0]).toBeLessThan(200); // V2 ends half-open
+      let white=0;for(let y=220;y<360;y++)for(let x=0;x<640;x++){const px=pixel(2,x,y);if(px[0]!>210&&px[1]!>210&&px[2]!>210)white++;}expect(white).toBeGreaterThan(20);
+      const pcm=(file:string)=>ffmpeg(["-i",file,"-map","0:a","-c:a","pcm_f32le","-ar","48000","-ac","2","-f","f32le","pipe:1"]);
+      const actual=pcm(path);expect(actual.equals(pcm(control))).toBe(true);
+      const mean=(at:number)=>{let sum=0;for(let i=at;i<at+1000;i++)sum+=Math.abs(actual.readFloatLE(i*8));return sum/1000;};expect(mean(100000)).toBeGreaterThan(mean(48000)+.12);expect(mean(100000)).toBeGreaterThan(mean(120000)+.12);
+    }finally{await client.close();}
+    const change=openProject<TimelineDocument>(p);const current=change.snapshot().timeline;const shorter={...current,tracks:current.tracks.map(track=>({...track,clips:track.clips.map(clip=>clip.id==="b"?{...clip,sourceOutTick:clip.sourceOutTick-8000}:clip)}))};change.execute({expectedRevision:request.expectedRevision,operationId:"trim",command:{type:"replaceTimeline",timeline:shorter}});change.close();
+    const stale=new Client(p,projectId,false,out,font);try{await stale.initialize();expect((await stale.call("prepare_export",{projectId,expectedRevision:request.expectedRevision+1})).result?.isError).toBe(true);}finally{await stale.close();}
+  },60000);
 
   it("fails startup on scope mismatch and writes no stdout", () => {
     const attempt = spawnSync(process.execPath, [entry, "--project", outside, "--project-id", projectId], { encoding: "utf8", input: "", timeout: 10000 });

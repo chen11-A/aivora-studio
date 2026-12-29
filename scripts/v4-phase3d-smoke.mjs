@@ -115,6 +115,32 @@ try{
   assert.equal(Number(probe.streams.find(stream=>stream.codec_type==="video").nb_read_frames),170);
   red(pixels(output,85)(50,40));purple(pixels(output,87)(50,40));blue(pixels(output,90)(50,40));green(pixels(output,0)(400,180));redGreen(pixels(output,10)(465,180));yellow(pixels(output,110)(400,180));
   assert.ok(tone(output,2.75,330)>.03);assert.ok(tone(output,2.75,550)<.01);assert.ok(tone(output,3.2,550)>.03);assert.ok(tone(output,3.6,1230)<.005);
+  // Baked multilingual delivery through the actual desktop command. The existing
+  // MP4 was exported before captions, so its real decoded picture is the oracle.
+  await stageButton().click();await locate(0);await videoButton().click();
+  await page.getByText(/字幕 · 0 个当前语言时间段/).click();
+  await page.getByRole("combobox",{name:"字幕原文对白"}).selectOption({label:"你好。"});
+  await fill("字幕源起帧",5);await fill("字幕源终帧",35);
+  await page.getByRole("button",{name:"保存源定位字幕"}).click();await status("保存源定位字幕完成");
+  await page.getByRole("combobox",{name:"选择字幕条目"}).selectOption({label:"你好。"});
+  await page.getByRole("textbox",{name:"字幕语言代码"}).fill("en-US");await page.getByRole("textbox",{name:"字幕人工译文"}).fill("Hello.");
+  await page.getByRole("button",{name:"保存人工语言版本"}).click();await status("保存字幕语言版本完成");
+  await page.getByText("多语言可移植交付（字幕与代表音轨分开）",{exact:true}).click();
+  await page.getByRole("checkbox",{name:"选择交付语种 en-US"}).check();
+  assert.equal(await page.getByRole("button",{name:"导出所选语种交付包"}).isEnabled(),true);
+  const oldDeliveries=new Set(await readdir(evidence));await choose([evidence]);
+  await page.getByRole("button",{name:"导出所选语种交付包"}).click();await status("可移植多语言交付包已导出");
+  const deliveryResult=page.getByTestId("portable-delivery-result");await deliveryResult.waitFor();await deliveryResult.screenshot({path:join(evidence,"composed-portable-ui.png")});
+  const folder=(await readdir(evidence)).find(name=>name.startsWith("AIVORA-delivery-")&&!oldDeliveries.has(name));assert.ok(folder);
+  const bundle=join(evidence,folder),manifest=JSON.parse(await readFile(join(bundle,"manifest.json"),"utf8"));
+  assert.equal(manifest.schema,"aivora-multilingual-delivery-v2");assert.equal(manifest.pictures.length,1);assert.equal(manifest.variants.length,2);
+  const master=manifest.pictures[0];assert.equal(master.format.frames,170);assert.equal(master.basis.transitions.length,1);assert.equal(master.basis.overlays.length,2);
+  const decodedHash=path=>run(ffmpeg,["-v","error","-i",path,"-map","0:v:0","-an","-pix_fmt","yuv420p","-c:v","rawvideo","-threads","1","-fps_mode","passthrough","-f","hash","-hash","sha256","-"]).trim().split("=")[1];
+  assert.equal(decodedHash(output),master.decodedPictureSha256);assert.equal(decodedHash(join(bundle,master.videoOnly.path)),master.decodedPictureSha256);
+  for(const variant of manifest.variants){const film=join(bundle,variant.mp4.path);assert.equal(decodedHash(film),master.decodedPictureSha256);purple(pixels(film,87)(50,40));yellow(pixels(film,110)(400,180));assert.ok(tone(film,3.6,1230)<.005);}
+  assert.match(await readFile(join(bundle,manifest.variants.find(item=>item.language==="zh-CN").srt.path),"utf8"),/你好。/);
+  assert.match(await readFile(join(bundle,manifest.variants.find(item=>item.language==="en-US").ass.path),"utf8"),/Hello\./);
+
   for(const [w,h] of [[1280,800],[1920,1080]]){
    await app.evaluate(({BrowserWindow},size)=>{const window=BrowserWindow.getAllWindows()[0];if(window.isMaximized())window.unmaximize();window.setContentSize(size[0],size[1]);},[w,h]);
    try{await page.waitForFunction(size=>window.innerWidth===size[0]&&window.innerHeight===size[1],[w,h],{timeout:2000});}catch{await page.setViewportSize({width:w,height:h});await page.waitForFunction(size=>window.innerWidth===size[0]&&window.innerHeight===size[1],[w,h]);}
@@ -123,6 +149,6 @@ try{
   }
   // A changed stored ID must not implicitly open a different project.
   await app.close();await writeFile(join(profile,"last-v4-project.json"),JSON.stringify({...last,projectId:"fixture-wrong-project-id"}));app=await launch();page=await app.firstWindow();page.setDefaultTimeout(60000);await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();await page.getByRole("button",{name:"重新打开"}).click();await page.locator(".status.error").filter({hasText:"实际工程身份已改变"}).waitFor();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
-  console.log(JSON.stringify({ok:true,frames:170,actualDissolve:[85,87,89,90],actualOverlay:[0,10,110],audioHardCut:true,overlayAudioExcluded:true,fullRelaunch:true,wrongIdentityRejected:true,output}));
+  console.log(JSON.stringify({ok:true,frames:170,actualDissolve:[85,87,89,90],actualOverlay:[0,10,110],audioHardCut:true,overlayAudioExcluded:true,fullRelaunch:true,wrongIdentityRejected:true,portableBakedPicture:master.decodedPictureSha256,portableLanguages:manifest.variants.map(item=>item.language),output}));
  }finally{await app.close();}
 }finally{await rm(root,{recursive:true,force:true});}
