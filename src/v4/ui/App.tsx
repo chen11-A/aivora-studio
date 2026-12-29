@@ -16,6 +16,9 @@ export function App() {
   const [project, setProject] = useState<Project>();
   const latest = useRef<Project | undefined>(undefined);
   const [stage, setStage] = useState(0);
+  const [size,setSize] = useState<"1080"|"360">("1080");
+  const [handoff,setHandoff] = useState<Extract<DesktopResponse,{kind:"handoff"}>>();
+  const [quality,setQuality] = useState<Extract<DesktopResponse,{kind:"export"}>>();
   const [title, setTitleState] = useState("新短片");
   const titleDraft = useRef("新短片");
   const setTitle = (value: string) => { titleDraft.current = value; setTitleState(value); };
@@ -44,7 +47,7 @@ export function App() {
   const visibleShots = adoptedProposal ? adoptedProposal.shots : snapshot?.shots ?? [];
   const visibleScenes = adoptedProposal ? snapshot?.film.outline?.scenes ?? [] : snapshot?.scenes ?? [];
   const videoClips = timeline?.tracks.find((item) => item.kind === "video")?.clips ?? [];
-  const shotName = (id: string) => snapshot?.shots.find((shot) => shot.id === id)?.title ?? id;
+  const shotName = (id: string) => snapshot?.shots.find((shot) => shot.id === (videoClips.find(clip=>clip.id===id)?.shotId??id))?.title ?? id;
 
   function applyProject(response: Extract<DesktopResponse, { kind: "project" }>, submitted?: DesktopRequest) {
     const next = { directory: response.directory, snapshot: response.snapshot };
@@ -145,12 +148,12 @@ export function App() {
     }
   }
 
-  async function render(kind: "preview" | "export") {
+  async function render(kind: "preview" | "export" | "handoff") {
     const at = latest.current;
     if (!at || !plan?.totalFrames || renderLock.current) return;
     renderLock.current = true;
     ++frameRequest.current;
-    setRendering(kind === "preview" ? "生成整集预览" : "导出 MP4");
+    setRendering(kind === "preview" ? "生成整集预览" : kind==="handoff"?"导出可编辑素材包":"导出 MP4");
     setFailed(false);
     try {
       const result = await window.aivoraV4.request({ kind, projectId: at.snapshot.project.id, revision: at.snapshot.revision });
@@ -161,8 +164,11 @@ export function App() {
         } else {
           setStatus(`修订 ${result.revision} 的预览已过期，未覆盖当前画面。`);
         }
+      } else if(result.kind==="handoff"){
+        setHandoff(result);setStatus(`可编辑素材包已导出 · 修订 ${result.revision} · 接收客户端未验证：${result.result.directory}`);
       } else if (result.kind === "export") {
         const isCurrent = acceptsRender(latest.current?.snapshot, result);
+        setQuality(result);
         setStatus(`MP4 已导出 · 修订 ${result.revision}${isCurrent ? "" : "（先前版本）"} · ${ticksToSeconds(result.durationTick).toFixed(3)} 秒：${result.path}`);
       } else if (result.kind === "cancelled") {
         setStatus("导出已取消。");
@@ -198,7 +204,7 @@ export function App() {
   return (
     <div className="workspace">
       <header className="topbar">
-        <div className="brand"><span className="brand-mark">A</span><div><strong>AIVORA <span>STUDIO</span></strong><small>本地制作台 · v4 Phase 1</small></div></div>
+        <div className="brand"><span className="brand-mark">A</span><div><strong>AIVORA <span>STUDIO</span></strong><small>本地制作台 · v4 Phase 2</small></div></div>
         <nav aria-label="制作阶段" className="stages">
           {stages.map((name, index) => <button key={name} aria-current={stage === index ? "step" : undefined}
             className={stage === index ? "stage active" : "stage"} disabled={!snapshot && index !== 0}
@@ -224,9 +230,10 @@ export function App() {
           <p className="eyebrow">START A PROJECT</p><h1>从剧本到成片</h1>
           <p className="lead">创建全新的 v4 工程，导入本地视频，组织场次、裁切镜头并导出实际 MP4。无需外部模型或付费调用。</p>
           <label className="field">剧名<input aria-label="新工程剧名" value={title} onChange={event => setTitle(event.target.value)} /></label>
+          <label className="field">输出画幅<select aria-label="输出画幅" value={size} onChange={e=>setSize(e.target.value as "1080"|"360")}><option value="1080">1920 × 1080</option><option value="360">640 × 360（轻量试剪）</option></select></label>
           <div className="row">
-            <button className="primary" disabled={!!activity || !title.trim()} onClick={() => void act({ kind: "new", title, fixture: false }, "创建工程")}>创建空工程</button>
-            <button disabled={!!activity || !title.trim()} onClick={() => void act({ kind: "new", title, fixture: true }, "创建示范工程")}>创建两场四镜示范</button>
+            <button className="primary" disabled={!!activity || !title.trim()} onClick={() => void act({ kind: "new", title, fixture: false, size }, "创建工程")}>创建空工程</button>
+            <button disabled={!!activity || !title.trim()} onClick={() => void act({ kind: "new", title, fixture: true, size }, "创建示范工程")}>创建两场四镜示范</button>
           </div>
           <p className="hint">示范仅预置场次和镜头结构，视频需从本地导入；不会用占位画面冒充成片。</p>
         </div> : stage === 0 ? <section className="stage-content">
@@ -297,7 +304,7 @@ export function App() {
           shotName={shotName} selectedClip={selectedClip} setSelectedClip={setSelectedClip}
           frame={frame} setFrame={setFrame} scrub={(nextFrame) => { ++frameRequest.current; setPreview(undefined); setFrame(nextFrame); }} seek={seek} preview={preview} rendering={rendering}
           edit={edit} render={render} cancel={() => void window.aivoraV4.request({ kind: "cancelRender" })}
-          busy={!!activity} frameTick={frameToTick(1, snapshot.timeline.frameRate)} />}
+          busy={!!activity} frameTick={frameToTick(1, snapshot.timeline.frameRate)} quality={quality?.projectId === snapshot.project.id ? quality : undefined} handoff={handoff?.projectId === snapshot.project.id ? handoff : undefined} importAudio={() => void act({kind:"import",projectId:snapshot.project.id,revision:snapshot.revision,mediaKind:"audio"},"导入独立音频")} />}
       </main>
       <footer className="statusbar"><span className={failed ? "status error" : "status"} role="status">{activity || rendering || status}</span>
         <span>{snapshot ? `修订 ${snapshot.revision} · ${shotCount} 镜 · ${videoClips.length} 已采用 · ${totalTime}` : "v4 独立工程格式"}</span>

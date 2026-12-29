@@ -27,7 +27,8 @@
     "v4:start": "electron out-v4/main/index.js",
     "v4:typecheck": "tsc -p tsconfig.v4.json",
     "v4:smoke": "node scripts/v4-desktop-smoke.mjs",
-    "v4:phase1-smoke": "node scripts/v4-phase1-smoke.mjs"
+    "v4:phase1-smoke": "node scripts/v4-phase1-smoke.mjs",
+    "v4:phase2-smoke": "node scripts/v4-phase2-smoke.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

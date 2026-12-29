@@ -5,9 +5,11 @@ import {
   type ProjectRepository, type ProjectAsset, type ProjectCommand,
 } from "../core";
 import {
-  compileTimeline, frameToTick, reorderVideoClips, trimClip, type TimelineDocument,
+  compileTimeline, frameToTick, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setVideoAudio, type TimelineDocument,
 } from "../timeline";
 import { importMedia, previewFrame, exportMp4, type MediaTools } from "../media";
+import { exportOtioPackage } from "../delivery";
+import { inspectOutput } from "../qc";
 import { currentDirectorProposal } from "../film";
 import { proposeDirector, compileAnimatic } from "../director";
 import { renderAnimatic, type AnimaticInput } from "../animatic";
@@ -18,14 +20,14 @@ const tools: MediaTools = {
   ffmpegPath: process.env.AIVORA_V4_FFMPEG || "ffmpeg",
   ffprobePath: process.env.AIVORA_V4_FFPROBE || "ffprobe",
 };
-const emptyTimeline = (): TimelineDocument => ({
-  version: 1, frameRate: { num: 30, den: 1 }, width: 1920, height: 1080,
+const emptyTimeline = (size?: "1080" | "360"): TimelineDocument => ({
+  version: 1, frameRate: { num: 30, den: 1 }, width: size === "360" ? 640 : 1920, height: size === "360" ? 360 : 1080,
   audioMode: "native", tracks: [{ id: "video-main", kind: "video", clips: [] }],
 });
 let repository: Repo | undefined;
 let directory = "";
 let queue: Promise<unknown> = Promise.resolve();
-let activeRender: { kind: "frame" | "preview" | "export" | "animatic"; controller: AbortController } | undefined;
+let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff"; controller: AbortController } | undefined;
 
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {
   const plan = compileTimeline(timeline);
@@ -73,7 +75,7 @@ function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: string): T
   const frameTick = frameToTick(1, snapshot.timeline.frameRate);
   const sourceOutTick = Math.floor(asset.durationTick / frameTick) * frameTick;
   if (sourceOutTick < frameTick) throw new Error("视频不足一帧。");
-  const adopted = { id: shotId, assetId, sourceInTick: 0, sourceOutTick, timelineStartTick: 0 };
+  const adopted = { id: shotId, shotId, assetId, sourceInTick: 0, sourceOutTick, timelineStartTick: 0, ...(snapshot.timeline.audioMode === "mixed" ? { audio: { participation: "native-mix" as const, gain: 1 } } : {}) };
   const existing = track.clips.findIndex((clip) => clip.id === shotId);
   let clips = track.clips.slice();
   if (existing >= 0) {
@@ -91,6 +93,16 @@ function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: string): T
     return positioned;
   });
   return { ...snapshot.timeline, tracks: snapshot.timeline.tracks.map((item) => item.id === track.id ? { ...item, clips } : item) };
+}
+
+function asMixed(timeline: TimelineDocument): TimelineDocument {
+  if (timeline.audioMode === "mixed") return timeline;
+  if (timeline.tracks.some(track=>track.kind==="audio"&&track.clips.some(clip=>!clip.audioRole))) throw new Error("现有独立音轨未标记声音角色，无法自动转为混音模式。");
+  return { ...timeline, audioMode: "mixed", tracks: timeline.tracks.map(track => ({
+    ...track, clips: track.clips.map(clip => track.kind === "video"
+      ? { ...clip, audio: { participation: timeline.audioMode === "tracks" ? "mute" : "native-mix", gain: 1 } }
+      : { ...clip, gain: clip.gain??1 }),
+  })) };
 }
 
 function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerResponse {
@@ -111,6 +123,8 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "renameProject":
       command = edit;
       break;
+    case "setSceneStage":
+    case "setStageBinding":
     case "setFilmOutline":
     case "adoptDirectorProposal":
     case "adoptAssetCandidate":
@@ -150,6 +164,40 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "assignVideo":
       command = { type: "replaceTimeline", timeline: adoptedTimeline(snapshot, edit.shotId, edit.assetId) };
       break;
+    case "split": {
+      const track = snapshot.timeline.tracks.find(item => item.kind === "video");
+      if (!track) throw new Error("没有主画面轨。");
+      command = { type: "replaceTimeline", timeline: splitVideoClip(snapshot.timeline, track.id, edit.clipId, edit.atFrame, randomUUID()) };
+      break;
+    }
+    case "roll": {
+      const track = snapshot.timeline.tracks.find(item => item.kind === "video");
+      if (!track) throw new Error("没有主画面轨。");
+      command = { type: "replaceTimeline", timeline: rollVideoCut(snapshot.timeline, track.id, edit.leftClipId, edit.rightClipId, edit.deltaFrames) };
+      break;
+    }
+    case "setVideoAudio": {
+      const track = snapshot.timeline.tracks.find(item => item.kind === "video");
+      if (!track) throw new Error("没有主画面轨。");
+      const mixed = asMixed(snapshot.timeline);
+      command = { type: "replaceTimeline", timeline: setVideoAudio(mixed, track.id, edit.clipId, edit.audio) };
+      break;
+    }
+    case "addAudio": {
+      const asset = snapshot.assets.find(item => item.id === edit.assetId && item.kind === "audio");
+      if (!asset?.durationTick) throw new Error("请选择已导入音频。");
+      const plan = compileTimeline(snapshot.timeline);
+      const duration = Math.min(asset.durationTick, plan.totalTicks - edit.timelineStartTick);
+      if (duration <= 0) throw new Error("音频片段须在当前成片时长内。");
+      command = { type: "replaceTimeline", timeline: appendAudioClip(asMixed(snapshot.timeline), randomUUID(), {
+        id: randomUUID(), assetId: edit.assetId, sourceInTick: 0, sourceOutTick: duration, timelineStartTick: edit.timelineStartTick,
+        audioRole: edit.audioRole, gain: edit.gain,
+      }) };
+      break;
+    }
+    case "moveAudio":
+      command = { type: "replaceTimeline", timeline: moveAudioClip(snapshot.timeline, edit.trackId, edit.clipId, edit.timelineStartTick) };
+      break;
     case "trim": {
       const track = snapshot.timeline.tracks.find((item) => item.kind === "video");
       if (!track) throw new Error("没有主画面轨。");
@@ -174,8 +222,8 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
   switch (request.kind) {
     case "new": {
       const input = request.fixture
-        ? { ...fixtureProjectInput(emptyTimeline()), title: request.title }
-        : { title: request.title, timeline: emptyTimeline(), episodes: [{ id: randomUUID(), title: "第 1 集" }] };
+        ? { ...fixtureProjectInput(emptyTimeline(request.size)), title: request.title }
+        : { title: request.title, timeline: emptyTimeline(request.size), episodes: [{ id: randomUUID(), title: "第 1 集" }] };
       replaceRepository(createProject(request.directory, input, validateTimeline), request.directory);
       return projectResponse();
     }
@@ -223,7 +271,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       let snapshot = snapshotAt(request.projectId, request.revision);
       for (const path of request.paths) {
         const imported = await importMedia(path, directory, tools);
-        if (request.mediaKind === "reference" ? imported.kind !== "image" : imported.kind !== "video") throw new Error("请导入所选类型的本地素材。");
+        if (request.mediaKind === "reference" ? imported.kind !== "image" : request.mediaKind === "audio" ? imported.kind !== "audio" : imported.kind !== "video") throw new Error("请导入所选类型的本地素材。");
         const { id, kind, name, relativePath, sha256, byteLength, durationTick } = imported;
         snapshot = target.execute({
           expectedRevision: snapshot.revision, operationId: randomUUID(),
@@ -237,7 +285,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
   }
 }
 
-async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview" | "export" }>): Promise<WorkerResponse> {
+async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview" | "export" | "handoff" }>): Promise<WorkerResponse> {
   // Capture a complete immutable plan and resolved source paths after earlier edits.
   await queue.catch(() => {});
   const snapshot = snapshotAt(request.projectId, request.revision);
@@ -269,15 +317,23 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     // Integrity is checked for all referenced assets, not stale or unused candidates.
     const issues = await target.verifyAssets();
     if (issues.some(issue => paths.has(issue.assetId))) throw new Error("工程素材校验发现问题，请检查原始素材是否完整。");
+    if(request.kind==="handoff"){
+      const result=await exportOtioPackage(plan,resolve,request.outputPath,tools,{name:snapshot.project.title,revision:snapshot.revision,purpose:"production"},controller.signal);
+      return {kind:"handoff",projectId:snapshot.project.id,revision:snapshot.revision,result};
+    }
     const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal);
     if (request.kind === "preview") {
       return { kind: "preview", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path, durationTick: output.probe.durationTick };
     }
+    let qc; let qcError: string | undefined;
+    try {
+      qc = await inspectOutput(output.path, tools, { purpose: "production", expected: { totalFrames: plan.totalFrames, totalTicks: plan.totalTicks, width: plan.width, height: plan.height, frameRate: plan.frameRate } }, controller.signal);
+    } catch (error) { qcError = error instanceof Error ? error.message : String(error); }
     return { kind: "export", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
-      durationTick: output.probe.durationTick, sha256: output.sha256 };
+      durationTick: output.probe.durationTick, sha256: output.sha256, qc, qcError };
   } finally {
     if (activeRender === job) activeRender = undefined;
-    if (controller.signal.aborted && request.kind !== "export") {
+    if (controller.signal.aborted && request.kind !== "export" && request.kind !== "handoff") {
       await unlink(request.outputPath).catch(() => {});
     }
   }
@@ -340,7 +396,7 @@ port.on("message", ({ data }: { data: WorkerEnvelope }) => {
     result = Promise.resolve({ kind: "cancelled" });
   } else if (request.kind === "animatic") {
     result = animatic(request);
-  } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export") {
+  } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export" || request.kind === "handoff") {
     result = render(request);
   } else {
     result = queue.catch(() => {}).then(() => mutation(request));
