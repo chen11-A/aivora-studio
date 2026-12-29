@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../core/json";
-import { frameToTick, validateAudioOwnership, validateTransitions, validateVideoTiming, type RenderPlan } from "../timeline";
+import { compileDialogueDucking, DUCK_GAIN_DB, DUCK_ATTACK_SAMPLES, DUCK_RELEASE_SAMPLES, frameToTick, validateAudioOwnership, validateTransitions, validateVideoTiming, type RenderPlan } from "../timeline";
 import { compileOverlay, type OverlayPlan } from "../overlay/domain";
 import type { SubtitleDocument } from "../subtitles";
 
@@ -30,6 +30,9 @@ const variant = z.object({
   language, planDigest: sha, subtitleDigest: sha, pictureId: id, pictureBasisDigest: sha, decodedPictureSha256: sha,
   format, samples48k: positive, audioMode: z.enum(["native", "tracks", "mixed"]),
   nativeAudio: z.array(nativeSpan), cleanME: z.literal(false),
+  dialogueDucking: z.object({ mode: z.literal("declared-dialogue-placement"), attenuationDb: z.literal(DUCK_GAIN_DB),
+    attackSamples: z.literal(DUCK_ATTACK_SAMPLES), releaseSamples: z.literal(DUCK_RELEASE_SAMPLES),
+    ranges: z.array(z.object({ startSample: integer, endSample: positive }).strict()) }).strict().optional(),
   mp4: file, pcmMix: file, srt: file, ass: file,
   subtitleCueCount: integer, subtitleWarnings: z.array(z.object({ code: id, lineId: id, message: id }).strict()),
   voiceEvidence: z.object({ declaredLines: integer, verifiedPlacements: integer, spokenContentVerified: z.literal(false) }).strict(),
@@ -96,7 +99,7 @@ export function validateRequest(request: DeliveryBundleRequest): void {
     if (languages.has(v.language.toLowerCase()) || v.subtitles.language !== v.language) throw new Error("交付语种与字幕版本不一致或重复。");
     languages.add(v.language.toLowerCase());
     for (const span of v.plan.videoSpans) validateVideoTiming(span,v.plan.frameRate);
-    validateTransitions(v.plan); validateAudioOwnership(v.plan);
+    validateTransitions(v.plan); validateAudioOwnership(v.plan); compileDialogueDucking(v.plan);
     if (v.overlay) {
       const verified = compileOverlay(v.overlay.document,v.plan);
       if (digest(verified) !== digest(v.overlay)) throw new Error("交付叠加轨依据已失效。");
@@ -190,6 +193,9 @@ function validateBakedAudio(v:LanguageEvidence,p:PictureEvidence,sources:Map<str
   const videoSpans=cuts.map(cut=>{const s=native.get(cut.clipId); return {...cut,...(s?{nativeAudio:{participation:s.participation,gain:s.gain}}:{})};});
   for(const span of videoSpans)validateVideoTiming(span,p.format.frameRate);
   validateAudioOwnership({audioMode:v.audioMode,videoSpans,audioSpans});
+  if (v.dialogueDucking && digest(v.dialogueDucking) !== digest(compileDialogueDucking({ dialogueDucking:true, audioSpans, totalAudioSamples48k:v.samples48k }))) {
+    throw new Error("对白优先分轨包络与实际对白放置不一致。");
+  }
 }
 
 export function validateManifest(value: unknown): DeliveryBundleManifest {
@@ -199,6 +205,7 @@ export function validateManifest(value: unknown): DeliveryBundleManifest {
   if (new Set(manifest.sources.map(s => s.id)).size !== manifest.sources.length ||
       new Set(manifest.variants.map(v => v.language.toLowerCase())).size !== manifest.variants.length) throw new Error("交付清单身份重复。");
   const baked = manifest.schema==="aivora-multilingual-delivery-v2";
+  if (!baked && manifest.variants.some(v=>v.dialogueDucking)) throw new Error("旧交付版本不支持对白优先包络。");
   if (manifest.picturePolicy !== (baked?"decoded-yuv420p-sha256-plus-baked-picture-basis":"decoded-yuv420p-sha256-plus-exact-source-cut-basis")) throw new Error("交付画面策略与清单版本不一致。");
   const sources=new Map(manifest.sources.map(s=>[s.id,s]));
   if(baked)for(const s of sources.values())validateSourceEvidence(s);

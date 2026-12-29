@@ -83,6 +83,7 @@ function track(name: string, kind: "Video" | "Audio", children: Child[]) {
 }
 function baseCheck(plan: RenderPlan): void {
   if(plan.audioSpans.some(span=>(span.pan??0)!==0))throw new Error("OTIO 本轮不支持左右声道平衡，不能静默恢复居中。");
+  if(plan.dialogueDucking)throw new Error("OTIO 本轮不支持对白优先包络，不能静默丢失混音效果。");
   if(plan.transitions.length)throw new Error("OTIO 本轮不支持叠化交接，不能静默降级为硬切。");
   if(plan.videoSpans.some(span=>isRetimed(span.retime)))throw new Error("OTIO 本轮不支持变速或定格交接，不能静默恢复为原速。");
   if (plan.version !== 1 || plan.ticksPerSecond !== TICKS_PER_SECOND ||

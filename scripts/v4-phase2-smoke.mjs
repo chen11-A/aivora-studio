@@ -161,9 +161,16 @@ try{
   await page.getByRole("combobox",{name:"音轨角色"}).selectOption("ambience");
   await page.getByRole("button",{name:"添加到当前播放头"}).click();await status("添加独立音频完成");
   assert.equal(await page.getByTestId("audio-track").count(),1);
+  // Opt-in with no independent dialogue is a no-op, one transactional Undo.
+  const ducking=page.getByRole("checkbox",{name:"对白优先"});
+  assert.equal(await ducking.isChecked(),false);
+  await ducking.check();await status("切换对白优先完成");assert.equal(await ducking.isChecked(),true);
+  await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");assert.equal(await ducking.isChecked(),false);
+  await ducking.check();await status("切换对白优先完成");
   await page.getByRole("button",{name:"关闭工程"}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
   await page.getByRole("button",{name:"重新打开"}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
   await stage("剪辑");assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),8);assert.equal(await page.getByTestId("audio-track").count(),1);
+  await page.getByText("独立声音轨 / 声音所有权",{exact:true}).click();assert.equal(await ducking.isChecked(),true);
   await stageButton.click();await locate(112);await assertStage(112,112*frameTick,112*frameTick);
   assert.equal(await page.getByRole("spinbutton",{name:"3D 对象 X"}).inputValue(),"2");
   await page.getByRole("button",{name:"导出 MP4"}).click();await status("MP4 已导出");

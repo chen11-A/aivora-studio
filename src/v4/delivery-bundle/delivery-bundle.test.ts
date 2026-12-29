@@ -7,7 +7,7 @@ import { exportMp4, probeMedia, type MediaTools } from "../media";
 import { compileOverlay } from "../overlay/domain";
 import { fingerprint } from "../media/process";
 import { compileSubtitles, compileVoiceTracks, type SubtitleDocument } from "../subtitles";
-import { compileTimeline, type TimelineDocument } from "../timeline";
+import { compileTimeline, DUCK_AMPLITUDE, type TimelineDocument } from "../timeline";
 import { digest, exportDeliveryBundle, verifyDeliveryBundle, validateManifest, type DeliveryBundleRequest } from ".";
 
 const tools: MediaTools = { ffmpegPath: process.env.AIVORA_V4_FFMPEG ?? "ffmpeg", ffprobePath: process.env.AIVORA_V4_FFPROBE ?? "ffprobe" };
@@ -93,6 +93,27 @@ beforeAll(async () => {
 afterAll(async () => { if (root) await rm(root, { recursive: true, force: true }); });
 
 describe("real portable multilingual delivery", () => {
+  it("preserves placement-based dialogue ducking in full PCM, portable stems and manifest", async () => {
+    const base=makeRequest(), selected=base.variants[0]!;
+    const request={...base,variants:[{...selected,plan:{...selected.plan,dialogueDucking:true as const}}]};
+    const output=join(root,"ducking-bundle");
+    const manifest=await exportDeliveryBundle(request,resolver,output,tools);
+    const v=manifest.variants[0]!;
+    expect(v.dialogueDucking).toMatchObject({mode:"declared-dialogue-placement",attenuationDb:-9,
+      attackSamples:5760,releaseSamples:12000,ranges:[{startSample:12000,endSample:36000}]});
+    const stem=join(output,v.independentTracks.find(t=>t.trackId==="ambient")!.wav.path);
+    const before=amplitude(stem,200,.02,.08),during=amplitude(stem,200,.35,.2),after=amplitude(stem,200,1.2,.2);
+    expect(during/before).toBeCloseTo(DUCK_AMPLITUDE,3);
+    expect(after/before).toBeCloseTo(1,3);
+    expect(amplitude(join(output,v.pcmMix.path),200,.35,.2)).toBeCloseTo(during,3);
+    expect(amplitude(join(output,v.pcmMix.path),400,.35,.2)).toBeGreaterThan(.05);
+    expect(await verifyDeliveryBundle(output,tools,undefined,manifest.manifestDigest)).toEqual(manifest);
+    const {manifestDigest:oldDigest,...body}=manifest;
+    expect(digest(body)).toBe(oldDigest);
+    const altered={...body,variants:[{...v,dialogueDucking:{...v.dialogueDucking!,ranges:[{startSample:1,endSample:36000}]}}]};
+    expect(()=>validateManifest({...altered,manifestDigest:digest(altered)})).toThrow("对白优先");
+  },60000);
+
   it("publishes actual selected-language outputs, shared picture only on decoded identity, and portable verification with sources offline", async () => {
     const request = makeRequest(), output = join(root, "delivery");
     const manifest = await exportDeliveryBundle(request, resolver, output, tools);
