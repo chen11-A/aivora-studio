@@ -75,7 +75,8 @@ function validateTake<T>(content: ProjectContent<T>, take: ShotTake): void {
   if (!asset || asset.kind !== "video") throw new Error("镜头候选必须指向已登记视频。");
   range(take.sourceInTick, take.sourceOutTick, asset.durationTick);
 }
-function appendTake<T>(content: ProjectContent<T>, take: ShotTake): boolean {
+function appendTake<T>(content: ProjectContent<T>, take: ShotTake, grouped = false): boolean {
+  if (!grouped && take.group !== undefined) throw new Error("镜头组必须整组登记。");
   validateTake(content, take);
   const old = content.production.takes.find((entry) => entry.id === take.id);
   if (old) {
@@ -84,6 +85,65 @@ function appendTake<T>(content: ProjectContent<T>, take: ShotTake): boolean {
   }
   content.production.takes.push(detached(take));
   return true;
+}
+
+/** Group members retain their exact original source ranges; no edit to adopted picture. */
+function validateGroup<T>(content: ProjectContent<T>, members: ShotTake[]): void {
+  if (members.length < 2) throw new Error("镜头组至少包含两个镜头。");
+  const first = members[0]!;
+  const group = first.group;
+  if (!group || group.boundarySource !== "manual") throw new Error("镜头组切点依据无效。");
+  label(group.id, "镜头组 ID");
+  const asset = content.assets.find((entry) => entry.id === first.assetId);
+  if (!asset || asset.sha256 !== group.sourceSha256) throw new Error("镜头组原始视频摘要错配。");
+  byId(members, "组内镜头候选");
+  const shots = new Set<string>();
+  let end = -1;
+  for (const take of members) {
+    validateTake(content, take);
+    if (canonicalJson(take.group) !== canonicalJson(group) || take.assetId !== first.assetId ||
+        take.scriptRevision !== first.scriptRevision || take.outlineId !== first.outlineId || take.proposalId !== first.proposalId ||
+        shots.has(take.shotId) || take.sourceInTick < end) throw new Error("镜头组成员身份、依据或源区间顺序错配。");
+    end = take.sourceOutTick;
+    shots.add(take.shotId);
+  }
+}
+type GroupCommand = Extract<ProductionCommand<unknown>, { type: "registerShotGroup" }>;
+export function registerShotGroup<T>(content: ProjectContent<T>, command: GroupCommand): boolean {
+  if (command.takes.some((take) => take.group !== undefined)) throw new Error("镜头组关联由整组登记建立。");
+  const members = command.takes.map((take) => ({ ...take, group: {
+    id: command.groupId, sourceSha256: command.sourceSha256, boundarySource: "manual" as const,
+  } }));
+  validateGroup(content, members);
+  const proposal = currentDirectorProposal(content.film);
+  let previous = -1;
+  const episode = shotEpisode(content, members[0]!.shotId);
+  for (const member of members) {
+    requireCurrentBasis(content, member);
+    const index = proposal!.shots.findIndex((shot) => shot.id === member.shotId);
+    if (!episode || shotEpisode(content, member.shotId) !== episode || index <= previous) {
+      throw new Error("镜头组必须按同一分集的当前镜头顺序登记。");
+    }
+    previous = index;
+  }
+  const old = content.production.takes.filter((take) => take.group?.id === command.groupId);
+  if (old.length) {
+    if (canonicalJson(old) !== canonicalJson(members)) throw new Error("镜头组 ID 已绑定其他成员。");
+    return false;
+  }
+  if (members.some((member) => content.production.takes.some((take) => take.id === member.id))) {
+    throw new Error("镜头组候选 ID 已存在。");
+  }
+  for (const member of members) appendTake(content, member, true);
+  return true;
+}
+export function removeShotGroup<T>(content: ProjectContent<T>, groupId: string): GroupCommand {
+  const members = content.production.takes.filter((take) => take.group?.id === groupId);
+  if (!members.length) throw new Error("镜头组不存在。");
+  const sourceSha256 = members[0]!.group!.sourceSha256;
+  content.production.takes = content.production.takes.filter((take) => take.group?.id !== groupId);
+  return { type: "registerShotGroup", groupId, sourceSha256,
+    takes: members.map(({ group: _group, ...take }) => take) };
 }
 
 interface Placement {
@@ -120,6 +180,13 @@ export function validateProductionState<T>(content: ProjectContent<T>, validateT
   validateOverlayState(content);
   const takes = byId(p.takes, "镜头候选");
   const jobs = byId(p.jobs, "镜头任务");
+  const groups = new Map<string, ShotTake[]>();
+  for (const take of takes.values()) if (take.group) {
+    const members = groups.get(take.group.id) ?? [];
+    members.push(take);
+    groups.set(take.group.id, members);
+  }
+  for (const members of groups.values()) validateGroup(content, members);
   for (const take of takes.values()) {
     validateBasisShape(take);
     // Late results remain recoverable even if their prior local asset-registration was undone.

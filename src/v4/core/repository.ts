@@ -10,7 +10,7 @@ import { initialStage } from "./stage-state";
 import { applyJobCommand, initialProduction } from "./production-state";
 import { applyMutation, assertText, durableJobOwnsAsset, type Mutation, validateContent } from "./model";
 import { resolveManagedMedia, verifyManagedMedia } from "./media";
-import { verifyVfrProvenance } from "./provenance";
+import { fileDigest, verifyVfrProvenance } from "./provenance";
 import { buildStoredObservation, observationAtSnapshot, type StoredObservation } from "./observation-state";
 import { buildStoredSpeechEvidence, speechEvidenceAtSnapshot, suggestSpeechCue, type SpeechEvidenceBinding, type SpeechLedgerReceipt,
   type StoredSpeechEvidence } from "./speech-state";
@@ -156,7 +156,7 @@ export class ProjectRepository<Timeline> {
     if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "addAssets", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
       "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
-      "addShotTake", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
+      "addShotTake", "registerShotGroup", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
     const { operationId, expectedRevision, command } = request;
     return this.perform(operationId, expectedRevision, { kind: "execute", expectedRevision, command }, (row) => {
@@ -176,6 +176,11 @@ export class ProjectRepository<Timeline> {
       const mutation = applyMutation(content, forward);
       if (!mutation.inverse) return row.revision;
       validateContent(mutation.content, this.validateTimeline);
+      if (command.type === "registerShotGroup") this.verifyGroupSource(mutation.content, command.takes[0]!.assetId, command.sourceSha256);
+      if (command.type === "adoptShotTake") {
+        const take = mutation.content.production.takes.find((take) => take.id === command.takeId);
+        if (take?.group) this.verifyGroupSource(mutation.content, take.assetId, take.group.sourceSha256);
+      }
       if (command.type === "addAsset" || command.type === "addAssets") {
         const existingIds = new Set(content.assets.map((asset) => asset.id));
         for (const asset of mutation.content.assets) if (!existingIds.has(asset.id)) {
@@ -328,6 +333,13 @@ export class ProjectRepository<Timeline> {
       .run(revision, cursor, canonicalJson(content));
   }
 
+  private verifyGroupSource(content: ProjectContent<Timeline>, assetId: string, sha256: string): void {
+    const asset = content.assets.find((entry) => entry.id === assetId)!;
+    const path = resolveManagedMedia(this.projectDir, asset);
+    if (fileDigest(path).sha256 !== sha256) throw new Error("镜头组原始视频内容已变化。");
+    verifyVfrProvenance(this.projectDir, asset);
+  }
+
   private traverseHistory(
     direction: "undo" | "redo",
     expectedRevision: number,
@@ -356,6 +368,11 @@ export class ProjectRepository<Timeline> {
         }
       }
       validateContent(result.content, this.validateTimeline);
+      if (mutation.type === "registerShotGroup") this.verifyGroupSource(result.content, mutation.takes[0]!.assetId, mutation.sourceSha256);
+      if (mutation.type === "adoptShotTake") {
+        const take = result.content.production.takes.find((take) => take.id === mutation.takeId);
+        if (take?.group) this.verifyGroupSource(result.content, take.assetId, take.group.sourceSha256);
+      }
       // No source file deletion on undo. Recovered/missing media can be diagnosed without corrupting history.
       const nextCursor = direction === "undo" ? row.cursor - 1 : row.cursor + 1;
       this.writeState(row.revision + 1, nextCursor, result.content);

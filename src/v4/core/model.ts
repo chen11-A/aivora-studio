@@ -1,4 +1,4 @@
-import { applyProductionCommand, productionBundle, removeManualTake, restoreProduction, validateProductionState, type ProductionBundle } from "./production-state";
+import { applyProductionCommand, productionBundle, registerShotGroup, removeShotGroup, removeManualTake, restoreProduction, validateProductionState, type ProductionBundle } from "./production-state";
 import { applyStageCommand, validateStageState } from "./stage-state";
 import type { StageState } from "../stage/types";
 import { randomUUID } from "node:crypto";
@@ -103,6 +103,7 @@ export type Mutation<T> =
   | { type: "restoreStage"; stage: StageState }
   | { type: "restoreProduction"; bundle: ProductionBundle<T> }
   | { type: "removeManualTake"; id: string }
+  | { type: "removeShotGroup"; groupId: string }
   | { type: "removeEpisode"; id: string }
   | { type: "removeScene"; id: string }
   | { type: "removeShot"; id: string }
@@ -205,6 +206,13 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
     case "setShotLock":
       inverse = { type: "restoreProduction", bundle: productionBundle(content) };
       if (!applyProductionCommand(content, mutation)) return { content, inverse: null };
+      break;
+    case "registerShotGroup":
+      inverse = { type: "removeShotGroup", groupId: mutation.groupId };
+      if (!registerShotGroup(content, mutation)) return { content, inverse: null };
+      break;
+    case "removeShotGroup":
+      inverse = removeShotGroup(content, mutation.groupId);
       break;
     case "addShotTake":
       inverse = { type: "removeManualTake", id: mutation.take.id };

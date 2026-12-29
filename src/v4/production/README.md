@@ -41,3 +41,7 @@ separate episodes, shots, assets, and versioned preview reviews.
 [Temporal Activity idempotence](https://docs.temporal.io/activity-definition) motivates separating
 external side effects from replayable user editing. No Temporal/Kitsu runtime introduced: retain
 the proven SQLite transaction and global provider ledger.
+
+### 长视频分镜候选（人工确认切点）
+
+参照 [OpenTimelineIO 的 source_range / available_range](https://opentimelineio.readthedocs.io/en/latest/tutorials/time-ranges.html)，保留单份原始媒体及其真实可用区间。一个 `registerShotGroup` 命令提交同一集当前导演方案中的两个或更多镜头、按源区间递增的稳定候选 ID 和原视频 SHA-256。每个半开源区间必须在已登记视频实测时长内，不重叠；允许剪掉中间未使用的画面。组成员持久化同一 group ID 和人工切点依据。不复制、不改写原片，不自动采用、解锁或改时间线；用户可独立选择其中某镜头，锁定及旧剧本基准仍然生效。登记、重做与明确采用组成员时核对实际原始媒体摘要。人工切点不是模型理解剧情、说话人或表演质量的证据，原始视频未被重新生成。
