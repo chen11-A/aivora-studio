@@ -1,6 +1,6 @@
 import { open, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming } from "../timeline";
+import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
 import {
   checkAbort, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
   publishNew, runMedia, sampleCeil,
@@ -38,6 +38,7 @@ function validatePlan(plan: MediaRenderPlan): void {
     cursor += span.outputFrames;
   }
   if (cursor !== plan.totalFrames) throw new Error("渲染计划存在画面缺口");
+  validateTransitions(plan);
   validateAudioOwnership(plan);
   for (const span of plan.audioSpans) {
     if (![span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick]
@@ -157,9 +158,87 @@ function videoFilter(
   }
   // Existing 1x path. FPS round=up maps each source PTS to its earliest
   // output sample at/after that PTS, with one EOF look-ahead sentinel.
-  return `${trim},settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${sourceTicks}-${remainder},tpad=stop_mode=clone:stop=1,fps=${fps}:round=up:start_time=0,trim=end_frame=${span.outputFrames},setpts=PTS-STARTPTS,${fit(plan)}`;
+  return linearVideoFilter(trim, sourceTicks, remainder, span.outputFrames, plan);
+
 }
 
+
+function linearVideoFilter(
+  trim: string, sourceTicks: number, remainder: number, frames: number, plan: MediaRenderPlan,
+): string {
+  const fps = `${plan.frameRate.num}/${plan.frameRate.den}`;
+  return `${trim},settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${sourceTicks}-${remainder},tpad=stop_mode=clone:stop=1,fps=${fps}:round=up:start_time=0,trim=end_frame=${frames},setpts=PTS-STARTPTS,${fit(plan)}`;
+}
+
+function incoming(mapping: ReturnType<typeof mapVideoFrame>): VideoFrameContributor {
+  if (!mapping || mapping.contributors.length !== 2 || !mapping.contributors[1]?.handle) {
+    throw new Error("叠化缺少真实入点前画面映射");
+  }
+  return mapping.contributors[1];
+}
+
+/** Dissolve samples are straight linear weights over normalized YUV code
+ * values (not a claim of optical interpolation or linear-light grading).
+ */
+function dissolveFilter(weight: string, denominator: number): string {
+  if (!Number.isSafeInteger(denominator) || denominator < 1 || denominator * 255 > Number.MAX_SAFE_INTEGER) {
+    throw new Error("叠化权重超出精确像素表达范围");
+  }
+  return `blend=all_expr='floor((A*(${denominator}-(${weight}))+B*(${weight}))/${denominator})':shortest=1:repeatlast=0`;
+}
+
+/** The left placement keeps its original presentation duration. Only its
+ * declared tail is blended with B's actual pre-in handle; B's normal placement
+ * begins at the existing cut. Audio still uses only the primary placements.
+ */
+function appendDissolves(
+  plan: MediaRenderPlan, args: string[], filters: string[], videoInputs: readonly Source[],
+): { labels: string[]; nextInput: number } {
+  let nextInput = videoInputs.length;
+  const labels: string[] = [];
+  for (const [i, span] of plan.videoSpans.entries()) {
+    const transition = plan.transitions.find((item) => item.leftClipId === span.clipId);
+    if (!transition) {
+      labels.push(`[v${i}]`);
+      continue;
+    }
+    const first = incoming(mapVideoFrame(plan, transition.startFrame));
+    const last = incoming(mapVideoFrame(plan, transition.endFrame - 1));
+    const rightIndex = plan.videoSpans.findIndex((v) => v.clipId === transition.rightClipId);
+    const source = videoInputs[rightIndex];
+    if (!source || first.span.clipId !== transition.rightClipId || last.span.clipId !== transition.rightClipId ||
+        first.weightNumerator !== 0 || last.weightNumerator !== last.weightDenominator ||
+        first.weightDenominator !== transition.frames - 1 || last.weightDenominator !== transition.frames - 1 ||
+        first.sourceTick !== transition.sourceInTick || last.sourceTick >= first.span.sourceInTick) {
+      throw new Error("叠化贡献者与编译计划不一致");
+    }
+    const video = requireVideo(first.span, source);
+    const firstFrame = sourceFrameAtTick(first.sourceTick, video.frameRate);
+    const lastFrame = sourceFrameAtTick(last.sourceTick, video.frameRate);
+    if (firstFrame > lastFrame || lastFrame >= video.frameCount) throw new Error("叠化入点前素材范围越界");
+    const sourceTicks = frameTicks(video.frameRate);
+    const remainder = first.sourceTick - firstFrame * sourceTicks;
+    args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
+    const handle = linearVideoFilter(`[${nextInput++}:${video.streamIndex}]trim=start_frame=${firstFrame}:end_frame=${lastFrame + 1}`,
+      sourceTicks, remainder, transition.frames, plan);
+    filters.push(handle + `[tr_b${i}]`);
+    const prefixFrames = span.outputFrames - transition.frames;
+    let a = `v${i}`;
+    if (prefixFrames > 0) {
+      filters.push(`[v${i}]split=2[tr_prefix_src${i}][tr_tail_src${i}]`);
+      filters.push(`[tr_prefix_src${i}]trim=end_frame=${prefixFrames},setpts=PTS-STARTPTS[tr_prefix${i}]`);
+      filters.push(`[tr_tail_src${i}]trim=start_frame=${prefixFrames}:end_frame=${span.outputFrames},setpts=PTS-STARTPTS[tr_tail${i}]`);
+      labels.push(`[tr_prefix${i}]`);
+      a = `tr_tail${i}`;
+    }
+    // T is the zero-based decoded window presentation PTS. FFmpeg's blend N
+    // counter is one-based in tested builds, so use the explicit CFR clock.
+    const weight = `round(T*${plan.frameRate.num}/${plan.frameRate.den})`;
+    filters.push(`[${a}][tr_b${i}]${dissolveFilter(weight, transition.frames - 1)},trim=end_frame=${transition.frames},setpts=PTS-STARTPTS[tr_out${i}]`);
+    labels.push(`[tr_out${i}]`);
+  }
+  return { labels, nextInput };
+}
 
 async function sourceLoader(
   resolver: ResolveMedia, tools: MediaTools, signal?: AbortSignal,
@@ -264,8 +343,8 @@ export async function exportMp4(
       filters.push(videoFilter(i, source, span, plan) + `[v${i}]`);
       videoInputs.push(source);
     }
-    const videos = plan.videoSpans.map((_, i) => `[v${i}]`).join("");
-    filters.push(`${videos}concat=n=${plan.videoSpans.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}` +
+    const { labels, nextInput } = appendDissolves(plan, args, filters, videoInputs);
+    filters.push(`${labels.join("")}concat=n=${labels.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}` +
       (subtitle ? `,${subtitle.filter}[video]` : "[video]"));
     let normalized: Awaited<ReturnType<typeof normalizeMaster>> | undefined;
     if (options.loudness) {
@@ -275,9 +354,9 @@ export async function exportMp4(
         plan.totalAudioSamples48k, options.loudness, tools, signal);
       await verifyPcm(normalized.path, plan, tools, signal);
       args.push(...LOCAL_INPUT_OPTIONS, "-i", normalized.path);
-      filters.push(`[${videoInputs.length}:a]anull[audio]`);
+      filters.push(`[${nextInput}:a]anull[audio]`);
     } else {
-      await appendAudioGraph(plan, args, filters, load, videoInputs.length, videoInputs);
+      await appendAudioGraph(plan, args, filters, load, nextInput, videoInputs);
     }
     args.push("-filter_complex", filters.join(";"), "-map", "[video]", "-map", "[audio]",
       // Explicit CFR gives the MP4 muxer a nominal final sample duration.
@@ -362,21 +441,43 @@ export async function previewFrame(
   validatePlan(plan);
   const mapping = mapVideoFrame(plan, frame);
   if (!mapping) throw new Error("请求帧不在成片时间线内");
-  const source = await (await sourceLoader(resolveMedia, tools, signal))(mapping.span.assetId);
-  const video = requireVideo(mapping.span, source);
-  videoSampling(video, mapping.span, plan);
-  const index = sourceFrameAtTick(mapping.sourceTick, video.frameRate);
-  if (index >= video.frameCount) throw new Error("预览源帧越界");
+  const load = await sourceLoader(resolveMedia, tools, signal);
+  const inputs: { source: Source; video: VideoInfo; index: number; contributor: VideoFrameContributor }[] = [];
+  for (const contributor of mapping.contributors) {
+    const source = await load(contributor.span.assetId);
+    const video = requireVideo(contributor.span, source);
+    videoSampling(video, contributor.span, plan);
+    const index = sourceFrameAtTick(contributor.sourceTick, video.frameRate);
+    if (index >= video.frameCount) throw new Error("预览源帧越界");
+    inputs.push({ source, video, index, contributor });
+  }
+  if (inputs.length !== 1 && inputs.length !== 2) throw new Error("预览叠化贡献者无效");
   await publishNew(outputPath, ".png", signal, async (temporary) => {
     const staging = dirname(temporary);
     const subtitle = options.subtitles ? await prepareSubtitles(options.subtitles, plan, staging, frame) : undefined;
-    const videoFilter = `trim=start_frame=${index}:end_frame=${index + 1},setpts=PTS-STARTPTS,${fit(plan)}` +
-      (subtitle ? `,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=${mapping.timelineTick},${subtitle.filter},setpts=PTS-STARTPTS` : "");
+    const subtitleFilter = subtitle
+      ? `,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=${mapping.timelineTick},${subtitle.filter},setpts=PTS-STARTPTS` : "";
+    const args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", subtitle ? "verbose" : "error", "-n"];
+    const single = (input: typeof inputs[number]) =>
+      `trim=start_frame=${input.index}:end_frame=${input.index + 1},setpts=PTS-STARTPTS,${fit(plan)}`;
+    if (inputs.length === 1) {
+      const input = inputs[0]!;
+      args.push("-filter_threads", "1", ...LOCAL_INPUT_OPTIONS, "-i", input.source.path,
+        "-map", `0:${input.video.streamIndex}`, "-vf", single(input) + subtitleFilter);
+    } else {
+      const a = inputs[0]!, b = inputs[1]!;
+      const left = a.contributor, right = b.contributor;
+      if (left.handle || !right.handle || left.weightDenominator !== right.weightDenominator ||
+          left.weightNumerator + right.weightNumerator !== right.weightDenominator ||
+          right.weightNumerator < 0 || right.weightNumerator > right.weightDenominator) throw new Error("叠化预览权重无效");
+      args.push("-filter_complex_threads", "1", ...LOCAL_INPUT_OPTIONS, "-i", a.source.path,
+        ...LOCAL_INPUT_OPTIONS, "-i", b.source.path, "-filter_complex",
+        `[0:${a.video.streamIndex}]${single(a)}[preview_a];[1:${b.video.streamIndex}]${single(b)}[preview_b];` +
+        `[preview_a][preview_b]${dissolveFilter(String(right.weightNumerator), right.weightDenominator)}${subtitleFilter}[preview]`,
+        "-map", "[preview]");
+    }
     await runMedia(tools.ffmpegPath, [
-      "-hide_banner", "-nostdin", "-nostats", "-loglevel", subtitle ? "verbose" : "error", "-n", "-filter_threads", "1",
-      ...LOCAL_INPUT_OPTIONS, "-i", source.path, "-map", `0:${video.streamIndex}`,
-      "-vf", videoFilter,
-      "-frames:v", "1", "-an", "-c:v", "png", "-threads", "1", "-f", "image2", temporary,
+      ...args, "-frames:v", "1", "-an", "-c:v", "png", "-threads", "1", "-f", "image2", temporary,
     ], signal, undefined, subtitle?.log, subtitle ? staging : undefined);
     subtitle?.assertFont();
     const file = await open(temporary, "r");
