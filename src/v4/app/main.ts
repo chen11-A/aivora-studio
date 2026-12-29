@@ -1,3 +1,4 @@
+import { finishLocalShutdown } from "./local-shutdown";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import { join, isAbsolute, basename } from "node:path";
 import { mkdir, mkdtemp, rm, copyFile } from "node:fs/promises";
@@ -288,9 +289,10 @@ app.on("before-quit", (event) => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
-  void (async () => {
-    await worker?.shutdown();
-    if (previewRoot) await rm(previewRoot, { recursive: true, force: true });
-    app.quit();
-  })();
+  void finishLocalShutdown(
+    () => worker?.shutdown(),
+    () => previewRoot ? rm(previewRoot, { recursive: true, force: true }) : undefined,
+    () => app.quit(),
+    (step, error) => console.error(`[AIVORA] 退出清理失败 (${step})`, error),
+  );
 });

@@ -9,6 +9,10 @@ const evidence=resolve("artifacts/v4-smoke/phase3d");await mkdir(evidence,{recur
 const profile=join(root,"profile"),ffmpeg=process.env.AIVORA_V4_FFMPEG||"ffmpeg",ffprobe=process.env.AIVORA_V4_FFPROBE||"ffprobe";
 const a=join(root,"red-A.mp4"),b=join(root,"blue-B.mp4"),still=join(root,"green-overlay.png"),video=join(root,"yellow-overlay.mp4"),output=join(evidence,`composite-${Date.now()}.mp4`);
 const width=640,height=360;
+let checkpoint="setup";
+function trace(step){checkpoint=step;console.log("[P3D] "+step);}
+const watchdog=setTimeout(()=>{console.error("[P3D] smoke timed out after 15 minutes at: "+checkpoint);process.exit(1);},15*60*1000);
+watchdog.unref();
 function binaryPath(value){if(isAbsolute(value))return value;const result=spawnSync(process.platform==="win32"?"where.exe":"which",[value],{encoding:"utf8",windowsHide:true});if(result.status!==0)throw Error("Cannot resolve selected media executable "+value);return result.stdout.trim().split(/\r?\n/)[0];}
 function run(bin,args,raw=false){const r=spawnSync(bin,args,{encoding:raw?null:"utf8",windowsHide:true,timeout:180000,maxBuffer:16*1024*1024});if(r.status!==0)throw Error(`${bin}: ${r.error??r.stderr??r.status}`);return r.stdout;}
 function tc(frame){return [Math.floor(frame/108000),Math.floor(frame/1800)%60,Math.floor(frame/30)%60,frame%30].map(n=>String(n).padStart(2,"0")).join(":");}
@@ -24,7 +28,8 @@ function purple([r,g,b]){assert.ok(r>75&&b>75&&Math.abs(r-b)<55&&g<65,`expected 
 function yellow([r,g,b]){assert.ok(r>150&&g>150&&b<65,`expected yellow, got ${r},${g},${b}`);}
 function redGreen([r,g,b]){assert.ok(r>65&&g>65&&b<65,`expected mixed red/green, got ${r},${g},${b}`);}
 function tone(path,time,hz){const pcm=run(ffmpeg,["-v","error","-ss",String(time),"-i",path,"-t","0.2","-vn","-ac","1","-ar","48000","-f","s16le","-"],true);let s=0,c=0;const n=pcm.length/2;for(let i=0;i<n;i++){const v=pcm.readInt16LE(i*2)/32768;s+=v*Math.sin(2*Math.PI*hz*i/48000);c+=v*Math.cos(2*Math.PI*hz*i/48000);}return 2*Math.hypot(s,c)/n;}
-function launch(){return electron.launch({args:["--use-angle=swiftshader",resolve("out-v4/main/index.js")],env:{...process.env,AIVORA_V4_USER_DATA:profile,AIVORA_V4_FFMPEG:ffmpeg,AIVORA_V4_FFPROBE:ffprobe},timeout:60000});}
+async function launch(){const app=await electron.launch({args:["--use-angle=swiftshader",resolve("out-v4/main/index.js")],env:{...process.env,AIVORA_V4_USER_DATA:profile,AIVORA_V4_FFMPEG:ffmpeg,AIVORA_V4_FFPROBE:ffprobe},timeout:60000});
+ app.process().stderr?.on("data",chunk=>{const message=String(chunk);if(message.includes("[AIVORA]")||message.includes("UnhandledPromiseRejection"))process.stderr.write(message);});return app;}
 try{
  for(const [path,color,hz,duration] of [[a,"red",330,3],[b,"blue",550,3],[video,"yellow",1230,1]])run(ffmpeg,["-v","error","-f","lavfi","-i",`color=c=${color}:s=320x180:r=30:d=${duration}`,"-f","lavfi","-i",`sine=frequency=${hz}:sample_rate=48000:duration=${duration}`,"-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-c:a","aac","-shortest",path]);
  run(ffmpeg,["-v","error","-f","lavfi","-i","color=lime:s=64x64","-frames:v","1","-threads","1",still]);
@@ -95,26 +100,29 @@ try{
   await fill("叠加起始主帧",100);await fill("叠加结束主帧",130);await fill("叠加视频源起帧",0);await fill("叠加归一化宽度",0.25);await fill("叠加归一化高度",0.5);await fill("叠加关键帧 1 X",0.5);await fill("叠加关键帧 1 Y",0.25);
   await page.getByRole("button",{name:"添加 V2 叠加片段"}).click();await status("添加 V2 叠加完成");
   assert.equal(await page.getByTestId("overlay-track").getByRole("button").count(),2);yellow((await preview(110,"video-pip"))(400,180));
+  trace("video overlay physical pixels validated");
   // Any changed master cut invalidates the old V2 basis. Rebind is explicit and undoable.
-  await stageButton().click();await locate(0);await videoButton().click();await fill("源终点帧",89);await page.getByRole("button",{name:"应用裁切"}).click();await status("应用裁切完成");
+  trace("stale overlay: locate and trim");await stageButton().click();await locate(0);await videoButton().click();await fill("源终点帧",89);await page.getByRole("button",{name:"应用裁切"}).click();await status("应用裁切完成");trace("stale overlay: trim committed");
   await page.getByTestId("overlay-stale").waitFor();assert.equal(await page.getByRole("button",{name:"导出 MP4"}).isEnabled(),false);
-  await page.getByRole("button",{name:"重新绑定当前主时间线"}).click();await status("重新绑定 V2完成");assert.equal(await page.getByRole("button",{name:"导出 MP4"}).isEnabled(),true);
-  await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");await page.getByTestId("overlay-stale").waitFor();
+  trace("stale overlay: rebind");await page.getByRole("button",{name:"重新绑定当前主时间线"}).click();await status("重新绑定 V2完成");assert.equal(await page.getByRole("button",{name:"导出 MP4"}).isEnabled(),true);
+  trace("stale overlay: undo rebind");await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");await page.getByTestId("overlay-stale").waitFor();
   await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");
   assert.equal(Number(await timeline().nth(1).getAttribute("data-start-frame")),90);assert.equal(await page.getByRole("button",{name:"导出 MP4"}).isEnabled(),true);
+  trace("stale overlay: undo trim and assertions passed");
   // Actual packaged-style restart from same isolated appData; no auto-open.
   const projectPath=await page.locator(".project-info small").getAttribute("title");const last=JSON.parse(await readFile(join(profile,"last-v4-project.json"),"utf8"));assert.equal(last.directory,projectPath);
-  await app.close();app=await launch();page=await app.firstWindow();page.setDefaultTimeout(60000);
+  trace("close first app");await app.close();trace("first app closed, relaunch");app=await launch();page=await app.firstWindow();page.setDefaultTimeout(60000);
   await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();await page.getByRole("button",{name:"重新打开"}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();await stage("剪辑");
   assert.equal(await page.locator(".project-info small").getAttribute("title"),projectPath);assert.equal(await page.getByTestId("overlay-track").getByRole("button").count(),2);
   session=(await readdir(profile)).find(name=>name.startsWith("preview-session-"));assert.ok(session);cache=join(profile,session);
-  purple((await preview(87,"reopened-dissolve"))(50,40));yellow((await preview(110,"reopened-overlay"))(400,180));
+  trace("reopened project, verify physical pixels");purple((await preview(87,"reopened-dissolve"))(50,40));yellow((await preview(110,"reopened-overlay"))(400,180));
   await app.evaluate(({dialog},path)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:path});},output);
   await page.getByRole("button",{name:"导出 MP4"}).click();await status("MP4 已导出");
   const probe=JSON.parse(run(ffprobe,["-v","error","-count_frames","-show_streams","-of","json",output]));
   assert.equal(Number(probe.streams.find(stream=>stream.codec_type==="video").nb_read_frames),170);
   red(pixels(output,85)(50,40));purple(pixels(output,87)(50,40));blue(pixels(output,90)(50,40));green(pixels(output,0)(400,180));redGreen(pixels(output,10)(465,180));yellow(pixels(output,110)(400,180));
   assert.ok(tone(output,2.75,330)>.03);assert.ok(tone(output,2.75,550)<.01);assert.ok(tone(output,3.2,550)>.03);assert.ok(tone(output,3.6,1230)<.005);
+  trace("composite export pixels and audio validated");
   // Baked multilingual delivery through the actual desktop command. The existing
   // MP4 was exported before captions, so its real decoded picture is the oracle.
   await stageButton().click();await locate(0);await videoButton().click();
@@ -141,6 +149,7 @@ try{
   assert.match(await readFile(join(bundle,manifest.variants.find(item=>item.language==="zh-CN").srt.path),"utf8"),/你好。/);
   assert.match(await readFile(join(bundle,manifest.variants.find(item=>item.language==="en-US").ass.path),"utf8"),/Hello\./);
 
+  trace("multilingual bundle decoded equality verified");
   for(const [w,h] of [[1280,800],[1920,1080]]){
    await app.evaluate(({BrowserWindow},size)=>{const window=BrowserWindow.getAllWindows()[0];if(window.isMaximized())window.unmaximize();window.setContentSize(size[0],size[1]);},[w,h]);
    try{await page.waitForFunction(size=>window.innerWidth===size[0]&&window.innerHeight===size[1],[w,h],{timeout:2000});}catch{await page.setViewportSize({width:w,height:h});await page.waitForFunction(size=>window.innerWidth===size[0]&&window.innerHeight===size[1],[w,h]);}
@@ -148,7 +157,8 @@ try{
    assert.ok(fits,`core controls fit ${w}x${h}`);await page.screenshot({path:join(evidence,`layout-${w}x${h}.png`)});
   }
   // A changed stored ID must not implicitly open a different project.
-  await app.close();await writeFile(join(profile,"last-v4-project.json"),JSON.stringify({...last,projectId:"fixture-wrong-project-id"}));app=await launch();page=await app.firstWindow();page.setDefaultTimeout(60000);await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();await page.getByRole("button",{name:"重新打开"}).click();await page.locator(".status.error").filter({hasText:"实际工程身份已改变"}).waitFor();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
+  trace("second app close, test wrong project identity");await app.close();await writeFile(join(profile,"last-v4-project.json"),JSON.stringify({...last,projectId:"fixture-wrong-project-id"}));app=await launch();page=await app.firstWindow();page.setDefaultTimeout(60000);await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();await page.getByRole("button",{name:"重新打开"}).click();await page.locator(".status.error").filter({hasText:"实际工程身份已改变"}).waitFor();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
   console.log(JSON.stringify({ok:true,frames:170,actualDissolve:[85,87,89,90],actualOverlay:[0,10,110],audioHardCut:true,overlayAudioExcluded:true,fullRelaunch:true,wrongIdentityRejected:true,portableBakedPicture:master.decodedPictureSha256,portableLanguages:manifest.variants.map(item=>item.language),output}));
- }finally{await app.close();}
-}finally{await rm(root,{recursive:true,force:true});}
+ }catch(error){console.error("[P3D] failed at "+checkpoint,error);throw error;}
+ finally{trace("final app close");await app.close();trace("final app closed");}
+}finally{try{await rm(root,{recursive:true,force:true});}finally{clearTimeout(watchdog);}}
