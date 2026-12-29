@@ -38,12 +38,14 @@ jobs:
           }
           ffmpeg -version
           ffprobe -version
-      - name: v4 types, lint, and tests only
-        run: |
-          pnpm v4:typecheck
-          pnpm exec eslint src/v4
-          pnpm exec vitest run src/v4
-          pnpm v4:build
+      - name: v4 typecheck
+        run: pnpm v4:typecheck
+      - name: v4 lint
+        run: pnpm exec eslint src/v4
+      - name: v4 tests (fail on any failed test)
+        run: pnpm exec vitest run src/v4
+      - name: v4 build
+        run: pnpm v4:build
       - name: Linux Electron actual entry smoke
         if: runner.os == 'Linux'
         run: xvfb-run -a pnpm v4:smoke

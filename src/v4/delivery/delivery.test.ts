@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cp, mkdtemp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -60,7 +60,7 @@ describe("portable OTIO hard-cut package", () => {
     await rename(output, relocated);
     for (const p of actual.values()) await rename(p, p + ".offline");
     try {
-      expect(await verifyOtioPackage(relocated)).toMatchObject({ directory: relocated, mediaCount: 3, revision: 17 });
+      expect(await verifyOtioPackage(relocated)).toMatchObject({ directory: await realpath(relocated), mediaCount: 3, revision: 17 });
       for (const source of [video[0], video[1], sound[1]]) {
         expect((await stat(join(relocated, source.media_references.DEFAULT_MEDIA.target_url))).isFile()).toBe(true);
       }
