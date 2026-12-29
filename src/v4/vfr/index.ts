@@ -199,6 +199,12 @@ export async function normalizeVfr(
     for (const key of Object.keys(names) as (keyof typeof names)[]) {
       const value = original.video.color[key]; if (value) args.push("-" + names[key], value);
     }
+    // x264 can omit VUI when all other color attributes are unspecified even
+    // with -color_range tv. Explicitly write the known H.264 range bit rather
+    // than accepting unknown metadata or changing picture samples.
+    if (original.video.color.color_range === "tv" || original.video.color.color_range === "pc") {
+      args.push("-bsf:v", "h264_metadata=video_full_range_flag=" + (original.video.color.color_range === "pc" ? "1" : "0"));
+    }
     if (audio) args.push("-map", "[a]", "-c:a", "pcm_f32le", "-ar", String(audio.sampleRate));
     else args.push("-an");
     await runMedia(tools.ffmpegPath, [...args, "-f", "mov", derivativePath], signal);
