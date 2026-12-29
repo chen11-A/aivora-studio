@@ -1,4 +1,5 @@
 import { LocalExports, type OutputScope } from "./export";
+import { filmEditSchemas, parseFilmEdit, type FilmEdit } from "./film-edit";
 import { randomUUID } from "node:crypto";
 import { ProjectConflictError, type ProjectCommand, type ProjectRepository, type ProjectSnapshot } from "../core";
 import { applyMutation, validateContent } from "../core/model";
@@ -6,7 +7,7 @@ import { compileTimeline, type TimelineDocument } from "../timeline";
 import { validateMcpTimeline } from "./scope";
 
 type ObjectValue = Record<string, unknown>;
-type Edit = Extract<ProjectCommand<TimelineDocument>, { type: "renameProject" | "editScript" | "addScene" | "addShot" }> | { type: "undo" };
+type Edit = Extract<ProjectCommand<TimelineDocument>, { type: "renameProject" | "editScript" | "addScene" | "addShot" }> | { type: "undo" } | FilmEdit;
 type Prepared = { revision: number; edit: Edit; expires: number };
 type Tool = { name: string; description: string; inputSchema: ObjectValue; annotations?: ObjectValue };
 const str = { type: "string", minLength: 1 };
@@ -22,6 +23,7 @@ const commandSchema = {
     object({ type: { const: "addScene" }, scene: object({ id: textValue(128), episodeId: textValue(128), title: textValue(512) }) }),
     object({ type: { const: "addShot" }, shot: object({ id: textValue(128), sceneId: textValue(128), title: textValue(512) }) }),
     object({ type: { const: "undo" } }),
+    ...filmEditSchemas,
   ],
 };
 
@@ -67,7 +69,11 @@ function editFrom(value: unknown): Edit {
     case "undo":
       fields(value, ["type"]);
       return { type: "undo" };
-    default: fail("编辑类型不受支持。");
+    default: {
+      const filmEdit = parseFilmEdit(value);
+      if (!filmEdit) fail("编辑类型或提案结构不受支持。");
+      return filmEdit;
+    }
   }
 }
 function projectView(snapshot: ProjectSnapshot<TimelineDocument>) {
@@ -86,8 +92,8 @@ function projectView(snapshot: ProjectSnapshot<TimelineDocument>) {
       outline: snapshot.film.outline ? {
         id: snapshot.film.outline.id, scriptRevision: snapshot.film.outline.scriptRevision,
         entities: snapshot.film.outline.entities.map(({ id, kind, name }) => ({ id, kind, name })),
-        beats: snapshot.film.outline.beats.map(({ id, sceneId, kind, text, sourceStart, sourceEnd, speakerId }) =>
-          ({ id, sceneId, kind, text, sourceStart, sourceEnd, speakerId })),
+        beats: snapshot.film.outline.beats.map(({ id, sceneId, kind, text, sourceStart, sourceEnd, speakerId, characterIds, props, stateBefore, stateAfter }) =>
+          ({ id, sceneId, kind, text, sourceStart, sourceEnd, speakerId, characterIds, props, stateBefore, stateAfter })),
       } : null,
       proposals: snapshot.film.proposals.map(({ id, scriptRevision, outlineId, shots }) => ({
         id, scriptRevision, outlineId, shots: shots.map(({ id, sceneId, title, beatIds, durationTick, lines, referenceEntityIds }) =>
