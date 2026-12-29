@@ -86,7 +86,7 @@ export function checkManifest(value: unknown): ObservationManifest {
 
 const observer = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("human"), observerId: id }).strict(),
-  z.object({ kind: z.literal("vlm"), modelId: id, modelVersion: id, responseId: id }).strict(),
+  z.object({ kind: z.literal("vlm"), modelId: id, modelVersion: id, responseId: id, requestId: sha.optional(), approvedFrameIds: z.array(id).min(1).max(MAX_OBSERVATION_FRAMES).optional() }).strict(),
 ]);
 const finding = z.object({
   kind: z.enum(["fact", "suggestion"]), text: z.string().trim().min(1).max(2000),
@@ -113,6 +113,13 @@ export function recordObservation(manifestValue: ObservationManifest, responseVa
         f.frameIds.some(frameId => !manifest.frames.some(frame => frame.id === frameId)) ||
         (response.observer.kind === "vlm" && f.confidence === undefined))) {
     throw new Error("观察回复未绑定已审核证据或帧；不保存为当前观察");
+  }
+  if (response.observer.kind === "vlm" && response.observer.approvedFrameIds) {
+    const approved = response.observer.approvedFrameIds;
+    if (new Set(approved).size !== approved.length || approved.some(id => !manifest.frames.some(f => f.id === id)) ||
+        response.findings.some(f => f.frameIds.some(id => !approved.includes(id)))) {
+      throw new Error("模型观察引用了未批准发送的帧。");
+    }
   }
   return {
     ...response, recordId: digestJson(response), createdAt: new Date().toISOString(),
