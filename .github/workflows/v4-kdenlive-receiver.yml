@@ -1,0 +1,64 @@
+name: Optional Kdenlive native receiving-client gate
+on:
+  push:
+    branches: [v4-nle-verify]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.25.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Hosted Linux display and accessibility tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick
+      - name: Official KDE pinned portable release
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 2 --max-time 180 \
+            'https://download.kde.org/Attic/kdenlive/25.08/linux/kdenlive-25.08.3-x86_64.AppImage' -o kdenlive.AppImage
+          echo '38ec1bdec007ccd9171f951ba00ded8cc2dd43570c14a438e88fabb4f0a81f4f  kdenlive.AppImage' | sha256sum -c
+          chmod 700 kdenlive.AppImage
+          ./kdenlive.AppImage --appimage-extract > appimage-extract.log
+          test -x squashfs-root/AppRun
+      - name: Actual AIVORA fixture export and relocate with original sources removed
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/kdenlive-evidence"
+          AIVORA_TEST_OTIO_COPY="$RUNNER_TEMP/otio-original" pnpm exec vitest run src/v4/delivery/delivery.test.ts | tee "$RUNNER_TEMP/kdenlive-evidence/aivora-export.log"
+          mv "$RUNNER_TEMP/otio-original" "$RUNNER_TEMP/kdenlive-evidence/relocated # 中文"
+          test ! -e "$RUNNER_TEMP/otio-original"
+      - name: Actual native Kdenlive GUI import, save, reopen and render
+        run: |
+          set -euo pipefail
+          export QT_QPA_PLATFORM=xcb QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8
+          export HOME="$RUNNER_TEMP/kdenlive-home" XDG_CONFIG_HOME="$RUNNER_TEMP/kdenlive-config" XDG_CACHE_HOME="$RUNNER_TEMP/kdenlive-cache" XDG_DATA_HOME="$RUNNER_TEMP/kdenlive-data" XDG_RUNTIME_DIR="$RUNNER_TEMP/kdenlive-runtime"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash -c '
+            set -euo pipefail
+            openbox --sm-disable > "$RUNNER_TEMP/kdenlive-evidence/window-manager.log" 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true" EXIT
+            /usr/bin/python3 scripts/v4-kdenlive-receiver.py "$RUNNER_TEMP/squashfs-root/AppRun" "$RUNNER_TEMP/kdenlive-evidence"
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kdenlive-native-receiver-evidence
+          path: ${{ runner.temp }}/kdenlive-evidence/
+          if-no-files-found: warn
+          retention-days: 3
