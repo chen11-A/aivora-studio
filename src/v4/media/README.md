@@ -31,3 +31,10 @@ During development, FFmpeg 7.1.6 on the cloud host was exercised with generated 
 - 使用字幕模块唯一 `SubtitlePlan`，比较 timelineBasis 而不仅仅比较总时长；生成同一 UTF-8 ASS，libass 应用到实际成片时间戳与 settled seek 帧。SRT 是同一字幕 cue 的文本交付；不把未验证的 ASS 特效当成纯字幕导入。测试在 24fps 13/35、41/67 帧实测中文和英文形状并核对相邻无字幕、MP4 与 PNG mask。以已许可仓库字体 NotoSansCJK-Regular.ttc（OFL-1.1-LICENSE.txt），固定 staging 文件名，不把任意用户路径拼进滤镜。libass 报告实际字族选择，缺字/字体替代拒绝发布。
 - 两遍 FFmpeg loudnorm：先混音为 48kHz stereo 浮点 PCM，实际测量 I/TP/LRA/threshold/offset 和 NaN/Inf；第二遍按实际测量值归一化（FFmpeg 实际 linear/dynamic 模式写入报告）；验证归一化 PCM 的解码样本数与再次实测响度，最终 MP4 单次 AAC 编码后重新实测交付。未达目标以 withinTargets=false 报告，不假称达标。严格静音不自动增益，报告 null 响度与 silent；非静音低于测量门限或无效样本拒绝自动归一化。
 - 实际音频测试用非音乐 1000Hz 工程诊断信号和原生静音，未连接模型。不把 AAC 编码后的样本认作 PCM 精确值。当前字幕样式为编译器限定样式，不宣传任意 ASS 特效、字幕动态或验收通过所有语种。
+
+## Phase 3C 正向有理数变速与定格
+
+- 共享编译器 `mapVideoFrame` / `validateVideoTiming` 控制源时间与总轨；非整帧源入点可以保留，速度必须导出精确整帧呈现时长，不将源时长错误视为呈现时长。
+- 对正向有理数速度，按源帧阈值与速度构造可精确表示的 libav 时间基，通过 round=up 的 fps 采样实现最近已发生源帧保持；唯一 EOF lookahead 只用于确定最后一个实际映射帧，实际输出按共同计划帧数截断。定格为明确重复选定源帧、重写精确输出网格，不假装原视频真的静止或拉伸动作。
+- 预览与导出相同映射，遇到无法精确表示的超大有理数时间基明确拒绝，不近似时间戳。原声不自动拉伸/变调；非 1× 或定格须明确 mute/replace/独立轨，0 gain 实际静音，1× 等值有理数保留原声。已编译独立声音留在原计划的绝对样本位置。
+- `retime.test.ts` 实际 FFmpeg 帧亮度 ID验证：0.5× [1,1,2,2,2,3,3,4]；2× [0,2,4,5,7,8]；5 帧定格 [2,2,2,2,2]；24000/1001→30000/1001 的 3/2 变速 [0,1,2,4,5] + 2 帧定格；一致预览、实际 PCM 12800 onset、AAC 另测、禁止双音和原素材不变。还未实现转场叠化、光流补帧、速度曲线或音频变速。
