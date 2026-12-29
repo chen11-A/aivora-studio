@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, detached } from "./json";
 import { initialFilm } from "./film-state";
+import { initialStage } from "./stage-state";
 import { applyMutation, assertText, type Mutation, validateContent } from "./model";
 import { resolveManagedMedia, verifyManagedMedia } from "./media";
 import type {
@@ -130,7 +131,8 @@ export class ProjectRepository<Timeline> {
     }
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
     if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "replaceTimeline",
-      "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate"]
+      "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
+      "setSceneStage", "setStageBinding"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
     const { operationId, expectedRevision, command } = request;
     return this.perform(operationId, expectedRevision, { kind: "execute", expectedRevision, command }, (row) => {
@@ -247,6 +249,7 @@ export function createProject<Timeline>(
     assets: input.assets ?? [],
     timeline: input.timeline,
     film: initialFilm(input.scriptText ?? ""),
+    stage: initialStage(),
   });
   validateContent(content, validateTimeline);
   // Initial assets are imported only after project creation; no nonexistent/fake references.

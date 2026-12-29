@@ -50,7 +50,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       if (typeof request.title !== "string" || !request.title.trim()) throw new Error("请填写剧名。");
       const directory = join(app.getPath("userData"), "projects", randomUUID());
       await mkdir(join(app.getPath("userData"), "projects"), { recursive: true });
-      response = await send({ kind: "new", directory, title: request.title.trim(), fixture: request.fixture === true });
+      response = await send({ kind: "new", directory, title: request.title.trim(), fixture: request.fixture === true, size: request.size });
       break;
     }
     case "open": {
@@ -73,8 +73,8 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       break;
     case "import": {
       const selected = await dialog.showOpenDialog(win, {
-        title: request.mediaKind === "reference" ? "导入参考图片" : "导入本地视频", properties: ["openFile", "multiSelections"],
-        filters: request.mediaKind === "reference" ? [{ name: "参考图片", extensions: ["png", "jpg", "jpeg"] }] : [{ name: "视频", extensions: ["mp4", "mov", "mkv", "webm", "avi", "m4v"] }],
+        title: request.mediaKind === "reference" ? "导入参考图片" : request.mediaKind === "audio" ? "导入独立音频" : "导入本地视频", properties: ["openFile", "multiSelections"],
+        filters: request.mediaKind === "reference" ? [{ name: "参考图片", extensions: ["png", "jpg", "jpeg"] }] : request.mediaKind === "audio" ? [{ name: "音频", extensions: ["wav", "mp3", "m4a", "aac", "flac", "ogg"] }] : [{ name: "视频", extensions: ["mp4", "mov", "mkv", "webm", "avi", "m4v"] }],
       });
       if (selected.canceled || !selected.filePaths.length) return { kind: "cancelled" };
       response = await send({ kind: "import", projectId: request.projectId, revision: request.revision, paths: selected.filePaths, mediaKind: request.mediaKind });
@@ -108,6 +108,12 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       });
       if (selected.canceled || !selected.filePath) return { kind: "cancelled" };
       response = await send({ ...request, outputPath: selected.filePath });
+      break;
+    }
+    case "handoff": {
+      const selected = await dialog.showOpenDialog(win,{title:"选择可编辑素材包的父目录",properties:["openDirectory"]});
+      if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
+      response=await send({...request,outputPath:join(selected.filePaths[0],`AIVORA-OTIO-${randomUUID()}`)});
       break;
     }
     case "cancelRender":

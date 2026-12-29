@@ -26,6 +26,7 @@ export async function runMedia(
   args: readonly string[],
   signal?: AbortSignal,
   onLine?: (line: string) => void,
+  onStderrLine?: (line: string) => void,
 ): Promise<string> {
   checkAbort(signal);
   return await new Promise<string>((resolvePromise, reject) => {
@@ -35,6 +36,7 @@ export async function runMedia(
     });
     let stdout = "";
     let stderr = "";
+    let stderrPending = "";
     let fault: Error | undefined;
     const cancel = () => {
       fault = new Error("媒体操作已取消");
@@ -66,6 +68,19 @@ export async function runMedia(
     });
     child.stderr.on("data", (part: string) => {
       stderr = (stderr + part).slice(-16 * 1024);
+      if (fault || !onStderrLine) return;
+      try {
+        stderrPending += part;
+        let i: number;
+        while ((i = stderrPending.indexOf("\n")) >= 0) {
+          onStderrLine(stderrPending.slice(0, i));
+          stderrPending = stderrPending.slice(i + 1);
+        }
+        if (stderrPending.length > 2 * 1024 * 1024) throw new Error("媒体日志行过大");
+      } catch (error) {
+        fault = error instanceof Error ? error : new Error(String(error));
+        child.kill("SIGKILL");
+      }
     });
     child.on("error", (error) => { fault = error; });
     child.on("close", (code) => {
@@ -74,6 +89,7 @@ export async function runMedia(
       if (code !== 0) return reject(new Error(`媒体工具失败（${code}）：${stderr}`));
       try {
         if (onLine && stdout) onLine(stdout);
+        if (onStderrLine && stderrPending) onStderrLine(stderrPending);
         resolvePromise(onLine ? "" : stdout);
       } catch (error) {
         reject(error);

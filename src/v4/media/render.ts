@@ -1,6 +1,6 @@
 import { open, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import { frameToTick, mapVideoFrame, sourceFrameAtTick } from "../timeline";
+import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership } from "../timeline";
 import {
   checkAbort, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
   publishNew, runMedia, sampleCeil,
@@ -36,10 +36,7 @@ function validatePlan(plan: MediaRenderPlan): void {
     cursor += span.outputFrames;
   }
   if (cursor !== plan.totalFrames) throw new Error("渲染计划存在画面缺口");
-  if (plan.audioMode !== "native" && plan.audioMode !== "tracks" ||
-      plan.audioMode === "native" && plan.audioSpans.length > 0) {
-    throw new Error("原生音频与独立轨音频不能混作同一模式");
-  }
+  validateAudioOwnership(plan);
   for (const span of plan.audioSpans) {
     if (![span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick]
       .every((v) => Number.isSafeInteger(v) && v >= 0 && v % 5 === 0) ||
@@ -78,18 +75,19 @@ function sourceAudio(input: number, source: Source, span: MediaSpan, native: boo
     if (native) return silence(length);
     throw new Error(`独立音轨缺少音频：${span.assetId}`);
   }
-  if (!native && span.sourceOutTick > audio.durationTick) {
+  if (!native && span.sourceOutTick > (source.probe.video ? source.probe.durationTick : audio.durationTick)) {
     throw new Error(`独立音轨源区间越界：${span.assetId}`);
   }
   const start = sampleCeil(span.sourceInTick);
-  // Native audio starts relative to the first video frame. Keep source AV offset.
-  const shift = native ? Math.round((audio.startTick - (source.probe.video?.startTick ?? 0)) / 5) : 0;
+  // All placements of a video asset share the first video frame as source origin.
+  // Pure audio clips use their first decoded sample as origin.
+  const shift = source.probe.video ? Math.round((audio.startTick - source.probe.video.startTick) / 5) : 0;
   const align = shift > 0 ? `,adelay=${shift}S:all=1` :
     shift < 0 ? `,atrim=start_sample=${-shift},asetpts=N/SR/TB` : "";
   if (shift < 0 && sampleCeil(audio.durationTick) <= -shift) {
     return silence(length);
   }
-  return `[${input}:${audio.streamIndex}]asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo${align},apad=whole_len=${start + length},atrim=start_sample=${start}:end_sample=${start + length},asetpts=N/SR/TB`;
+  return `[${input}:${audio.streamIndex}]asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo${align},apad=whole_len=${start + length},atrim=start_sample=${start}:end_sample=${start + length},asetpts=N/SR/TB`;
 }
 
 function videoFilter(
@@ -123,7 +121,65 @@ async function sourceLoader(
   };
 }
 
-/** Exact CFR hard cuts, native or independently placed 48 kHz audio, one video/AAC encode. */
+/** Shared float-domain audio graph for lossless evidence and AAC delivery.
+ * Native ambience/mixed sound is never classified or split by this renderer.
+ */
+async function appendAudioGraph(
+  plan: MediaRenderPlan, args: string[], filters: string[],
+  load: (assetId: string) => Promise<Source>,
+  firstNewInput: number, videoInputs?: readonly Source[],
+): Promise<void> {
+  let input = firstNewInput;
+  const mix: string[] = [];
+  // The native pieces are contiguous at frame boundaries, with sample-ceil
+  // joins and any non-participating occurrence represented by exact silence.
+  if (plan.audioMode === "native" || plan.audioMode === "mixed") {
+    for (const [i, span] of plan.videoSpans.entries()) {
+      const enabled = plan.audioMode === "native" || !!span.nativeAudio;
+      let graph = silence(audioLength(span));
+      if (enabled) {
+        const source = videoInputs?.[i] ?? await load(span.assetId);
+        requireVideo(span, source);
+        if (plan.audioMode === "mixed" && !source.probe.audio) {
+          throw new Error(`已声明原生音频参与，但素材无音频：${span.assetId}`);
+        }
+        if (!videoInputs) {
+          args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
+          graph = sourceAudio(input++, source, span, true);
+        } else {
+          graph = sourceAudio(i, source, span, true);
+        }
+        const gain = span.nativeAudio?.gain ?? 1;
+        graph += `,volume=${gain}:precision=float`;
+      }
+      filters.push(graph + `[native${i}]`);
+    }
+    const native = plan.videoSpans.map((_, i) => `[native${i}]`).join("");
+    filters.push(`${native}concat=n=${plan.videoSpans.length}:v=0:a=1,asetpts=N/SR/TB,atrim=end_sample=${plan.totalAudioSamples48k}[native]`);
+    mix.push("[native]");
+  }
+
+  for (const [i, span] of plan.audioSpans.entries()) {
+    const source = await load(span.assetId);
+    args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
+    const delay = sampleCeil(span.timelineStartTick);
+    filters.push(sourceAudio(input++, source, span, false) +
+      `,volume=${span.gain ?? 1}:precision=float,adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}[a${i}]`);
+    mix.push(`[a${i}]`);
+  }
+  // No automatic gain normalization, ducking, limiter or stem extraction.
+  // Keep float sample values for exact diagnostics (including overshoots).
+  if (mix.length > 1) {
+    filters.push(mix.join("") +
+      `amix=inputs=${mix.length}:duration=longest:normalize=0,atrim=end_sample=${plan.totalAudioSamples48k},asetpts=N/SR/TB[audio]`);
+  } else if (mix.length === 1) {
+    filters.push(mix[0] + "anull[audio]");
+  } else {
+    filters.push(silence(plan.totalAudioSamples48k) + "[audio]");
+  }
+}
+
+/** Exact CFR hard cuts with the same shared float audio graph before AAC. */
 export async function exportMp4(
   plan: MediaRenderPlan,
   resolveMedia: ResolveMedia,
@@ -137,33 +193,16 @@ export async function exportMp4(
   const load = await sourceLoader(resolveMedia, tools, signal);
   const args: string[] = ["-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-filter_complex_threads", "1"];
   const filters: string[] = [];
-  let input = 0;
+  const videoInputs: Source[] = [];
   for (const [i, span] of plan.videoSpans.entries()) {
     const source = await load(span.assetId);
     args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
-    filters.push(videoFilter(input, source, span, plan) + `[v${i}]`);
-    if (plan.audioMode === "native") filters.push(sourceAudio(input, source, span, true) + `[a${i}]`);
-    input++;
+    filters.push(videoFilter(i, source, span, plan) + `[v${i}]`);
+    videoInputs.push(source);
   }
   const videos = plan.videoSpans.map((_, i) => `[v${i}]`).join("");
   filters.push(`${videos}concat=n=${plan.videoSpans.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}[video]`);
-  if (plan.audioMode === "native") {
-    const audios = plan.videoSpans.map((_, i) => `[a${i}]`).join("");
-    filters.push(`${audios}concat=n=${plan.videoSpans.length}:v=0:a=1,asetpts=N/SR/TB,atrim=end_sample=${plan.totalAudioSamples48k}[audio]`);
-  } else if (plan.audioSpans.length) {
-    for (const [i, span] of plan.audioSpans.entries()) {
-      const source = await load(span.assetId);
-      args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
-      const delay = sampleCeil(span.timelineStartTick);
-      filters.push(sourceAudio(input, source, span, false) +
-        `,adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}[a${i}]`);
-      input++;
-    }
-    filters.push(plan.audioSpans.map((_, i) => `[a${i}]`).join("") +
-      `amix=inputs=${plan.audioSpans.length}:duration=longest:normalize=0,atrim=end_sample=${plan.totalAudioSamples48k},asetpts=N/SR/TB[audio]`);
-  } else {
-    filters.push(silence(plan.totalAudioSamples48k) + "[audio]");
-  }
+  await appendAudioGraph(plan, args, filters, load, videoInputs.length, videoInputs);
   args.push("-filter_complex", filters.join(";"), "-map", "[video]", "-map", "[audio]",
     // The MP4 muxer needs a nominal frame duration; passthrough left the final
     // packet at the exclusive track end on FFmpeg 7.1. CFR here is over already
@@ -189,6 +228,43 @@ export async function exportMp4(
     result = { path: resolve(outputPath), ...await fingerprint(temporary, signal), probe };
   });
   if (!result) throw new Error("导出未产生结果");
+  return result;
+}
+
+/** Lossless 48 kHz stereo floating PCM with exact decoded sample evidence.
+ * This is a diagnostic/working master, not an AAC sample-equality assertion.
+ */
+export async function renderPcm(
+  plan: MediaRenderPlan, resolveMedia: ResolveMedia, outputPath: string,
+  tools: MediaTools, signal?: AbortSignal,
+): Promise<ExportResult> {
+  plan = structuredClone(plan);
+  validatePlan(plan);
+  const args: string[] = ["-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-filter_complex_threads", "1"];
+  const filters: string[] = [];
+  await appendAudioGraph(plan, args, filters, await sourceLoader(resolveMedia, tools, signal), 0);
+  args.push("-filter_complex", filters.join(";"), "-map", "[audio]", "-c:a", "pcm_f32le",
+    "-ar", "48000", "-ac", "2", "-f", "wav");
+  let result: ExportResult | undefined;
+  await publishNew(outputPath, ".wav", signal, async (temporary) => {
+    await runMedia(tools.ffmpegPath, [...args, temporary], signal);
+    const probe = await probeMedia(temporary, tools, signal);
+    if (probe.kind !== "audio" || probe.audio?.sampleRate !== 48000 || probe.audio.channels !== 2 ||
+        probe.audio.startTick !== 0 || probe.durationTick !== plan.totalAudioSamples48k * 5) {
+      throw new Error("PCM 格式或时长不符，未发布输出");
+    }
+    let samples = 0;
+    await runMedia(tools.ffprobePath, [
+      "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", "a:0",
+      "-show_frames", "-show_entries", "frame=nb_samples", "-of", "compact=p=0:nk=0", temporary,
+    ], signal, (line) => {
+      const match = /(?:^|\|)nb_samples=(\d+)/.exec(line);
+      if (match) samples += Number(match[1]);
+    });
+    if (samples !== plan.totalAudioSamples48k) throw new Error("PCM 实际解码样本数不符，未发布输出");
+    result = { path: resolve(outputPath), ...await fingerprint(temporary, signal), probe };
+  });
+  if (!result) throw new Error("PCM 导出未产生结果");
   return result;
 }
 
