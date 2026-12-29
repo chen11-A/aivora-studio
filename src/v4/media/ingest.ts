@@ -16,7 +16,7 @@ export async function importMedia(
   checkAbort(signal);
   const source = await realpath(resolve(sourcePath));
   const info = await stat(source);
-  if (!info.isFile() || info.size === 0) throw new Error("请选择非空音视频文件");
+  if (!info.isFile() || info.size === 0) throw new Error("请选择非空图片或音视频文件");
   const root = await realpath(resolve(projectRoot));
   if (!(await stat(root)).isDirectory()) throw new Error("工程目录无效");
   const media = join(root, "media");

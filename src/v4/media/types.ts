@@ -2,9 +2,11 @@
 export type MediaTools = { ffmpegPath: string; ffprobePath: string };
 export type MediaFrameRate = { num: number; den: number };
 export type MediaProbe = {
-  kind: "video" | "audio";
+  kind: "video" | "audio" | "image";
   durationTick: number;
   container: string;
+  /** A single decoded PNG or JPEG has no intrinsic timeline duration. */
+  image?: { streamIndex: number; width: number; height: number };
   video?: {
     streamIndex: number;
     width: number;

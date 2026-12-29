@@ -8,6 +8,7 @@ import type { MediaFrameRate, MediaProbe, MediaTools } from "./types";
 type Stream = {
   index: number;
   codec_type?: string;
+  codec_name?: string;
   width?: number;
   height?: number;
   r_frame_rate?: string;
@@ -146,7 +147,30 @@ export async function probeMedia(
   const videoStream = streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic);
   const audioStream = streams.find((s) => s.codec_type === "audio");
   if (!videoStream && !audioStream) throw new Error("素材不含可用视频或音频");
-  const video = videoStream ? await inspectCfr(file, videoStream, tools, signal) : undefined;
+  const singleImage = data.format?.format_name === "png_pipe" || data.format?.format_name === "jpeg_pipe";
+  let image: MediaProbe["image"];
+  if (singleImage) {
+    if (!videoStream || audioStream || !["png", "mjpeg"].includes(videoStream.codec_name ?? "")) {
+      throw new Error("静态素材必须是单张 PNG 或 JPEG");
+    }
+    const decoded: NonNullable<MediaProbe["image"]>[] = [];
+    await runMedia(tools.ffprobePath, [
+      "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", String(videoStream.index),
+      "-show_frames", "-show_entries", "frame=width,height", "-of", "compact=p=0:nk=0", file,
+    ], signal, (line) => {
+      const width = /(?:^|\|)width=(\d+)/.exec(line);
+      const height = /(?:^|\|)height=(\d+)/.exec(line);
+      if (!width || !height) return;
+      if (decoded.length > 0) throw new Error("静态素材含多个帧");
+      decoded.push({ streamIndex: videoStream.index, width: Number(width[1]), height: Number(height[1]) });
+    });
+    image = decoded[0];
+    if (!image || image.width < 1 || image.height < 1 ||
+        !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height)) {
+      throw new Error("静态素材未通过单帧解码校验");
+    }
+  }
+  const video = !singleImage && videoStream ? await inspectCfr(file, videoStream, tools, signal) : undefined;
   let audio: MediaProbe["audio"];
   if (audioStream) {
     const sampleRate = Number(audioStream.sample_rate);
@@ -165,9 +189,10 @@ export async function probeMedia(
     };
   }
   const probe: MediaProbe = {
-    kind: video ? "video" : "audio",
-    durationTick: video ? video.frameCount * frameTicks(video.frameRate) : audio!.durationTick,
+    kind: image ? "image" : video ? "video" : "audio",
+    durationTick: image ? 0 : video ? video.frameCount * frameTicks(video.frameRate) : audio!.durationTick,
     container: data.format?.format_name ?? "unknown",
+    ...(image ? { image } : {}),
     ...(video ? { video } : {}),
     ...(audio ? { audio } : {}),
   };
