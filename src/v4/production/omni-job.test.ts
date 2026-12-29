@@ -1,15 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, vi } from "vitest";
 import { createProject, openProject, type ProjectRepository, type ProjectCommand } from "../core";
 import { proposeDirector } from "../director";
-import { DispatchLedger, OMNI_MODEL_ID, type ModelCapability, type CreditEvidence } from "../providers";
+import { DispatchLedger, OMNI_MODEL_ID, readOmniReference, type ModelCapability, type CreditEvidence } from "../providers";
 import { dispatchShotOmni, prepareShotOmni, recoverShotOmni, type ShotOmniDependencies } from "./omni-job";
 import type { TimelineDocument } from "../timeline";
-import type { MediaTools } from "../media";
+import { importMedia, type MediaTools } from "../media";
 
 const tools:MediaTools={ffmpegPath:process.env.AIVORA_V4_FFMPEG??"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE??"ffprobe"};
 const timeline:TimelineDocument={version:1,frameRate:{num:30,den:1},width:640,height:360,tracks:[]};
@@ -23,6 +23,48 @@ function seed(path:string){
 }
 
 describe("actual local production bridge + provider contract (no remote endpoint contacted)",()=>{
+ it("uses actual PNG and JPEG bytes from imported CAS .media paths, never suffix guesses or unapproved dispatch",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"v4-omni-refs-")), ledger=new DispatchLedger(join(root,"global.sqlite"));
+  let repo:ProjectRepository<TimelineDocument>|undefined;
+  try{
+   const seeded=seed(join(root,"project"));repo=seeded.repo;
+   const records=[];
+   for(const [ext,codec,color] of [["png","png","red"],["jpg","mjpeg","blue"]] as const){
+    const source=join(root,"reference."+ext);
+    execFileSync(tools.ffmpegPath,["-v","error","-f","lavfi","-i","color=c="+color+":s=64x64","-frames:v","1","-c:v",codec,"-threads","1",source]);
+    const {id,kind,name,relativePath,sha256,byteLength,durationTick}=await importMedia(source,repo.projectDir,tools);
+    expect(relativePath).toMatch(/\.media$/);
+    edit(repo,{type:"addAsset",asset:{id,kind,name,relativePath,sha256,byteLength,durationTick}});
+    const film=repo.snapshot().film;
+    edit(repo,{type:"addAssetCandidate",candidate:{id:ext,entityId:"actor",role:ext,assetId:id,scriptRevision:film.scriptRevision,outlineId:film.outline!.id}});
+    edit(repo,{type:"adoptAssetCandidate",candidateId:ext});
+    records.push({id,source,bytes:readFileSync(source)});
+   }
+   const now=1000,cap:ModelCapability={scope:{provider:"google",accountId:"test",credentialRevision:"1",billingScope:"fixture",remoteProjectId:"fixture",model:OMNI_MODEL_ID,modelVersion:OMNI_MODEL_ID,apiVersion:"v1beta"},task:"video",sourceUrl:"https://aistudio.google.com/docs/omni",checkedAt:now-1,expiresAt:now+10000,status:"verified",omni:{modes:["references"],resolutions:["360p"]}};
+   const input={mode:"references" as const,prompt:"根据已经采用的参考图测试镜头",durationSeconds:3,resolution:"360p" as const,aspectRatio:"16:9" as const};
+   const prepared=await prepareShotOmni(repo,seeded.shotId,["jpg","png"],cap,input,tools,undefined,now);
+   const expected=[
+    {type:"image",mime_type:"image/jpeg",data:records[1]!.bytes.toString("base64")},
+    {type:"image",mime_type:"image/png",data:records[0]!.bytes.toString("base64")},
+   ];
+   expect(JSON.parse(prepared.request.body).input.slice(0,2)).toEqual(expected);
+   const path=repo.resolveAssetPath(records[0]!.id);
+   await expect(readOmniReference(path,"image/jpeg",records[0]!.id,tools)).rejects.toThrow("真实 PNG/JPEG");
+   const changed=Buffer.from(records[0]!.bytes);changed[changed.length-1]=changed.at(-1)!^1;writeFileSync(path,changed);
+   await expect(prepareShotOmni(repo,seeded.shotId,["png"],cap,input,tools,undefined,now)).rejects.toThrow();
+   writeFileSync(path,records[0]!.bytes);
+   const transport=vi.fn(async (_url:string,init:RequestInit)=>{
+    expect(init.method).toBe("POST");expect(JSON.parse(String(init.body)).input.slice(0,2)).toEqual(expected);
+    return Response.json({id:"reference-test",model:OMNI_MODEL_ID,status:"in_progress"});
+   });
+   const proof:CreditEvidence={requestId:prepared.request.id,billingScope:"fixture",proofId:"synthetic",availableMicrosUsd:100,boundMicrosUsd:30,expiresAt:now+10000,funding:"provider-enforced-credits-only"};
+   const deps:ShotOmniDependencies={ledger,currentCapability:()=>cap,approval:{requestId:prepared.request.id,maxMicrosUsd:30,expiresAt:now+10000},resolveCredential:()=>"synthetic-test-key",transport,timeoutMs:10000,now:()=>now};
+   await expect(dispatchShotOmni(repo,prepared,tools,deps)).rejects.toThrow();expect(transport).not.toHaveBeenCalled();
+   expect(repo.snapshot().production.jobs).toEqual([]);
+   expect((await dispatchShotOmni(repo,prepared,tools,{...deps,verifyCreditOnly:()=>proof})).kind).toBe("pending");
+   expect(transport).toHaveBeenCalledTimes(1);expect(repo.snapshot().production.jobs).toHaveLength(1);
+  }finally{repo?.close();ledger.close();rmSync(root,{recursive:true,force:true});}
+ },30000);
  it("denies missing grant before queueing, saves real decoded candidate on authenticated mock GET, never adopts, and prevents duplicate cost",async()=>{
   const root=mkdtempSync(join(tmpdir(),"v4-provider-inbox-"));const project=join(root,"project");
   let repo:ProjectRepository<TimelineDocument>|undefined;const ledger=new DispatchLedger(join(root,"global.sqlite"));
@@ -60,6 +102,15 @@ describe("actual local production bridge + provider contract (no remote endpoint
    expect(await repo.verifyAssets()).toEqual([]);
    const before=transport.mock.calls.length;expect((await recoverShotOmni(repo,prepared.job.id,tools,approved)).kind).toBe("closed");
    expect(transport).toHaveBeenCalledTimes(before);expect(ledger.find(prepared.request.id)?.state).toBe("stale");
+   const restored=repo.undo(repo.snapshot().revision,"undo-script-not-return");
+   expect(restored.project.scriptText).toBe("演员转身。");
+   expect(()=>edit(repo!,{type:"adoptShotTake",takeId:restored.production.takes[0]!.id})).toThrow("已过期");
+   expect(restored.production.takes[0]?.staleReason).toBeTruthy();
+   repo.close();repo=openProject(project);
+   expect(repo.snapshot().production.takes[0]?.staleReason).toBeTruthy();
+   expect(repo.snapshot().production.takeSelections).toEqual([]);
+   expect(transport).toHaveBeenCalledTimes(before);
+
   }finally{repo?.close();ledger.close();rmSync(root,{recursive:true,force:true});}
  },30000);
 });

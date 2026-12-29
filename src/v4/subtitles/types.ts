@@ -25,10 +25,18 @@ export interface SubtitleLine {
   readonly sourceText: string;
   readonly variants: readonly SubtitleVariant[];
 }
+export interface WordHighlightApproval {
+  readonly lineId: string; readonly language: string; readonly recordId: string; readonly bindingId: string; readonly characterId: string;
+}
+export interface WordHighlight {
+  readonly startTick: number; readonly endTick: number; readonly textStart: number; readonly textEnd: number;
+}
 export interface SubtitleDocument {
   readonly version: 1;
   readonly language: string;
   readonly lines: readonly SubtitleLine[];
+  /** Explicit human approval only; times always rederived from stored ASR evidence. */
+  readonly wordHighlightApprovals?: readonly WordHighlightApproval[];
 }
 export interface TimedText {
   readonly startTick: number;
@@ -43,6 +51,7 @@ export interface SubtitleCue extends TimedText {
   readonly language: string;
   readonly sourceInTick: number;
   readonly sourceOutTick: number;
+  readonly wordHighlights?: readonly WordHighlight[];
 }
 export interface SubtitleIssue {
   readonly code: "missing-variant" | "missing-anchor" | "trimmed-cue" | "retimed-cue" | "overlap" | "reading-speed" | "safe-area" | "no-frame";

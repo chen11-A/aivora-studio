@@ -21,6 +21,7 @@ export function PortableDelivery({snapshot,plan,busy}:{snapshot:Snapshot;plan:Re
  }
  return <details className="panel portable-panel"><summary>多语言可移植交付（字幕与代表音轨分开）</summary>
   <p className="hint">导出实际 MP4、未烧录的 SRT/ASS、完整浮点 PCM 混音、已真实存在的独立音轨、视频独立母版及逐文件摘要。只有实际画面摘要及完整源区间/效果依据相同才共享视频母版。原生混音不被分离，不是干净 M&E，不声称第三方客户端已经验证。</p>
+  {!!doc?.wordHighlightApprovals?.length&&<p className="hint">多语交付的 SRT/ASS 为普通文字字幕；当前语音证据绑定的是原主音轨，自动重建语种配音后不沿用逐词高亮。需要高亮请先确认当前语种并使用实际 MP4 导出。</p>}
   {(composite||retimed)&&<p className="hint">变速、定格、叠化及 V2 按实际画面合成为共享视频母版；字幕另附，不是可编辑剪辑工程。</p>}
   {overlayStale&&<p role="alert">V2 主时间线依据已变化，请重新绑定后再交付。</p>}
   {!languages.length&&<p className="hint">请先为当前分集建立源帧定位字幕。</p>}

@@ -14,7 +14,7 @@ export interface OmniExecutionDependencies extends NetworkDependencies {
   readonly resolveCredential: (scope: ProviderScope) => string | null;
   readonly now?: () => number;
   /** Backend-only inbox persistence before financial receipt terminal; no adoption. */
-  readonly persistCandidate?: (value: { requestId: string; responseId: string; candidate: VideoCandidate }) => Promise<void>;
+  readonly persistCandidate?: (value: { requestId: string; responseId: string; candidate: VideoCandidate }) => Promise<"stale" | void>;
 }
 export interface VideoCandidate {
   readonly mimeType: "video/mp4";
@@ -121,9 +121,9 @@ async function terminal(request: PreparedRequest, deps: OmniExecutionDependencie
   // Keep the receipt recoverable by authenticated GET until the actual file has
   // reached the durable project inbox. If persistence fails or process exits,
   // never re-submit the costly generation. This callback is idempotent by request ID.
-  if (deps.persistCandidate) await deps.persistCandidate({requestId:request.id,responseId,candidate});
+  const persisted = await deps.persistCandidate?.({requestId:request.id,responseId,candidate});
   if (deps.ledger.find(request.id)?.state !== "submitting") return result(request,"closed",responseId,"请求已有终态，不重复写回。");
-  const stale = !currentTarget(request,deps) || !sameScope(deps.currentCapability("video")?.scope ?? {} as ProviderScope,request.scope);
+  const stale = persisted === "stale" || !currentTarget(request,deps) || !sameScope(deps.currentCapability("video")?.scope ?? {} as ProviderScope,request.scope);
   deps.ledger.finish(request.id, stale ? "stale" : "candidate", responseId);
   return {kind:stale?"stale":"candidate",requestId:request.id,responseId,candidate};
 }

@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { canonicalJson } from "../core/json";
-import type { PreparedComfyJob } from "./workflow";
+import { parsePrepared,type PreparedComfyJob } from "./workflow";
 export type ComfyState="uploading"|"submitting"|"accepted"|"unknown"|"candidate"|"stale"|"failed"|"cancel-requested"|"cancelled";
 export interface ComfyReceipt{
   job_id:string;
@@ -22,10 +22,31 @@ export class ComfyLedger{
         job_id TEXT PRIMARY KEY NOT NULL,scope_json TEXT NOT NULL,target_json TEXT NOT NULL,output_node TEXT NOT NULL,
         output_kind TEXT NOT NULL,planned_id TEXT UNIQUE NOT NULL,native_id TEXT UNIQUE,
         state TEXT NOT NULL CHECK(state IN ('uploading','submitting','accepted','unknown','candidate','stale','failed','cancel-requested','cancelled'))
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS comfy_production_prepared (
+        job_id TEXT PRIMARY KEY NOT NULL, prepared_json TEXT NOT NULL CHECK(json_valid(prepared_json)),
+        context_json TEXT NOT NULL CHECK(json_valid(context_json))
       ) STRICT;`);
   }
   close():void{this.db.close();}
   find(id:string):ComfyReceipt|undefined{return this.db.prepare("SELECT * FROM comfy_dispatch WHERE job_id=?").get(id) as unknown as ComfyReceipt|undefined;}
+  /** Approved graph and minimal project context only, never media bytes or absolute paths.
+   * Written before any POST; a reopened worker may only recover the existing request. */
+  rememberProduction(job:PreparedComfyJob,context:unknown):void {
+    parsePrepared(job);
+    const prepared=canonicalJson(job),body=canonicalJson(context);
+    this.db.prepare("INSERT OR IGNORE INTO comfy_production_prepared VALUES(?,?,?)").run(job.id,prepared,body);
+    const stored=this.db.prepare("SELECT prepared_json,context_json FROM comfy_production_prepared WHERE job_id=?").get(job.id);
+    if(stored?.prepared_json!==prepared||stored.context_json!==body)throw Error("Worker 请求已绑定不同的工程依据。");
+  }
+  recallProduction(jobId:string):{job:PreparedComfyJob;context:unknown}|null{
+    const record=this.db.prepare("SELECT prepared_json,context_json FROM comfy_production_prepared WHERE job_id=?").get(jobId);
+    if(!record)return null;
+    const job=JSON.parse(String(record.prepared_json)) as PreparedComfyJob;
+    if(job.id!==jobId)throw Error("Worker 已保存请求身份无效。");
+    parsePrepared(job);
+    return {job,context:JSON.parse(String(record.context_json)) as unknown};
+  }
   reserve(job:PreparedComfyJob):ComfyReceipt{
     const id=randomUUID();
     try{this.db.prepare("INSERT INTO comfy_dispatch VALUES(?,?,?,?,?,?,NULL,'uploading')").run(job.id,canonicalJson(job.instance),canonicalJson(job.target),job.outputNodeId,job.outputKind,id);}

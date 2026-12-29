@@ -21,6 +21,9 @@ export interface ShotTake extends ShotBasis {
   assetId: string;
   sourceInTick: number;
   sourceOutTick: number;
+  /** A returned stale/cancelled local generation is kept for review, but cannot be adopted. */
+  staleReason?: string;
+  stageGuide?: { basisSha256:string; range:{startFrame:number;endFrame:number}; options:{width:number;height:number;revision:string} };
 }
 export interface TakeSelection {
   shotId: string;

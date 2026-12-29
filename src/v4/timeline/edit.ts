@@ -2,7 +2,7 @@ import type { VideoTransitionEdit } from "./transition";
 import { frameToTick, type FrameRate } from "./time";
 import { isRetimed, videoDurationTick, type VideoRetime } from "./retime";
 import {
-  compileTimeline,
+  compileTimeline, validateAudioPan,
   type TimelineClip,
   type TimelineDocument,
   type TimelineTrack,
@@ -240,4 +240,20 @@ export function setVideoTransition(
     return next;
   });
   return updateTrack(document, track, clips);
+}
+
+
+/** Linear independent stereo balance, persisted in a single timeline command. */
+export function setAudioPan(
+  document: TimelineDocument, trackId: string, clipId: string, pan: number,
+): TimelineDocument {
+  compileTimeline(document); validateAudioPan(pan);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "audio" || !track.clips.some((clip) => clip.id === clipId)) throw new Error("独立音频片段不存在");
+  return updateTrack(document, track, track.clips.map((clip) => {
+    if (clip.id !== clipId) return clip;
+    const next = { ...clip };
+    if (pan === 0) delete next.pan; else next.pan = pan;
+    return next;
+  }));
 }

@@ -16,7 +16,7 @@ const fontName = "Noto Sans CJK SC";
 const width = 640, height = 360;
 const target = { targetLufs: -16, truePeakDb: -1.5, lra: 7 };
 let root: string, project: string, original: string;
-let source: ImportedMedia, quiet: ImportedMedia;
+let source: ImportedMedia, quiet: ImportedMedia, crest: ImportedMedia;
 const inventory = new Map<string, ImportedMedia>();
 function ffmpeg(args: string[]): Buffer {
   const result = spawnSync(tools.ffmpegPath, ["-hide_banner", "-nostdin", "-v", "error",
@@ -72,9 +72,15 @@ describe("Phase 3 subtitle pixels and measured loudness delivery", () => {
         `aevalsrc=${expr}|${expr}:s=48000:d=5:c=stereo`, "-c:v", "libx264", "-pix_fmt", "yuv420p",
         "-c:a", "pcm_f32le", path]);
     }
+    const crestPath = join(root, "high crest-factor diagnostic.mov");
+    const pulse = "if(lt(mod(t\\,0.5)\\,0.002)\\,0.8\\,0.04*sin(2*PI*1600*t))";
+    ffmpeg(["-f", "lavfi", "-i", `color=c=black:s=${width}x${height}:r=24:d=5`, "-f", "lavfi", "-i",
+      `aevalsrc=${pulse}|${pulse}:s=48000:d=5:c=stereo`, "-c:v", "libx264", "-pix_fmt", "yuv420p",
+      "-c:a", "pcm_f32le", crestPath]);
+    crest = await importMedia(crestPath, project, tools);
     source = await importMedia(original, project, tools);
     quiet = await importMedia(quietPath, project, tools);
-    for (const entry of [source, quiet]) inventory.set(entry.id, entry);
+    for (const entry of [source, quiet, crest]) inventory.set(entry.id, entry);
     expect((await stat(fontPath)).size).toBeGreaterThan(1000000);
   }, 30000);
   afterAll(async () => { if (root) await rm(root, { recursive: true, force: true }); });
@@ -126,6 +132,25 @@ describe("Phase 3 subtitle pixels and measured loudness delivery", () => {
     await expect(exportMp4(changed, asset, stale, tools, undefined, options)).rejects.toThrow("依据已失效");
     await expect(stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
   }, 60000);
+
+  it("measures high-crest AAC candidates and preserves the decoded picture and source", async () => {
+    const plan = compileTimeline(doc(crest));
+    const unnormalized = join(root, "crest-original.mp4"), output = join(root, "crest-mastered.mp4");
+    const originalBytes = await readFile(asset(crest.id));
+    await exportMp4(plan, asset, unnormalized, tools);
+    const result = await exportMp4(plan, asset, output, tools, undefined, { loudness: target });
+    const report = result.loudness!;
+    expect(report.status).toBe("normalized");
+    expect(report.before.truePeakDb! - report.before.integratedLufs!).toBeGreaterThan(15);
+    expect(report.attempts).toBeGreaterThanOrEqual(1);
+    expect(report.attempts).toBeLessThanOrEqual(5);
+    expect(report.delivery.truePeakDb!).toBeLessThanOrEqual(target.truePeakDb);
+    expect(report.withinTargets).toBe(Math.abs(report.delivery.integratedLufs! - target.targetLufs) <= 1 &&
+      report.normalizedPcm.truePeakDb! <= target.truePeakDb);
+    expect(result.probe.audio?.durationTick).toBe(tick(4));
+    expect(grayFrames(output, [0, 47, 95])).toEqual(grayFrames(unnormalized, [0, 47, 95]));
+    expect(await readFile(asset(crest.id))).toEqual(originalBytes);
+  }, 120000);
 
   it("leaves silent work master silent and refuses gated non-silent normalization", async () => {
     const silence = join(root, "silent.mp4");

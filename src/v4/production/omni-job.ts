@@ -49,9 +49,7 @@ export async function prepareShotOmni(repo:Repo, shotId:string, referenceCandida
   for(const id of referenceCandidateIds){
     const candidate=snapshot.film.candidates.find(c=>c.id===id)!;
     const a=snapshot.assets.find(a=>a.id===candidate.assetId)!;
-    const ext=a.relativePath.toLowerCase().split(".").at(-1);
-    if(ext!=="png"&&ext!=="jpg"&&ext!=="jpeg")throw Error("当前只接入明确采用的 PNG/JPEG 参考。");
-    refs.push(await readOmniReference(repo.resolveAssetPath(a.id),ext==="png"?"image/png":"image/jpeg",a.sha256,tools,signal));
+    refs.push(await readOmniReference(repo.resolveAssetPath(a.id),"image/auto",a.sha256,tools,signal));
   }
   if(canonicalJson(selectedBasis(repo.snapshot(),job))!==canonicalJson(target))throw Error("准备期间镜头依据已改变。");
   return {job,request:prepareOmniVideoRequest(capability,target,job.id,{...input,references:refs},now)};
@@ -61,14 +59,14 @@ function getJob(repo:Repo,id:string):ProductionJob {
   if(!job)throw Error("制作任务不存在。");return job;
 }
 
-async function persist(repo:Repo,jobId:string,requestId:string,candidate:VideoCandidate,tools:MediaTools):Promise<void>{
+async function persist(repo:Repo,jobId:string,requestId:string,candidate:VideoCandidate,tools:MediaTools,deps:ShotOmniDependencies):Promise<"stale"|void>{
   const job=getJob(repo,jobId);
   if(job.providerReceiptId!==requestId)throw Error("制作任务与供应商请求不匹配。");
   const existing=repo.snapshot().production.takes.find(t=>t.id===`${job.id}:returned`);
   if(job.status==="succeeded"){
     const asset=repo.snapshot().assets.find(a=>a.id===existing?.assetId);
     if(asset?.sha256!==candidate.digest)throw Error("已持久化候选与恢复字节不同。");
-    if((await repo.verifyAssets()).some(issue=>issue.assetId===asset.id))throw Error("已保存回片素材校验失败。");return;
+    if((await repo.verifyAssets()).some(issue=>issue.assetId===asset.id))throw Error("已保存回片素材校验失败。");return existing?.staleReason?"stale":undefined;
   }
   if(digest(candidate.bytes)!==candidate.digest)throw Error("返回文件摘要无效。");
   const temp=await mkdtemp(join(tmpdir(),"aivora-provider-return-"));
@@ -81,15 +79,23 @@ async function persist(repo:Repo,jobId:string,requestId:string,candidate:VideoCa
       Math.abs(measured.durationTick-candidate.expectedDurationSeconds*240000)>ticksPerFrame(video.frameRate))throw Error("实际回片帧/时长/分辨率与已批准规格不符。");
     const asset=await importMedia(path,repo.projectDir,tools);
     if(asset.sha256!==candidate.digest)throw Error("回片在导入期间发生变化。");
+    // Read the exact original receipt immediately before the synchronous project commit.
+    // An Undo or later unlock must not erase the fact that the return arrived stale.
+    const receipt=deps.ledger.video(requestId);
+    if(!receipt)throw Error("缺少镜头回片的原始请求回执。");
+    const stale=receipt.stopped!==0||canonicalJson(selectedBasis(repo.snapshot(),job))!==receipt.target_json||
+      canonicalJson(deps.currentCapability("video")?.scope??null)!==receipt.scope_json;
     const take:ShotTake={id:`${job.id}:returned`,shotId:job.shotId,scriptRevision:job.scriptRevision,outlineId:job.outlineId,proposalId:job.proposalId,
-      referenceCandidateIds:[...job.referenceCandidateIds],assetId:asset.id,sourceInTick:0,sourceOutTick:asset.durationTick};
+      referenceCandidateIds:[...job.referenceCandidateIds],assetId:asset.id,sourceInTick:0,sourceOutTick:asset.durationTick,
+      ...(stale?{staleReason:"回片登记时镜头、参考、账户或停止状态已变化。"}:{})};
     const {id,kind,name,relativePath,sha256,byteLength,durationTick}=asset;
     edit(repo,{type:"finishShotJob",jobId,outcome:"succeeded",providerReceiptId:requestId,take,asset:{id,kind,name,relativePath,sha256,byteLength,durationTick}});
+    return stale?"stale":undefined;
   }finally{await rm(temp,{recursive:true,force:true});}
 }
 function dependencies(repo:Repo,jobId:string,tools:MediaTools,deps:ShotOmniDependencies):OmniExecutionDependencies {
   return {...deps,currentTarget:id=>id===jobId?selectedBasis(repo.snapshot(),getJob(repo,jobId)):null,
-    persistCandidate:async value=>{await persist(repo,jobId,value.requestId,value.candidate,tools);}};
+    persistCandidate:value=>persist(repo,jobId,value.requestId,value.candidate,tools,deps)};
 }
 function record(repo:Repo,jobId:string,result:OmniJobResult):void {
   const job=getJob(repo,jobId);

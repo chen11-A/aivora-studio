@@ -38,7 +38,8 @@ export function SubtitlePanel({snapshot,plan,clip,frameTick,busy,edit,exportSrt}
    <p className="hint">语言切换不自动替换已采用声音。配音必须重新核对时长及声音所有权，原生混音和外部对白重叠时禁止应用。</p><button disabled={busy||!document.lines.some(item=>item.variants.some(variant=>variant.language===document.language&&variant.voice))} onClick={()=>{if(window.confirm("用当前语种已绑定的实际配音替换字幕所属配音轨？其它音轨保留。"))edit({type:"applySubtitleVoiceTracks"},"应用当前语种配音轨");}}>应用当前语种配音轨</button>
    <button disabled={busy||!compiled.cues.length||compiled.issues.some(issue=>issue.severity==="error")} onClick={exportSrt}>导出当前语言 SRT</button>
   </>}
-  <SpeechReview key={`${snapshot.project.id}:${snapshot.revision}:${episodeId}:${currentLine?.id??"all"}`} snapshot={snapshot} lineId={currentLine?.id} busy={busy}/>
+  {!!document.wordHighlightApprovals?.length&&<p className="hint">{document.wordHighlightApprovals.length} 条人工逐词高亮审批；预览及导出重新核实实际语音和字幕依据，失效时保留普通文字。SRT 为普通字幕。</p>}
+  <SpeechReview key={`${snapshot.project.id}:${snapshot.revision}:${episodeId}:${currentLine?.id??"all"}`} snapshot={snapshot} lineId={currentLine?.id} busy={busy} edit={edit}/>
   {error&&<p role="alert">{error}</p>}
  </details>;
 }

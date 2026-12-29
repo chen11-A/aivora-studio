@@ -1,5 +1,5 @@
 import {useState} from "react";
-import type {Snapshot} from "../app/contracts";
+import type {Snapshot,RevisionEdit} from "../app/contracts";
 import type {SpeechReviewRecord} from "../app/speech-review";
 import type {SpeechCueSuggestion} from "../core/speech-state";
 import {ticksToSeconds} from "../timeline";
@@ -8,7 +8,7 @@ const timingLabel={"word-evidence":"有词级时间证据",partial:"部分时间
 const comparisonLabel={exact:"文字相同","format-only":"仅书写格式差异",different:"识别与原计划不同","no-source":"无计划原文","no-speech":"未识别出文字"};
 const time=(tick:number|null)=>tick===null?"未返回":`${ticksToSeconds(tick).toFixed(3)} s`;
 
-export function SpeechReview({snapshot,lineId,busy}:{snapshot:Snapshot;lineId?:string;busy:boolean}){
+export function SpeechReview({snapshot,lineId,busy,edit}:{snapshot:Snapshot;lineId?:string;busy:boolean;edit(command:RevisionEdit,description:string):void}){
  const [records,setRecords]=useState<SpeechReviewRecord[]>();
  const [running,setRunning]=useState(false);const [error,setError]=useState("");
  const [recordId,setRecordId]=useState("");const [wordIndexes,setWordIndexes]=useState<number[]>([]);
@@ -43,6 +43,8 @@ export function SpeechReview({snapshot,lineId,busy}:{snapshot:Snapshot;lineId?:s
    <p className="hint">下列时间是成片主时间轴上的识别词边界（不是视频源帧）；未返回的词没有自行估计时间。</p>
    <ul aria-label="实际识别词区间">{selected.words.map((word,index)=><li key={index}><label><input type="checkbox" aria-label={`选择识别词 ${index+1} ${word.text}`} checked={wordIndexes.includes(index)} disabled={busy||running||selected.status!=="current"||word.startTick===null||word.endTick===null} onChange={e=>{setSuggestion(undefined);setWordIndexes(old=>(e.target.checked?[...old,index]:old.filter(item=>item!==index)).sort((a,b)=>a-b));}}/> {word.text} · {time(word.startTick)} – {time(word.endTick)} · {word.speakerLabel??"说话人未返回"}</label></li>)}</ul>
    {selected.status==="current"&&character&&<><label className="field">人工确认对应台词角色（模型未确认身份）<select aria-label="确认语音台词角色" value={characterId} disabled={running} onChange={e=>{setCharacterId(e.target.value);setSuggestion(undefined);}}><option value="">请人工选择角色</option><option value={character.id}>{character.name}</option></select></label><button disabled={busy||running||!validWords||!characterId} onClick={()=>void suggest()}>核对所选词并生成时间建议</button></>}
+   <p className="hint">逐词高亮（不改人工文字）：{selected.highlight.approved?selected.highlight.eligible?"已人工批准，按实返词时间渲染":"审批仍在，回退普通字幕："+selected.highlight.reason:selected.highlight.eligible?"精确文字与词时间可用，请人工确认角色后启用":"不可启用："+selected.highlight.reason}</p>
+   {selected.highlight.approved?<button disabled={busy||running} onClick={()=>edit({type:"clearWordHighlight",lineId:selected.lineId,language:selected.language},"移除逐词高亮审批")}>移除逐词高亮审批</button>:selected.highlight.eligible&&<button disabled={busy||running||!characterId} onClick={()=>edit({type:"approveWordHighlight",recordId:selected.recordId,characterId},"批准逐词高亮")}>批准逐词高亮（保留原字幕）</button>}
    {wordIndexes.length>0&&!validWords&&<p className="hint">请选择同一已返回时间组内的连续词；缺失时间或跨组不能拼接。</p>}
   </article>}
   {suggestion&&<article className="candidate-row" data-testid="speech-suggestion"><strong>人工时间建议（未写入字幕）</strong><p>{suggestion.recognizedWords.join(" ")} · {time(suggestion.startTick)} – {time(suggestion.endTick)}</p><small>主时间线区间；只用于人工卡点复核，不自动替换原文、不证明角色身份、口型或表演。现有字幕仍按视频源帧绑定。</small></article>}

@@ -16,7 +16,8 @@ import { acceptsFrame, acceptsRender } from "./render-identity";
 
 const stages = ["剧本", "角色场景", "分镜", "剪辑"] as const;
 type Project = { directory: string; snapshot: Snapshot };
-type Preview = { url: string; revision: number; frame?: number; startFrame?: number; autoplay?: boolean; session?: number; };
+type Preview = { url: string; revision: number; frame?: number; startFrame?: number; autoplay?: boolean; session?: number; subtitleNotes?:string[]; };
+const subtitleNote=(notes?:readonly string[])=>notes?.length?" · "+notes.join("；"):"";
 const describeError = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 export function App() {
@@ -159,7 +160,7 @@ export function App() {
       const result = await window.aivoraV4.request({ kind: "frame", projectId: at.snapshot.project.id, revision: at.snapshot.revision, frame: clamped });
       if (result.kind !== "frame" || !acceptsFrame(latest.current?.snapshot, result, ticket, frameRequest.current)) return;
       setPreview({ url: result.url, revision: result.revision, frame: result.frame });
-      setStatus(`实际解码帧 ${result.frame + 1} · 修订 ${result.revision}`);
+      setStatus(`实际解码帧 ${result.frame + 1} · 修订 ${result.revision}${subtitleNote(result.subtitleNotes)}`);
     } catch (error) {
       if (ticket !== frameRequest.current) return;
       setFailed(true);
@@ -174,7 +175,7 @@ export function App() {
     const startFrame = frame;
     if (kind === "preview" && movieCache.current?.revision === at.snapshot.revision && movieCache.current.normalized === normalizeAudio) {
       setPreview({ ...movieCache.current, startFrame, autoplay, session: ticket });
-      setStatus(`整集预览完成 · 修订 ${at.snapshot.revision}（复用当前预览）`);
+      setStatus(`整集预览完成 · 修订 ${at.snapshot.revision}（复用当前预览）${subtitleNote(movieCache.current.subtitleNotes)}`);
       return;
     }
     if (kind === "preview") movieCache.current = undefined; // backend replaces the previous reusable movie
@@ -186,9 +187,9 @@ export function App() {
       if (result.kind === "preview") {
         if (acceptsRender(latest.current?.snapshot, result)) {
           if (ticket === frameRequest.current) {
-            movieCache.current = { url: result.url, revision: result.revision, normalized: normalizeAudio };
+            movieCache.current = { url: result.url, revision: result.revision, normalized: normalizeAudio,subtitleNotes:result.subtitleNotes };
             setPreview({ ...movieCache.current, startFrame, autoplay, session: ticket });
-            setStatus(`整集预览完成 · 修订 ${result.revision} · ${ticksToSeconds(result.durationTick).toFixed(3)} 秒`);
+            setStatus(`整集预览完成 · 修订 ${result.revision} · ${ticksToSeconds(result.durationTick).toFixed(3)} 秒${subtitleNote(result.subtitleNotes)}`);
           }
         } else {
           setStatus(`修订 ${result.revision} 的预览已过期，未覆盖当前画面。`);
@@ -198,7 +199,7 @@ export function App() {
       } else if (result.kind === "export") {
         const isCurrent = acceptsRender(latest.current?.snapshot, result);
         setQuality(result);
-        setStatus(`MP4 已导出 · 修订 ${result.revision}${isCurrent ? "" : "（先前版本）"} · ${ticksToSeconds(result.durationTick).toFixed(3)} 秒：${result.path}`);
+        setStatus(`MP4 已导出 · 修订 ${result.revision}${isCurrent ? "" : "（先前版本）"} · ${ticksToSeconds(result.durationTick).toFixed(3)} 秒：${result.path}${subtitleNote(result.subtitleNotes)}`);
       } else if (result.kind === "cancelled") {
         setStatus("导出已取消。");
       }
@@ -323,7 +324,7 @@ export function App() {
                       {snapshot.assets.filter(a => a.kind === "video").map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                     </select></label>
                     {groupedTake&&<small>已采用原片区间 {ticksToSeconds(groupedTake.sourceInTick).toFixed(3)}–{ticksToSeconds(groupedTake.sourceOutTick).toFixed(3)}s（组候选）</small>}
-                    <TakePanel snapshot={snapshot} shotId={shot.id} busy={!!activity} edit={edit}/>
+                    <TakePanel snapshot={snapshot} shotId={shot.id} busy={!!activity||!!rendering} edit={edit} onProject={response=>{if(latest.current?.snapshot.project.id===response.snapshot.project.id)applyProject(response);}}/>
                   </article>;
                 })}
               </div>

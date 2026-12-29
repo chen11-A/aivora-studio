@@ -1,6 +1,6 @@
 import { open, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
+import { frameToTick, mapVideoFrame, sourceFrameAtTick, validateAudioOwnership, validateAudioPan, validateVideoTiming, validateTransitions, type VideoFrameContributor } from "../timeline";
 import {
   checkAbort, filterGraphFileArgs, fingerprint, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND,
   publishNew, runMedia, sampleCeil,
@@ -8,7 +8,8 @@ import {
 import { probeMedia } from "./probe";
 import { prepareSubtitles } from "./subtitle-render";
 import { prepareOverlayGraph, type PreparedOverlay } from "../overlay/render";
-import { completeLoudnessReport, measureLoudness, normalizeMaster, validateLoudnessTarget } from "./loudness";
+import { completeLoudnessReport, measureLoudness, validateLoudnessTarget } from "./loudness";
+import { prepareLoudnessDelivery } from "./loudness-delivery";
 import type {
   ExportResult, MediaExportResult, MediaProbe, MediaRenderOptions, MediaRenderPlan, MediaSpan, MediaTools, ResolveMedia,
 } from "./types";
@@ -47,6 +48,16 @@ function validatePlan(plan: MediaRenderPlan): void {
       span.timelineEndTick - span.timelineStartTick !== span.sourceOutTick - span.sourceInTick ||
       span.timelineEndTick > plan.totalTicks) throw new Error("独立音频必须在样本边界且位于成片时间范围内");
   }
+}
+
+/** Stereo balance after the existing source conversion. At center no filter is added,
+ * retaining the exact old graph and samples; no cross-feed or gain boost.
+ */
+function stereoBalanceFilter(panInput?: number): string {
+  const pan = validateAudioPan(panInput);
+  if (pan === 0) return "";
+  const left = pan > 0 ? 1 - pan : 1, right = pan < 0 ? 1 + pan : 1;
+  return `,pan=stereo|c0=${left}*c0|c1=${right}*c1`;
 }
 
 function audioLength(span: MediaSpan): number {
@@ -137,7 +148,7 @@ async function appendAudioGraph(
     args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
     const delay = sampleCeil(span.timelineStartTick);
     filters.push(sourceAudio(input++, source, span, false) +
-      `,volume=${span.gain ?? 1}:precision=float,adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}[a${i}]`);
+      `,volume=${span.gain ?? 1}:precision=float${stereoBalanceFilter(span.pan)},adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}[a${i}]`);
     mix.push(`[a${i}]`);
   }
   // No automatic gain normalization, ducking, limiter or stem extraction.
@@ -198,15 +209,13 @@ export async function exportMp4(
     } else {
       filters.push(concatenated + (subtitle ? `,${subtitle.filter}[video]` : "[video]"));
     }
-    let normalized: Awaited<ReturnType<typeof normalizeMaster>> | undefined;
+    let normalized: Awaited<ReturnType<typeof prepareLoudnessDelivery>> | undefined;
     if (options.loudness) {
       const master = join(staging, "working-master.wav");
       await renderPcm(plan, async (id) => (await load(id)).path, master, tools, signal);
-      normalized = await normalizeMaster(master, join(staging, "normalized-master.wav"),
-        plan.totalAudioSamples48k, options.loudness, tools, signal);
-      await verifyPcm(normalized.path, plan, tools, signal);
+      normalized = await prepareLoudnessDelivery(master, staging, plan.totalAudioSamples48k,
+        options.loudness, tools, (path) => verifyPcm(path, plan, tools, signal), signal);
       args.push(...LOCAL_INPUT_OPTIONS, "-i", normalized.path);
-      filters.push(`[${nextInput}:a]anull[audio]`);
     } else {
       await appendAudioGraph(plan, args, filters, load, nextInput, videoInputs);
     }
@@ -216,13 +225,13 @@ export async function exportMp4(
       await writeFile(script, filters.join(";"), { flag: "wx" });
       args.push(...await filterGraphFileArgs(tools.ffmpegPath, script, signal));
     } else args.push("-filter_complex", filters.join(";"));
-    args.push("-map", "[video]", "-map", "[audio]",
+    args.push("-map", "[video]", "-map", normalized ? `${nextInput}:a:0` : "[audio]",
       // Explicit CFR gives the MP4 muxer a nominal final sample duration.
       "-r", `${plan.frameRate.num}/${plan.frameRate.den}`, "-fps_mode", "cfr",
       "-enc_time_base:v", `${plan.frameRate.den}/${plan.frameRate.num}`,
       "-video_track_timescale", String(MEDIA_TICKS_PER_SECOND), "-movie_timescale", String(MEDIA_TICKS_PER_SECOND),
       "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
-      "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4");
+      ...(normalized ? ["-c:a", "copy"] : ["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"]), "-movflags", "+faststart", "-f", "mp4");
     await runMedia(tools.ffmpegPath, [...args, temporary], signal, undefined, subtitle?.log, subtitle ? staging : undefined);
     subtitle?.assertFont();
     const probe = await probeMedia(temporary, tools, signal);

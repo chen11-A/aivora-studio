@@ -103,10 +103,24 @@ export function exportAss(plan: SubtitlePlan, options: AssStyleOptions): string 
     `Style: Default,${fontName},${size},&H00FFFFFF,&H00FFFFFF,&H00111111,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,${mx},${mx},${mv},1`,
     "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
   ];
-  const events = plan.cues.map((cue) => {
+  const events = plan.cues.flatMap((cue) => {
     if (/[{}\\\r]/u.test(cue.text)) throw new Error("字幕含 ASS 控制字符，请使用普通文字或导出 SRT");
-    const [start, end] = quantized(cue, plan, 2);
-    return `Dialogue: 0,${timestamp(start, 2, ".")},${timestamp(end, 2, ".")},Default,,0,0,0,,${cue.text.replace(/\n/gu, "\\N")}`;
+    const event=(startTick:number,endTick:number,text:string)=>{
+      const [start,end]=quantized({startTick,endTick,text:cue.text},plan,2);
+      return `Dialogue: 0,${timestamp(start, 2, ".")},${timestamp(end, 2, ".")},Default,,0,0,0,,${text.replace(/\n/gu, "\\N")}`;
+    };
+    if(!cue.wordHighlights?.length)return [event(cue.startTick,cue.endTick,cue.text)];
+    const rows:string[]=[],period=ticksPerFrame(plan.frameRate);
+    let lastTick=cue.startTick,lastText=0;
+    const plain=(start:number,end:number)=>{if(Math.ceil(start/period)<Math.ceil(end/period))rows.push(event(start,end,cue.text));};
+    for(const word of cue.wordHighlights){
+      if(![word.startTick,word.endTick,word.textStart,word.textEnd].every(Number.isSafeInteger)||word.startTick<lastTick||word.endTick<=word.startTick||word.endTick>cue.endTick||word.textStart<lastText||word.textEnd<=word.textStart||word.textEnd>cue.text.length||Math.ceil(word.startTick/period)>=Math.ceil(word.endTick/period))throw new Error("逐词高亮时序或文字边界无效");
+      plain(lastTick,word.startTick);
+      const highlighted=cue.text.slice(0,word.textStart)+"{\\c&H00FFFF&}"+cue.text.slice(word.textStart,word.textEnd)+"{\\c&HFFFFFF&}"+cue.text.slice(word.textEnd);
+      rows.push(event(word.startTick,word.endTick,highlighted));lastTick=word.endTick;lastText=word.textEnd;
+    }
+    plain(lastTick,cue.endTick);
+    return rows;
   });
   return [...header, ...events].join("\n") + "\n";
 }

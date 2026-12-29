@@ -19,6 +19,9 @@ export interface LoudnessReport {
   delivery: LoudnessMeasurement;
   withinTargets: boolean;
   normalizationType?: "linear" | "dynamic";
+  /** Actual bounded PCM/AAC trials; only the selected AAC is muxed into delivery. */
+  attempts?: number;
+  effectiveTarget?: LoudnessTarget;
 }
 type LoudnormJson = Record<string, string>;
 

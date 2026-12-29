@@ -7,6 +7,7 @@ import type { ProjectRepository, ProjectSnapshot, ProjectAsset } from "../core";
 import { type RenderPlan, type TimelineDocument } from "../timeline";
 import { exportMp4, type MediaTools, type MediaRenderOptions, type LoudnessTarget, type LoudnessReport } from "../media";
 import { fingerprint } from "../media/process";
+import {hasWordHighlights} from "../app/word-highlight";
 import { prepareProductionComposition } from "../app/production-composition";
 
 export type OutputScope = { path: string; dev: number; ino: number };
@@ -19,7 +20,7 @@ function verifyScope(scope: OutputScope) {
   const current = approveOutput(scope.path);
   if (scope.dev !== current.dev || scope.ino !== current.ino) throw new Error("输出目录已变化。");
 }
-type State = { exportId: string; revision: number; episodeId: string | null; fileName: string; status: "prepared" | "rendering" | "completed" | "failed"; sha256?: string; byteLength?: number; frames: number; durationTick: number; normalizeAudio: boolean; loudnessTarget?: LoudnessTarget; loudness?: LoudnessReport };
+type State = { exportId: string; revision: number; episodeId: string | null; fileName: string; status: "prepared" | "rendering" | "completed" | "failed"; sha256?: string; byteLength?: number; frames: number; durationTick: number; normalizeAudio: boolean; loudnessTarget?: LoudnessTarget; loudness?: LoudnessReport; subtitleNotes?: string[] };
 type Job = { state: State; expires: number; plan: RenderPlan; assets: ProjectAsset[]; options: MediaRenderOptions; font?: { path: string; sha256: string; byteLength: number } };
 export class LocalExports {
   private jobs = new Map<string, Job>();
@@ -40,7 +41,7 @@ export class LocalExports {
   async prepare(snapshot: ProjectSnapshot<TimelineDocument>, normalizeAudio = false) {
     verifyScope(this.scope);
     if (this.jobs.size >= 100) throw new Error("当前会话导出记录已满，请重启。");
-    const { plan, options, assetIds } = prepareProductionComposition(snapshot, { subtitleFontPath: process.env.AIVORA_V4_SUBTITLE_FONT, validateAppliedVoice: true, normalizeAudio });
+    const { plan, options, assetIds,subtitleNotes } = prepareProductionComposition(snapshot, { subtitleFontPath: process.env.AIVORA_V4_SUBTITLE_FONT, validateAppliedVoice: true, normalizeAudio,speechEvidence:hasWordHighlights(snapshot)?this.repo.listSpeechEvidence():undefined });
     const font = options.subtitles ? await this.prepareFont(options.subtitles.fontPath) : undefined;
     const assets = assetIds.map(id => {
       const asset = snapshot.assets.find(item => item.id === id);
@@ -50,7 +51,7 @@ export class LocalExports {
     for (const asset of assets) await this.verify(asset, this.repo.resolveAssetPath(asset.id));
     this.assertCurrent(snapshot, snapshot.revision);
     const exportId = randomUUID();
-    const state: State = { exportId, revision: snapshot.revision, episodeId: snapshot.production.activeEpisodeId ?? null, fileName: `aivora-${exportId}.mp4`, status: "prepared", frames: plan.totalFrames, durationTick: plan.totalTicks, normalizeAudio, ...(options.loudness ? { loudnessTarget: options.loudness } : {}) };
+    const state: State = { exportId, revision: snapshot.revision, episodeId: snapshot.production.activeEpisodeId ?? null, fileName: `aivora-${exportId}.mp4`, status: "prepared", frames: plan.totalFrames, durationTick: plan.totalTicks, normalizeAudio, ...(subtitleNotes.length?{subtitleNotes}:{}), ...(options.loudness ? { loudnessTarget: options.loudness } : {}) };
     this.jobs.set(exportId, { state, expires: Date.now() + 300000, plan, assets, options, font });
     return { ...state, assets: assets.map(({ id, sha256, byteLength }) => ({ id, sha256, byteLength })), subtitleCues: options.subtitles?.plan.cues.length ?? 0, overlayClips: options.overlay?.clips.length ?? 0, transitionCount: plan.transitions.length, note: "合成当前主画面、实际混音、已绑定叠加与字幕，不联网；请明确确认后执行。" };
   }
