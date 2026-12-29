@@ -1,4 +1,4 @@
-import { requireTick, ticksPerFrame, TICKS_PER_SECOND, TICKS_PER_AUDIO_SAMPLE,
+import { isRetimed, mapSourceRangeToPresentation, requireTick, ticksPerFrame, TICKS_PER_SECOND, TICKS_PER_AUDIO_SAMPLE,
   type RenderPlan, type TimelineTrack } from "../timeline";
 import type { SubtitleCue, SubtitleDocument, SubtitleIssue, SubtitleLine, SubtitlePlan, SubtitleVariant } from "./types";
 
@@ -62,11 +62,9 @@ function mapLine(line: SubtitleLine, variant: SubtitleVariant, plan: RenderPlan)
     if ((span.originClipId ?? span.clipId) !== line.originClipId ||
         (span.shotId ?? span.clipId) !== line.shotId ||
         span.assetId !== line.videoAssetId || (line.takeId !== undefined && span.takeId !== line.takeId)) continue;
-    const sourceInTick = Math.max(line.sourceInTick, span.sourceInTick);
-    const sourceOutTick = Math.min(line.sourceOutTick, span.sourceOutTick);
-    if (sourceInTick >= sourceOutTick) continue;
-    const startTick = span.timelineStartTick + sourceInTick - span.sourceInTick;
-    const endTick = span.timelineStartTick + sourceOutTick - span.sourceInTick;
+    const mapped = mapSourceRangeToPresentation(span, line.sourceInTick, line.sourceOutTick);
+    if (!mapped) continue;
+    const { sourceInTick, sourceOutTick, startTick, endTick } = mapped;
     const last = segments.at(-1);
     // Split without moving does not create two separately timed repetitions of one line.
     if (last && last.endTick === startTick && last.sourceOutTick === sourceInTick) {
@@ -93,7 +91,7 @@ function readability(cue: SubtitleCue, plan: RenderPlan): SubtitleIssue[] {
 export function subtitleTimelineBasis(plan: RenderPlan): string {
   return JSON.stringify([plan.width, plan.height, plan.frameRate.num, plan.frameRate.den, plan.totalTicks,
     plan.videoSpans.map((span) => [span.clipId, span.originClipId ?? span.clipId, span.shotId ?? span.clipId,
-      span.takeId ?? null, span.assetId, span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick])]);
+      span.takeId ?? null, span.assetId, span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick, span.retime ?? null])]);
 }
 
 export function compileSubtitles(doc: SubtitleDocument, plan: RenderPlan): SubtitlePlan {
@@ -109,6 +107,9 @@ export function compileSubtitles(doc: SubtitleDocument, plan: RenderPlan): Subti
       lineId: line.id, code: "trimmed-cue", severity: "warning", message: "剪点改变了字幕区间，请检查剩余台词。原字幕未覆盖。",
     });
     for (const cue of mapped) {
+      if (plan.videoSpans.some((span) => isRetimed(span.retime) && cue.startTick < span.timelineEndTick && cue.endTick > span.timelineStartTick)) {
+        issues.push({ lineId: line.id, code: "retimed-cue", severity: "warning", message: "字幕按变速画面采样映射，需复核真实对白与阅读时间。" });
+      }
       if (Math.ceil(cue.startTick / frameTicks) >= Math.ceil(cue.endTick / frameTicks)) {
         issues.push({ lineId: line.id, code: "no-frame", severity: "error", message: "字幕区间没有可见帧。" }); continue;
       }
@@ -150,6 +151,9 @@ export function compileVoiceTracks(doc: SubtitleDocument, plan: RenderPlan, asse
       throw new Error("剪点修改后必须复核配音，不自动截断实际音频");
     }
     const cue = cues[0]!;
+    if (plan.videoSpans.some((span) => isRetimed(span.retime) && cue.startTick < span.timelineEndTick && cue.endTick > span.timelineStartTick)) {
+      throw new Error("变速或定格后必须复核实际配音，不自动改变语速或对齐");
+    }
     const start = Math.ceil(cue.startTick / TICKS_PER_AUDIO_SAMPLE) * TICKS_PER_AUDIO_SAMPLE;
     if (start + voice.sourceOutTick - voice.sourceInTick > cue.endTick) throw new Error("真实配音时长超出字幕计划，请延长镜头或重新对齐");
     result.push({ id: `subtitle-voice:${line.id}`, kind: "audio", clips: [{
