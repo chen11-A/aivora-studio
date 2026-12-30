@@ -16,7 +16,7 @@ const LIMITATIONS = [
   "独立的 Kdenlive 兼容候选；仅针对零入点无损画面代理，不替换通用 OTIO。",
   "仅无音轨的 YUV420P 逐行、同画幅同 CFR 帧率硬切；不支持变速、叠化、字幕（含内嵌 Closed Captions）、音频或复杂效果。",
   "代理只含已采用源区间，不能直接向区间外延长；原素材和原始 OTIO 保存在 original 中。",
-  "无损 H.264 MP4 代理会增加空间占用和本地处理时间；每帧解码像素校验，不代表接收端已完整创作验收。",
+  "无损 H.264 MP4 代理会增加空间占用和本地处理时间；逐帧解码像素和展示时长校验，不代表接收端已完整创作验收。",
 ] as const;
 const digest = /^[a-f0-9]{64}$/;
 const shaText = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -24,13 +24,16 @@ const proxyPath = (index: number) => `proxies/${String(index + 1).padStart(6, "0
 type OriginalMedia = { assetId: string; path: string; sha256: string; byteLength: number; probe: MediaProbe };
 type OriginalManifest = { timelineSha256: string; plan: RenderPlan; media: OriginalMedia[] };
 type FrameEvidence = { count: number; orderedFrameMd5Sha256: string };
+type PresentationEvidence = {
+  timeBase: string; startPts: number; frameDurationTs: number; durationTs: number; frameCount: number;
+};
 type ProxyOccurrence = {
   clipId: string; assetId: string; originalPath: string; originalSha256: string;
   sourceInFrame: number; sourceOutFrameExclusive: number; timelineStartFrame: number; frameCount: number;
-  path: string; sha256: string; byteLength: number; decoded: FrameEvidence;
+  path: string; sha256: string; byteLength: number; decoded: FrameEvidence; presentation: PresentationEvidence;
 };
 type ExactManifest = {
-  schema: "aivora-kdenlive-exact-video-v1"; originalPackage: "original"; originalManifestSha256: string;
+  schema: "aivora-kdenlive-exact-video-v2"; originalPackage: "original"; originalManifestSha256: string;
   originalTimelineSha256: string; timelineSha256: string; receivingClient: "not-tested";
   limitations: readonly string[]; originalMediaBytes: number; proxyBytes: number; occurrences: ProxyOccurrence[];
 };
@@ -73,6 +76,7 @@ type RawVideo = {
   codec_type?: string; codec_name?: string; pix_fmt?: string; field_order?: string; sample_aspect_ratio?: string;
   color_range?: string; color_space?: string; color_primaries?: string; color_transfer?: string; chroma_location?: string;
   tags?: Record<string, string>; side_data_list?: unknown[]; closed_captions?: number;
+  time_base?: string; start_pts?: number | string; duration_ts?: number | string;
 };
 type PictureDescription = { range: string; space: string; primaries: string; transfer: string; chroma: string; sampleAspect: string };
 const value = (v?: string) => !v || v === "unknown" || v === "N/A" ? "unspecified" : v;
@@ -80,7 +84,7 @@ function hasTimecodeOrRotation(tags?: Record<string, string>): boolean {
   return Object.keys(tags ?? {}).some(k => /^(timecode|rotate|rotation)$/i.test(k));
 }
 const rejectClosedCaptions = () => new Error("Kdenlive 精确画面兼容包暂不支持内嵌字幕（Closed Captions）；请使用通用 OTIO 原包。");
-async function inspectPicture(path: string, tools: MediaTools, signal?: AbortSignal, scanSourceCaptions = false): Promise<PictureDescription> {
+async function inspectPicture(path: string, tools: MediaTools, signal?: AbortSignal, scanSourceCaptions = false): Promise<{picture: PictureDescription; stream: RawVideo}> {
   const data = JSON.parse(await runMedia(tools.ffprobePath, [
     "-v", "error", ...LOCAL_INPUT_OPTIONS, "-show_streams", "-show_format", "-of", "json", path,
   ], signal)) as { streams?: RawVideo[]; format?: { tags?: Record<string, string> } };
@@ -105,8 +109,62 @@ async function inspectPicture(path: string, tools: MediaTools, signal?: AbortSig
       if (/side_data_type=ATSC A53 Part 4 Closed Captions(?:\||$)/i.test(line)) throw rejectClosedCaptions();
     });
   }
-  return { range: value(v.color_range), space: value(v.color_space), primaries: value(v.color_primaries),
-    transfer: value(v.color_transfer), chroma: value(v.chroma_location), sampleAspect: value(v.sample_aspect_ratio) };
+  return { picture: { range: value(v.color_range), space: value(v.color_space), primaries: value(v.color_primaries),
+    transfer: value(v.color_transfer), chroma: value(v.chroma_location), sampleAspect: value(v.sample_aspect_ratio) }, stream: v };
+}
+
+const rejectPresentation = () => new Error("Kdenlive 兼容代理未通过逐帧实际展示时长校验；请保留原包重新生成。");
+function presentationInteger(v: unknown): number {
+  const n = Number(v);
+  if (!/^\d+$/.test(String(v)) || !Number.isSafeInteger(n)) throw rejectPresentation();
+  return n;
+}
+function presentationStep(timeBase: string, fps: RenderPlan["frameRate"]): number {
+  if (!/^\d+\/\d+$/.test(timeBase)) throw rejectPresentation();
+  const [baseNum, baseDen] = timeBase.split("/").map(presentationInteger);
+  if (!baseNum || !baseDen) throw rejectPresentation();
+  const numerator = BigInt(fps.den) * BigInt(baseDen);
+  const denominator = BigInt(fps.num) * BigInt(baseNum);
+  if (numerator % denominator !== 0n) throw rejectPresentation();
+  const step = Number(numerator / denominator);
+  if (!Number.isSafeInteger(step) || step <= 0) throw rejectPresentation();
+  return step;
+}
+function assertPresentationEvidence(evidence: PresentationEvidence | undefined, fps: RenderPlan["frameRate"], count: number) {
+  if (!evidence || evidence.startPts !== 0 || evidence.frameCount !== count) throw rejectPresentation();
+  const step = presentationStep(evidence.timeBase, fps);
+  if (evidence.frameDurationTs !== step || !Number.isSafeInteger(evidence.durationTs) ||
+      BigInt(evidence.durationTs) !== BigInt(count) * BigInt(step)) throw rejectPresentation();
+}
+
+/** Decode presentation timestamps AND actual sample durations. Counting decoded
+ * frames alone misses a valid MP4 sample table whose last sample has duration 0. */
+async function inspectPresentation(path: string, stream: RawVideo, fps: RenderPlan["frameRate"], count: number,
+  tools: MediaTools, signal?: AbortSignal): Promise<PresentationEvidence> {
+  const timeBase = stream.time_base ?? "";
+  const step = presentationStep(timeBase, fps);
+  const startPts = presentationInteger(stream.start_pts);
+  const durationTs = presentationInteger(stream.duration_ts);
+  let frames = 0;
+  await runMedia(tools.ffprobePath, [
+    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", "v:0",
+    "-show_frames", "-show_entries", "frame=best_effort_timestamp,duration,pkt_duration", "-of", "compact=p=0:nk=0", path,
+  ], signal, line => {
+    const pts = /(?:^|\|)best_effort_timestamp=([^|\r]+)/.exec(line)?.[1];
+    if (pts === undefined) {
+      if (line.includes("best_effort_timestamp")) throw rejectPresentation();
+      return; // supplemental frame side-data rows are not frames
+    }
+    const duration = /(?:^|\|)duration=([^|\r]+)/.exec(line)?.[1];
+    const packetDuration = /(?:^|\|)pkt_duration=([^|\r]+)/.exec(line)?.[1];
+    const frameDuration = presentationInteger(duration ?? packetDuration);
+    if (frameDuration !== step || (packetDuration !== undefined && presentationInteger(packetDuration) !== step) ||
+        presentationInteger(pts) !== frames * step) throw rejectPresentation();
+    frames++;
+  });
+  const actual = { timeBase, startPts, frameDurationTs: step, durationTs, frameCount: frames };
+  assertPresentationEvidence(actual, fps, count);
+  return actual;
 }
 
 // Keep only source-declared values. An unspecified range is not guessed
@@ -171,6 +229,7 @@ function buildExactTimeline(canonical: CanonicalTimeline, original: OriginalMani
     const m = originalFor(original, i);
     const range = sourceRange(original.plan, i);
     const ref = clip.media_references.DEFAULT_MEDIA;
+    assertPresentationEvidence(p.presentation, original.plan.frameRate, range.frameCount);
     if (clip.OTIO_SCHEMA !== "Clip.2" || p.clipId !== span.clipId || p.assetId !== span.assetId ||
         p.originalPath !== "original/" + m.path || p.originalSha256 !== m.sha256 ||
         p.sourceInFrame !== range.start || p.sourceOutFrameExclusive !== range.end ||
@@ -185,7 +244,7 @@ function buildExactTimeline(canonical: CanonicalTimeline, original: OriginalMani
     // the proxy's actual local source range.
     clip.metadata = { aivoraKdenliveExactVideo: { originalOccurrence: clip.metadata, assetId: p.assetId,
       originalPath: p.originalPath, originalSha256: p.originalSha256, sourceInFrame: p.sourceInFrame,
-      sourceOutFrameExclusive: p.sourceOutFrameExclusive, proxySha256: p.sha256 } };
+      sourceOutFrameExclusive: p.sourceOutFrameExclusive, proxySha256: p.sha256, presentation: p.presentation } };
     clip.source_range.start_time.value = 0;
     ref.target_url = p.path;
     ref.name = basename(p.path);
@@ -213,8 +272,11 @@ function result(root: string, m: ExactManifest): KdenliveExactVideoPackageResult
 export async function verifyKdenliveExactVideoPackage(directory: string, signal?: AbortSignal): Promise<KdenliveExactVideoPackageResult> {
   checkAbort(signal);
   const root = await realpath(directory);
-  const m = JSON.parse(await readFile(await owned(root, "manifest.json"), "utf8")) as ExactManifest;
-  if (m.schema !== "aivora-kdenlive-exact-video-v1" || m.originalPackage !== "original" ||
+  const m = JSON.parse(await readFile(await owned(root, "manifest.json"), "utf8")) as ExactManifest | {schema: "aivora-kdenlive-exact-video-v1"};
+  if (m.schema === "aivora-kdenlive-exact-video-v1") {
+    throw new Error("旧版 Kdenlive 兼容包未校验逐帧展示时长；请保留 original 原包和原素材，另行重新生成兼容包。");
+  }
+  if (m.schema !== "aivora-kdenlive-exact-video-v2" || m.originalPackage !== "original" ||
       m.receivingClient !== "not-tested" || canonicalJson(m.limitations) !== canonicalJson(LIMITATIONS) ||
       !Array.isArray(m.occurrences) || !digest.test(m.originalManifestSha256) || !digest.test(m.timelineSha256)) {
     throw new Error("Kdenlive 兼容交付清单格式无效。");
@@ -270,7 +332,7 @@ export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveM
       // only once per unique physical source path.
       let picture = bySourcePath.get(m.path);
       if (!picture) {
-        picture = await inspectPicture(join(originalRoot, m.path), tools, signal, true);
+        picture = (await inspectPicture(join(originalRoot, m.path), tools, signal, true)).picture;
         bySourcePath.set(m.path, picture);
       }
       pictures.set(m.assetId, picture);
@@ -285,15 +347,17 @@ export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveM
       const input = join(originalRoot, m.path);
       const path = proxyPath(i);
       let decoded: FrameEvidence | undefined;
+      let presentation: PresentationEvidence | undefined;
       const sourcePicture = pictures.get(m.assetId)!;
       await publishNew(join(root, path), ".mp4", signal, async temporary => {
         await runMedia(tools.ffmpegPath, ["-v", "error", "-nostdin", "-n", ...LOCAL_INPUT_OPTIONS, "-noautorotate",
           "-i", input, "-map", `0:${v.streamIndex}`, "-vf", `trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS`,
-          "-fps_mode", "passthrough", "-c:v", "libx264", "-qp", "0", "-preset", "ultrafast",
+          "-fps_mode", "cfr", "-r", `${plan.frameRate.num}/${plan.frameRate.den}`, "-c:v", "libx264", "-qp", "0", "-preset", "ultrafast",
           "-pix_fmt", "yuv420p", "-threads", "2", "-an", ...pictureArgs(sourcePicture), temporary], signal);
         const pv = requireVideo(await probeMedia(temporary, tools, signal), plan);
-        const picture = await inspectPicture(temporary, tools, signal);
+        const {picture, stream} = await inspectPicture(temporary, tools, signal);
         if (pv.frameCount !== range.frameCount) throw new Error("Kdenlive 兼容代理的帧数改变。");
+        presentation = await inspectPresentation(temporary, stream, plan.frameRate, range.frameCount, tools, signal);
         if (canonicalJson(picture) !== canonicalJson(sourcePicture)) {
           throw new Error("Kdenlive 兼容代理的显示色彩描述改变；不猜测或改写原素材色彩：" +
             JSON.stringify(sourcePicture) + " → " + JSON.stringify(picture));
@@ -306,13 +370,13 @@ export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveM
         decoded = after;
       });
       createdFiles.add(join(root, path));
-      if (!decoded) throw new Error("Kdenlive 兼容代理缺少解码证据。");
+      if (!decoded || !presentation) throw new Error("Kdenlive 兼容代理缺少解码或展示时长证据。");
       occurrences.push({ clipId: span.clipId, assetId: span.assetId, originalPath: "original/" + m.path, originalSha256: m.sha256,
         sourceInFrame: range.start, sourceOutFrameExclusive: range.end, timelineStartFrame: span.outputStartFrame,
-        frameCount: range.frameCount, path, ...(await fingerprint(join(root, path), signal)), decoded });
+        frameCount: range.frameCount, path, ...(await fingerprint(join(root, path), signal)), decoded, presentation });
     }
     const timeline = JSON.stringify(buildExactTimeline(standard, original, occurrences), null, 2) + "\n";
-    const manifest: ExactManifest = { schema: "aivora-kdenlive-exact-video-v1", originalPackage: "original",
+    const manifest: ExactManifest = { schema: "aivora-kdenlive-exact-video-v2", originalPackage: "original",
       originalManifestSha256: (await fingerprint(originalPath, signal)).sha256, originalTimelineSha256: original.timelineSha256,
       timelineSha256: shaText(timeline), receivingClient: "not-tested", limitations: LIMITATIONS,
       originalMediaBytes: inventoryBytes(original.media), proxyBytes: occurrences.reduce((n,p) => n + p.byteLength, 0), occurrences };

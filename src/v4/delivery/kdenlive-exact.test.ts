@@ -2,9 +2,10 @@ import { spawnSync } from "node:child_process";
 import { cp, mkdtemp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { compileTimeline, type RenderPlan } from "../timeline";
 import type { MediaTools } from "../media";
+import * as mediaProcess from "../media/process";
 import { exportOtioPackage, verifyOtioPackage, type OtioOptions } from "./index";
 import { exportKdenliveExactVideoPackage, verifyKdenliveExactVideoPackage } from "./kdenlive-exact";
 
@@ -56,6 +57,89 @@ function colorDescription(path: string) {
     transfer:norm(v.color_transfer),chroma:norm(v.chroma_location),sampleAspect:norm(v.sample_aspect_ratio)};
 }
 const list = (base: number, start: number, count: number) => Array.from({length:count},(_,i)=>base+start+i);
+function probeEntries(path: string, entries: string) {
+  const p=spawnSync(tools.ffprobePath,["-v","error","-select_streams","v:0","-show_entries",entries,"-of","json",path],{encoding:"utf8"});
+  expect(p.status,p.stderr).toBe(0);
+  return JSON.parse(p.stdout);
+}
+type Presentation = {timeBase:string;startPts:number;frameDurationTs:number;durationTs:number;frameCount:number};
+function assertActualPresentation(path: string, fps: {num:number;den:number}, count:number): Presentation {
+  const v=probeEntries(path,"stream=time_base,start_pts,duration_ts").streams[0];
+  const [num,den] = v.time_base.split("/").map(Number);
+  const step=fps.den*den/(fps.num*num);
+  expect(Number.isSafeInteger(step)).toBe(true);
+  expect(v.start_pts).toBe(0);expect(v.duration_ts).toBe(step*count);
+  const packets=probeEntries(path,"packet=pts,dts,duration").packets;
+  const frames=probeEntries(path,"frame=best_effort_timestamp,duration,pkt_duration").frames;
+  expect(packets).toHaveLength(count);expect(frames).toHaveLength(count);
+  for(let i=0;i<count;i++){
+    expect(packets[i]).toMatchObject({pts:i*step,dts:i*step,duration:step});
+    expect(frames[i].best_effort_timestamp).toBe(i*step);
+    expect(frames[i].duration??frames[i].pkt_duration).toBe(step);
+  }
+  return {timeBase:v.time_base,startPts:v.start_pts,frameDurationTs:step,durationTs:v.duration_ts,frameCount:count};
+}
+function frameDigests(path:string): string[] {
+  return ffmpeg(["-i",path,"-map","0:v:0","-fps_mode","passthrough","-c:v","rawvideo","-pix_fmt","yuv420p","-threads","1","-f","framemd5","-"])
+    .toString("utf8").split(/\r?\n/).filter(line=>line&&!line.startsWith("#")).map(line=>line.split(",").at(-1)!.trim());
+}
+// Build a real malformed MP4 sample table from a disposable valid proxy.
+// Only metadata after mdat changes: the elementary video bytes do not move.
+type Atom={start:number,end:number,data:number};
+function box(bytes:Buffer,start:number,end:number,name:string):Atom {
+  for(let at=start;at+8<=end;){
+    const size=bytes.readUInt32BE(at);expect(size).toBeGreaterThanOrEqual(8);expect(at+size).toBeLessThanOrEqual(end);
+    if(bytes.toString("ascii",at+4,at+8)===name)return {start:at,end:at+size,data:at+8};
+    at+=size;
+  }
+  throw Error("Missing test MP4 box "+name);
+}
+async function zeroLastSample(path:string,count:number) {
+  const identicalPixels=frameDigests(path);
+  expect(identicalPixels).toHaveLength(count);
+  const bytes=await readFile(path),moov=box(bytes,0,bytes.length,"moov"),mdat=box(bytes,0,bytes.length,"mdat");
+  expect(mdat.end).toBeLessThanOrEqual(moov.start);
+  const trak=box(bytes,moov.data,moov.end,"trak"),mdia=box(bytes,trak.data,trak.end,"mdia"),
+    mdhd=box(bytes,mdia.data,mdia.end,"mdhd"),minf=box(bytes,mdia.data,mdia.end,"minf"),
+    stbl=box(bytes,minf.data,minf.end,"stbl"),stts=box(bytes,stbl.data,stbl.end,"stts");
+  expect(bytes.readUInt32BE(stts.data+4)).toBe(1);expect(bytes.readUInt32BE(stts.data+8)).toBe(count);
+  const step=bytes.readUInt32BE(stts.data+12);expect(step).toBeGreaterThan(0);
+  // These small test MP4s have a version-zero media header.
+  expect(bytes[mdhd.data]).toBe(0);
+  expect(bytes.readUInt32BE(mdhd.data+16)).toBe(count*step);
+  const mvhd=box(bytes,moov.data,moov.end,"mvhd"),tkhd=box(bytes,trak.data,trak.end,"tkhd"),
+    edts=box(bytes,trak.data,trak.end,"edts"),elst=box(bytes,edts.data,edts.end,"elst");
+  expect([bytes[mvhd.data],bytes[tkhd.data],bytes[elst.data]]).toEqual([0,0,0]);
+  expect(bytes.readUInt32BE(elst.data+4)).toBe(1);
+  // As in the real bad P3O MP4, movie/track/edit list all end at the
+  // shortened media duration (movie timescale can round up to a millisecond).
+  const movieScale=bytes.readUInt32BE(mvhd.data+12),mediaScale=bytes.readUInt32BE(mdhd.data+12);
+  const movieDuration=Math.ceil((count-1)*step*movieScale/mediaScale);
+  bytes.writeUInt32BE(movieDuration,mvhd.data+16);bytes.writeUInt32BE(movieDuration,tkhd.data+20);
+  bytes.writeUInt32BE(movieDuration,elst.data+8);
+  bytes.writeUInt32BE((count-1)*step,mdhd.data+16);
+  for(const parent of [moov,trak,mdia,minf,stbl])bytes.writeUInt32BE(parent.end-parent.start+8,parent.start);
+  const replacement=Buffer.alloc(32);
+  bytes.copy(replacement,0,stts.start,stts.end);
+  replacement.writeUInt32BE(replacement.length,0);replacement.writeUInt32BE(2,12);
+  replacement.writeUInt32BE(count-1,16);replacement.writeUInt32BE(step,20);
+  replacement.writeUInt32BE(1,24);replacement.writeUInt32BE(0,28);
+  await writeFile(path,Buffer.concat([bytes.subarray(0,stts.start),replacement,bytes.subarray(stts.end)]));
+  const realFrames=probeEntries(path,"frame=best_effort_timestamp,duration,pkt_duration").frames;
+  expect(realFrames).toHaveLength(count);
+  expect(realFrames.at(-1)!.best_effort_timestamp).toBe((count-1)*step);
+  expect(probeEntries(path,"stream=duration_ts").streams[0].duration_ts).toBe((count-1)*step);
+  // Some decoders infer a nominal last frame duration from the bitstream,
+  // despite the MP4 sample table having a zero-duration last sample. The
+  // actual stream span still cannot present that frame for a full interval.
+  const written=await readFile(path);
+  expect(written.readUInt32BE(stts.start+12)).toBe(2);
+  expect(written.readUInt32BE(stts.start+16)).toBe(count-1);
+  expect(written.readUInt32BE(stts.start+20)).toBe(step);
+  expect(written.readUInt32BE(stts.start+24)).toBe(1);
+  expect(written.readUInt32BE(stts.start+28)).toBe(0);
+  expect(frameDigests(path)).toEqual(identicalPixels);
+}
 function resolver(id: string) { const p=sources.get(id); if(!p) throw new Error("未知测试素材"); return p; }
 function plan(second="v2", transition=false, audio=false): RenderPlan {
   return compileTimeline({version:1,frameRate:{num:30,den:1},width:1280,height:720,audioMode:"tracks",tracks:[
@@ -110,7 +194,19 @@ describe("opt-in Kdenlive exact video candidate (actual FFmpeg)", () => {
       const proxy=join(exact.directory,p.path);
       expect(ids(proxy)).toEqual(expected[i]);
       expect(colorDescription(proxy)).toEqual(i===1?tagged:untagged);
+      expect(p.presentation).toEqual(assertActualPresentation(proxy,{num:30,den:1},30));
     }
+    expect(manifest.schema).toBe("aivora-kdenlive-exact-video-v2");
+    const savedManifest=await readFile(exact.manifestPath);
+    // A v1 experimental receipt cannot claim presentation-duration validation;
+    // the original source and package must not be automatically migrated or removed.
+    await writeFile(exact.manifestPath,JSON.stringify({...manifest,schema:"aivora-kdenlive-exact-video-v1"}));
+    await expect(verifyKdenliveExactVideoPackage(exact.directory)).rejects.toThrow(/旧版.+展示时长.+重新生成/);
+    expect(await readFile(join(exact.originalPackagePath,"manifest.json"))).toEqual(await readFile(direct.manifestPath));
+    const tampered=structuredClone(manifest);tampered.occurrences[0].presentation.durationTs-=tampered.occurrences[0].presentation.frameDurationTs;
+    await writeFile(exact.manifestPath,JSON.stringify(tampered));
+    await expect(verifyKdenliveExactVideoPackage(exact.directory)).rejects.toThrow(/展示时长/);
+    await writeFile(exact.manifestPath,savedManifest);
     const moved=join(root,"moved # 中文");
     await rename(exact.directory,moved);
     await rename(resolver("v1"),resolver("v1")+".offline"); await rename(resolver("v2"),resolver("v2")+".offline");
@@ -129,6 +225,62 @@ describe("opt-in Kdenlive exact video candidate (actual FFmpeg)", () => {
     }finally{
       await rename(resolver("v1")+".offline",resolver("v1")); await rename(resolver("v2")+".offline",resolver("v2"));
     }
+  },60000);
+
+  it("preserves actual late B-frame source presentation including every last sample and fractional/single-frame duration",async()=>{
+    const long=join(root,"long-b-frames.mp4"),fractional=join(root,"fractional-b-frames.mp4");
+    for(const [path,rate,count] of [[long,"30",840],[fractional,"30000/1001",90]] as const){
+      ffmpeg(["-f","lavfi","-i",`testsrc2=s=320x180:r=${rate}`,"-frames:v",String(count),"-an","-c:v","libx264","-threads","2",
+        "-preset","veryfast","-crf","20","-g","60","-keyint_min","60","-sc_threshold","0","-pix_fmt","yuv420p",path]);
+      expect(probeEntries(path,"stream=has_b_frames").streams[0].has_b_frames).toBeGreaterThan(0);
+    }
+    const sourcesForTest=new Map([["long",long],["fractional",fractional]]);
+    const resolveForTest=(id:string)=>sourcesForTest.get(id)!;
+    const cases=[
+      {name:"late",id:"long",fps:{num:30,den:1},frameTick:8000,ranges:[[750,822],[768,840]]},
+      {name:"fractional",id:"fractional",fps:{num:30000,den:1001},frameTick:8008,ranges:[[60,90],[89,90]]},
+    ];
+    let longPlan:RenderPlan|undefined;
+    for(const item of cases){
+      let position=0;
+      const plan=compileTimeline({version:1,width:320,height:180,frameRate:item.fps,audioMode:"tracks",tracks:[{id:"V1",kind:"video",clips:
+        item.ranges.map(([start,end],i)=>{
+          const clip={id:`${item.name}-${i}`,assetId:item.id,sourceInTick:start!*item.frameTick,sourceOutTick:end!*item.frameTick,timelineStartTick:position};
+          position+=(end!-start!)*item.frameTick;return clip;
+        })}]});
+      if(item.id==="long")longPlan=plan;
+      const exact=await exportKdenliveExactVideoPackage(plan,resolveForTest,join(root,item.name+"-pack"),tools,options);
+      const m=JSON.parse(await readFile(exact.manifestPath,"utf8")),originalPixels=frameDigests(resolveForTest(item.id));
+      expect(m.occurrences).toHaveLength(item.ranges.length);
+      for(const [i,occurrence] of m.occurrences.entries()){
+        const [start,end]=item.ranges[i]!;
+        const proxy=join(exact.directory,occurrence.path);
+        expect(frameDigests(proxy)).toEqual(originalPixels.slice(start,end));
+        expect(occurrence.presentation).toEqual(assertActualPresentation(proxy,item.fps,end!-start!));
+        expect(colorDescription(proxy)).toEqual(colorDescription(resolveForTest(item.id)));
+      }
+      expect(await verifyKdenliveExactVideoPackage(exact.directory)).toMatchObject({proxyCount:item.ranges.length});
+    }
+    expect(longPlan).toBeDefined();
+    // Force the actual test encoder's first output into the historical P3O
+    // sample-table condition (72 frames but a zero-duration final sample).
+    // Keep real decoding and all production validation/publication code.
+    const actualRun=mediaProcess.runMedia;
+    let injected=false;
+    const spy=vi.spyOn(mediaProcess,"runMedia").mockImplementation(async (...args)=>{
+      const result=await actualRun(...args);
+      if(args[0]===tools.ffmpegPath&&args[1].includes("-qp")&&args[1].includes("cfr")&&!injected){
+        await zeroLastSample(args[1].at(-1)!,72);
+        injected=true;
+      }
+      return result;
+    });
+    const failedDestination=join(root,"zero-last-sample-rejected");
+    try{
+      await expect(exportKdenliveExactVideoPackage(longPlan!,resolveForTest,failedDestination,tools,options)).rejects.toThrow(/展示时长/);
+      expect(injected).toBe(true);
+      await expect(stat(failedDestination)).rejects.toMatchObject({code:"ENOENT"});
+    }finally{spy.mockRestore();}
   },60000);
 
   it("never silently drops audio, transitions, metadata, or mixed-rate content and does not leave a published output",async()=>{
