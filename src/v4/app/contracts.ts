@@ -29,6 +29,7 @@ export type RevisionEdit =
   | { type: "editScript"; scriptText: string }
   | { type: "renameProject"; title: string }
   | { type: "addScene"; title: string }
+  | { type:"removeEmptyScene";sceneId:string }
   | { type: "addShot"; sceneId: string; title: string }
   | { type: "assignVideo"; shotId: string; assetId: string }
   | { type: "trim"; clipId: string; sourceInTick: number; sourceOutTick: number }

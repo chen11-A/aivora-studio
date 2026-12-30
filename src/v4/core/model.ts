@@ -1,3 +1,4 @@
+import {emptySceneRemovalIssue} from "./scene-removal";
 import { applyProductionCommand, productionBundle, registerShotGroup, removeShotGroup, removeManualTake, restoreProduction, validateProductionState, type ProductionBundle } from "./production-state";
 import { applyStageCommand, validateStageState } from "./stage-state";
 import type { StageState } from "../stage/types";
@@ -106,6 +107,7 @@ export type Mutation<T> =
   | { type: "removeShotGroup"; groupId: string }
   | { type: "removeEpisode"; id: string }
   | { type: "removeScene"; id: string }
+  | { type: "restoreEmptyScene"; scene:ProjectScene; index:number }
   | { type: "removeShot"; id: string }
   | { type: "removeAsset"; id: string }
   | { type: "removeAssets"; ids: string[] };
@@ -246,6 +248,20 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       append(content.scenes, mutation.scene, "场次");
       inverse = { type: "removeScene", id: mutation.scene.id };
       break;
+    case "removeEmptyScene": {
+      const issue=emptySceneRemovalIssue(content,mutation.sceneId);
+      if(issue)throw Error(issue);
+      const index=content.scenes.findIndex(s=>s.id===mutation.sceneId);
+      inverse={type:"restoreEmptyScene",scene:remove(content.scenes,mutation.sceneId),index};
+      break;
+    }
+    case "restoreEmptyScene": {
+      if(!Number.isSafeInteger(mutation.index)||mutation.index<0||mutation.index>content.scenes.length)throw Error("场次恢复顺序无效。");
+      append(content.scenes,mutation.scene,"场次");
+      content.scenes.splice(mutation.index,0,content.scenes.pop()!);
+      inverse={type:"removeEmptyScene",sceneId:mutation.scene.id};
+      break;
+    }
     case "addShot":
       append(content.shots, mutation.shot, "镜头");
       inverse = { type: "removeShot", id: mutation.shot.id };

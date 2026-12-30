@@ -150,9 +150,10 @@ try{
   await stageButton.click();await locate(originalFrame);await assertStage(originalFrame,offset*frameTick,originalFrame*frameTick);
   await assertVideo(originalFrame,originalFrame);
   let lastRevision=beforeReorder.revision;
-  const moveAndCheck=async(button,frame,order)=>{
+  const moveAndCheck=async(action,frame,order)=>{
    const previous=new Set(await readdir(cache));
-   await page.getByRole("button",{name:button,exact:true}).click();await status("调整镜头顺序完成");
+   if(typeof action==="string")await page.getByRole("button",{name:action,exact:true}).click();else await action();
+   await status("调整镜头顺序完成");
    await page.waitForFunction(f=>{const image=document.querySelector('img[alt="实际解码预览帧"]');
     return document.querySelector('[data-testid="current-frame"]')?.getAttribute("data-frame")===String(f)&&image?.complete&&image.naturalWidth===640&&image.getAttribute("data-frame")===String(f);},frame);
    const next=await snap();assert.equal(next.revision,++lastRevision);assert.deepEqual(clipsOf(next).map(clip=>clip.id),order);
@@ -171,6 +172,33 @@ try{
   await page.screenshot({path:join(evidence,"reorder-focus-stage.png")});
   for(let i=0;i<3;i++){await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");}
   const restoredOrder=await snap();assert.deepEqual(restoredOrder.timeline,beforeReorder.timeline);assert.deepEqual(restoredOrder.stage,beforeReorder.stage);
+
+  // Native mouse gestures on the existing V1 clip buttons (no synthetic
+  // DOM drag events). First prove the highlighted insertion edge is visible,
+  // then drop and reuse the exact frame/one revision/identity assertions.
+  lastRevision=restoredOrder.revision;
+  await stageButton.click();await locate(originalFrame);await assertStage(originalFrame,offset*frameTick,originalFrame*frameTick);
+  await assertVideo(originalFrame,originalFrame);
+  const dragClip=async(from,to,edge)=>{
+   const row=page.getByTestId("timeline-clips");
+   const source=row.getByRole("button").nth(from),target=row.getByRole("button").nth(to);
+   await source.scrollIntoViewIfNeeded();await target.scrollIntoViewIfNeeded();
+   const sb=await source.boundingBox(),tb=await target.boundingBox();assert.ok(sb&&tb,"real timeline clips are visible");
+   assert.equal(await source.getAttribute("draggable"),"true");
+   const x=tb.x+tb.width*(edge==="before"?.2:.8),y=tb.y+tb.height/2;
+   await page.mouse.move(sb.x+sb.width/2,sb.y+sb.height/2);
+   await page.mouse.down();
+   try{
+    await page.mouse.move(x,y,{steps:12});await page.mouse.move(x,y);
+    await page.waitForFunction(({index,expected})=>document.querySelectorAll('[data-testid="timeline-clips"] button')[index]?.getAttribute("data-drop-edge")===expected,{index:to,expected:edge},{timeout:10000});
+    await row.screenshot({path:join(evidence,`timeline-drop-${edge}.png`)});
+   }finally{await page.mouse.up();}
+  };
+  await moveAndCheck(()=>dragClip(2,0,"before"),offset,[c,a,b,d,e,...rest]);
+  await moveAndCheck(()=>dragClip(0,4,"after"),4*clipFrames+offset,[a,b,d,e,c,...rest]);
+  await stageButton.click();await assertStage(4*clipFrames+offset,offset*frameTick,originalFrame*frameTick);
+  for(let i=0;i<2;i++){await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");}
+  const dragRestored=await snap();assert.deepEqual(dragRestored.timeline,beforeReorder.timeline);assert.deepEqual(dragRestored.stage,beforeReorder.stage);
 
   // Editable persisted camera/object keyframes, exact same frame and Undo.
   await stageButton.click();await locate(112);
@@ -264,6 +292,6 @@ try{
   await page.getByRole("button",{name:"播放",exact:true}).waitFor();
   const last=Number(await page.getByTestId("current-frame").getAttribute("data-frame"));
   await stageButton.click();await assertStage(last,last%clipFrames*frameTick,last*frameTick);
-  console.log(JSON.stringify({ok:true,frames:1800,evidenceFrames,output,qc:qc.technicalStatus,creative:qc.creativeStatus,lastPresentedFrame:last,rendererKind,plannedBlocking:{eventFrame,preMediaPlanSaved:true,confirmedUndoRedo:true,actualVideoUnchanged:true},reorderFocus:{originalFrame,offsetFrame:offset,adjacentTwice:true,directOneRevision:true,stageBasisUnchanged:true,undoRestored:true}}));
+  console.log(JSON.stringify({ok:true,frames:1800,evidenceFrames,output,qc:qc.technicalStatus,creative:qc.creativeStatus,lastPresentedFrame:last,rendererKind,plannedBlocking:{eventFrame,preMediaPlanSaved:true,confirmedUndoRedo:true,actualVideoUnchanged:true},reorderFocus:{originalFrame,offsetFrame:offset,adjacentTwice:true,directOneRevision:true,nativeDragBeforeAfter:true,visibleInsertionEdge:true,stageBasisUnchanged:true,undoRestored:true}}));
  }finally{await app.close();}
 }finally{await rm(root,{recursive:true,force:true});}

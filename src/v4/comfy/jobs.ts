@@ -214,6 +214,12 @@ export async function pollComfyJob(job:PreparedComfyJob,deps:ComfyJobDependencie
 function cancelableNativeId(receipt:ComfyReceipt):string|null{
   return receipt.state==="accepted"&&receipt.native_id&&UUID.test(receipt.native_id)?receipt.native_id:null;
 }
+/** Read-only local receipt; no server query or inference of remote state. */
+export function inspectComfyRecovery(job:PreparedComfyJob,deps:ReceiptScope){
+  const receipt=scoped(job,deps);
+  if(receipt.native_id!==null&&!UUID.test(receipt.native_id))throw Error("Worker 已受理任务身份无效。");
+  return {state:receipt.state,nativeId:receipt.native_id};
+}
 /** Read-only inspection shares the exact receipt and native-ID checks of cancellation. */
 export function inspectComfyCancellation(job:PreparedComfyJob,deps:ReceiptScope):string|null {
   return cancelableNativeId(scoped(job,deps));

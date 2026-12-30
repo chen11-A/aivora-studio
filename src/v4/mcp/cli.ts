@@ -16,7 +16,7 @@ function rpcError(id: Id, code: number, message: string) {
 async function main() {
   const scope = parseScope(argv.slice(2));
   const repo = openScopedProject(scope);
-  const tools = new ProjectTools(repo, scope.projectId, scope.allowEdits, scope.output, scope.localCancel);
+  const tools = new ProjectTools(repo, scope.projectId, scope.allowEdits, scope.output, scope.localCancel,scope.localRecovery);
   let initialized = false;
   let negotiated = false;
   const input = createInterface({ input: stdin, crlfDelay: Infinity, terminal: false });
@@ -50,7 +50,7 @@ async function main() {
         negotiated = true;
         response(id, { protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: false } },
           serverInfo: { name: "aivora-v4-local", version: "4.0.0" },
-          instructions: "Only the project explicitly approved by the local launcher is visible; no paid provider dispatch. Only optional explicitly scoped local Comfy cancellation may make a request." });
+          instructions: "Only the project explicitly approved by the local launcher is visible; no paid provider dispatch. Only optional explicitly scoped local Comfy cancellation or recovery may make a local request; neither submits a new job." });
         continue;
       }
       if (!initialized) { rpcError(id, -32000, "Initialize and send initialized notification first"); continue; }

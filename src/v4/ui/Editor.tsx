@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { ticksToSeconds, isRetimed, mapVideoFrame, type RenderPlan, type TimelineDocument } from "../timeline";
 import { currentDirectorProposal } from "../film";
 import {PortableDelivery} from "./PortableDelivery";
@@ -18,6 +18,9 @@ import { playbackFrame, playbackStartSeconds } from "./playback-clock";
 import type { DesktopResponse, RevisionEdit, Snapshot, HandoffFormat } from "../app/contracts";
 
 type Clip = TimelineDocument["tracks"][number]["clips"][number];
+type DraggedClip={clipId:string;projectId:string;revision:number;episodeId:string|null|undefined;frame:number;selectedId:string|undefined};
+type DropEdge="before"|"after";
+const CLIP_DRAG="application/x-aivora-clip";
 /** View-local intent, never serialized into a project or provider request. */
 export type ReorderFocus = { clipId:string; offsetFrame:number; refreshPreview:boolean };
 type Props = {
@@ -49,6 +52,9 @@ export function Editor(props: Props) {
   const [playerReady,setPlayerReady]=useState(false);
   const [trimDraft, setTrimDraft] = useState<{ id: string; revision: number; start: string; end: string }>();
   const [moveDraft,setMoveDraft]=useState<{id:string;revision:number;value:string}>();
+  const dragged=useRef<DraggedClip|undefined>(undefined);
+  const [dropMark,setDropMark]=useState<{clipId:string;edge:DropEdge}>();
+  const clearDrag=()=>{dragged.current=undefined;setDropMark(undefined);};
   const mapping=mapVideoFrame(plan,frame);
   const selected = clips.find(clip=>clip.id===mapping?.span.clipId)??clips.find(clip => clip.id === props.selectedClip) ?? clips[0];
   const selectedSpan=plan.videoSpans.find(span=>span.clipId===selected?.id);
@@ -117,21 +123,56 @@ export function Editor(props: Props) {
   const adjacentTransition=(id:string)=>plan.transitions.some(item=>item.leftClipId===id||item.rightClipId===id);
   // Moving a placement is an insertion at its final ordinal, not a swap of
   // media identities or a change to the scene's authored performance.
-  function orderAt(target:number):string[]|undefined{
-    if(selectedIndex<0||!Number.isSafeInteger(target)||target<0||target>=clips.length||target===selectedIndex)return;
-    const ids=clips.map(clip=>clip.id);const [id]=ids.splice(selectedIndex,1);ids.splice(target,0,id!);
+  function orderAt(target:number,from=selectedIndex):string[]|undefined{
+    if(from<0||!Number.isSafeInteger(target)||target<0||target>=clips.length||target===from)return;
+    const ids=clips.map(clip=>clip.id);const [id]=ids.splice(from,1);ids.splice(target,0,id!);
     if(plan.transitions.every(item=>ids.indexOf(item.rightClipId)===ids.indexOf(item.leftClipId)+1))return ids;
   }
   const targetValue=moveDraft?.id===selected?.id&&moveDraft?.revision===snapshot.revision?moveDraft.value:String(selectedIndex+1);
   const targetOrdinal=targetValue.trim()===""?NaN:Number(targetValue)-1;
-  function moveTo(target:number){
-    const ids=orderAt(target);if(!ids||!selectedSpan)return;
+  function moveTo(target:number,from=selectedIndex,follow=true){
+    const ids=orderAt(target,from),span=plan.videoSpans.find(item=>item.clipId===clips[from]?.id);
+    if(!ids||!span||props.busy)return;
     video.current?.pause();
-    props.edit({type:"reorder",clipIds:ids},"调整镜头顺序",{
-      clipId:selectedSpan.clipId,offsetFrame:Math.max(0,Math.min(frame-selectedSpan.outputStartFrame,selectedSpan.outputFrames-1)),
+    props.edit({type:"reorder",clipIds:ids},"调整镜头顺序",follow?{
+      clipId:span.clipId,offsetFrame:from===selectedIndex?Math.max(0,Math.min(frame-span.outputStartFrame,span.outputFrames-1)):0,
       refreshPreview:mode==="video"&&!props.rendering,
-    });
+    }:undefined);
     setMoveDraft(undefined);
+  }
+  useLayoutEffect(()=>{dragged.current=undefined;setDropMark(undefined);},[snapshot.project.id,snapshot.revision,snapshot.production.activeEpisodeId]);
+  const canDrag=!props.busy&&!props.rendering&&clips.length>1;
+  function beginDrag(event:DragEvent<HTMLButtonElement>,clipId:string){
+    if(!canDrag){event.preventDefault();return;}
+    video.current?.pause();
+    dragged.current={clipId,projectId:snapshot.project.id,revision:snapshot.revision,episodeId:snapshot.production.activeEpisodeId,frame,selectedId:selected?.id};
+    event.dataTransfer.setData(CLIP_DRAG,clipId);event.dataTransfer.effectAllowed="move";
+  }
+  function dropAt(event:DragEvent<HTMLButtonElement>,clipId:string){
+    const drag=dragged.current;
+    if(!canDrag||!drag||drag.projectId!==snapshot.project.id||drag.revision!==snapshot.revision||drag.episodeId!==snapshot.production.activeEpisodeId)return;
+    const from=clips.findIndex(clip=>clip.id===drag.clipId),index=clips.findIndex(clip=>clip.id===clipId);
+    if(from<0||index<0)return;
+    const bounds=event.currentTarget.getBoundingClientRect();
+    const edge:DropEdge=event.clientX<bounds.left+bounds.width/2?"before":"after";
+    const boundary=index+(edge==="after"?1:0),target=boundary-(from<boundary?1:0);
+    if(orderAt(target,from))return {drag,from,target,edge};
+  }
+  function dragOver(event:DragEvent<HTMLButtonElement>,clipId:string){
+    const intent=dropAt(event,clipId);
+    if(intent){event.preventDefault();event.dataTransfer.dropEffect="move";
+      setDropMark(old=>old?.clipId===clipId&&old.edge===intent.edge?old:{clipId,edge:intent.edge});
+    }else{event.dataTransfer.dropEffect="none";setDropMark(undefined);}
+  }
+  function dropClip(event:DragEvent<HTMLButtonElement>,clipId:string){
+    const intent=dropAt(event,clipId);
+    const own=intent&&event.dataTransfer.getData(CLIP_DRAG)===intent.drag.clipId;
+    clearDrag();
+    if(!own||!intent)return;
+    event.preventDefault();
+    // A newer seek or selection during the drag owns the playhead, not the
+    // earlier drag-start focus. App also guards seeks after the edit is sent.
+    moveTo(intent.target,intent.from,intent.drag.frame===frame&&intent.drag.selectedId===selected?.id);
   }
   return <section className="editor stage-content">
     <div className="stage-head"><div><p className="eyebrow">04 / EDIT</p><h1>剪辑 <span className="subtle">· 整集</span></h1><p>精确帧预览、非破坏性裁切、单步撤销和实际 MP4。</p></div>
@@ -196,14 +237,19 @@ export function Editor(props: Props) {
         onKeyUp={event => locate(Number(event.currentTarget.value))} />
       <div className="track-row"><span className="track-title">V1/A1</span><div className="track" data-testid="timeline-clips">
         {clips.map(clip => {const span=plan.videoSpans.find(item=>item.clipId===clip.id)!;return <button className={clip.id === selected?.id ? "clip selected" : "clip"} key={clip.id}
-          aria-label={`时间线 ${props.shotName(clip.id)}`} data-start-frame={span.outputStartFrame} data-output-frames={span.outputFrames} style={{
+          aria-label={`时间线 ${props.shotName(clip.id)}`} data-start-frame={span.outputStartFrame} data-output-frames={span.outputFrames}
+          draggable={canDrag} data-drop-edge={dropMark?.clipId===clip.id?dropMark.edge:undefined}
+          onDragStart={event=>beginDrag(event,clip.id)} onDragOver={event=>dragOver(event,clip.id)}
+          onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setDropMark(old=>old?.clipId===clip.id?undefined:old);}}
+          onDrop={event=>dropClip(event,clip.id)} onDragEnd={clearDrag} style={{
             flexBasis: (span.timelineEndTick-span.timelineStartTick) / plan.totalTicks * 100 + "%",
-          }} onClick={() => { props.setSelectedClip(clip.id); if (!props.rendering) locate(span.outputStartFrame); }}>
+          }} onClick={() => { if(dragged.current)return;props.setSelectedClip(clip.id); if (!props.rendering) locate(span.outputStartFrame); }}>
           <strong>{props.shotName(clip.id)}</strong><small>{ticksToSeconds(span.timelineEndTick-span.timelineStartTick).toFixed(3)}s · {clip.retime?.kind==="hold"?"定格":clip.retime?.kind==="speed"?`${clip.retime.num/clip.retime.den}×`:clip.audio?.participation??"原生混音"}</small>
         </button>})}
         {!!clips.length && <i className="playhead" style={{ left: cursorPct + "%" }} />}
         {!clips.length && <p className="hint">镜头采用后自动生成主轨。</p>}
       </div></div>
+      {clips.length>1&&<small className="hint">拖动主轨镜头到另一镜头的左半或右半，沿高亮边缘插入；原场次、素材和已锁采用版本不变。</small>}
       {overlayRecord&&<div className="track-row"><span className="track-title">V2{overlayStale?" !":""}</span><div className="track" data-testid="overlay-track">{overlayRecord.document.clips.filter(clip=>clip.timelineStartTick<plan.totalTicks).map(clip=><button key={clip.id} className={`clip overlay-clip ${selectedOverlay===clip.id?"selected":""}`} data-start-frame={clip.timelineStartTick/frameTick} data-end-frame={clip.timelineEndTick/frameTick} style={{position:"absolute",left:clip.timelineStartTick/plan.totalTicks*100+"%",width:Math.max(0,Math.min(clip.timelineEndTick,plan.totalTicks)-clip.timelineStartTick)/plan.totalTicks*100+"%"}} onClick={()=>{setSelectedOverlay(clip.id);if(!overlayStale&&!props.rendering)locate(clip.timelineStartTick/frameTick);}}><strong>{snapshot.assets.find(asset=>asset.id===clip.assetId)?.name}</strong></button>)}<i className="playhead" style={{left:cursorPct+"%"}}/></div></div>}
       {snapshot.timeline.tracks.filter(track=>track.kind==="audio").map(track=><div className="track-row" key={track.id}><span className="track-title">A · {track.clips[0]?.audioRole??"audio"}{track.muted&&<small>静音</small>}</span><div className="track" data-testid="audio-track">
         {track.clips.map(clip=><button key={clip.id} className="clip audio-clip" style={{position:"absolute",left:clip.timelineStartTick/plan.totalTicks*100+"%",width:(clip.sourceOutTick-clip.sourceInTick)/plan.totalTicks*100+"%"}} onClick={()=>locate(Math.floor(clip.timelineStartTick/frameTick))}><strong>{snapshot.assets.find(asset=>asset.id===clip.assetId)?.name}</strong>{(track.muted||clip.muted)&&<small>静音</small>}</button>)}

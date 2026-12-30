@@ -95,6 +95,9 @@ main { overflow: auto; min-height: 0; }
 .track { display: flex; flex: 1; min-width: 0; background: #111720; border: 1px solid var(--line); border-radius: 6px; position: relative; }
 .clip { min-width: 0; padding: 5px; text-align: left; overflow: hidden; background: #2c4d50; border: 1px solid #446468; color: #d5ebea; flex-shrink: 1; border-radius: 4px; }
 .clip.selected { border: 2px solid var(--accent); }
+.clip[draggable="true"] { cursor: grab; }
+.clip[data-drop-edge="before"] { box-shadow: inset 4px 0 0 var(--accent); }
+.clip[data-drop-edge="after"] { box-shadow: inset -4px 0 0 var(--accent); }
 .clip strong, .clip small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clip small { color: #b0c8c6; }
 .playhead { width: 1px; background: var(--accent); position: absolute; inset-block: 0; pointer-events: none; }

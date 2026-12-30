@@ -51,6 +51,7 @@ export function OutlinePanel({ snapshot, busy, edit }: { snapshot: Snapshot; bus
         <select aria-label={`场次 ${index + 1} 场景实体`} value={scene.locationId ?? ""} onChange={e => setDraft(old => ({ ...old, scenes: old.scenes.map(item => item.id === scene.id ? { ...item, locationId: e.target.value || undefined } : item) }))}>
           <option value="">未指定场景实体</option>{draft.entities.filter(item => item.kind === "location").map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
+        {!draft.beats.some(beat=>beat.sceneId===scene.id)&&<button aria-label={"移除草稿空场次 "+scene.title} disabled={busy} onClick={()=>setDraft(old=>old.beats.some(beat=>beat.sceneId===scene.id)?old:{...old,scenes:old.scenes.filter(item=>item.id!==scene.id)})}>移除空草稿场</button>}
       </div>)}
       <button disabled={busy} onClick={() => setDraft(old => ({ ...old, scenes: [...old.scenes, { id: crypto.randomUUID(), episodeId: (snapshot.production.activeEpisodeId??snapshot.episodes[0]!.id), title: `场次 ${old.scenes.length + 1}` }] }))}>添加节拍场次</button>
     </div>

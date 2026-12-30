@@ -125,12 +125,12 @@ it("real App reorder keeps the selected placement and offset, arbitrary cross-sc
   expect(s.production.subtitleDocuments).toEqual(initial.production.subtitleDocuments);expect(s.assets).toEqual(initial.assets);expect(s.stage).toEqual(initial.stage);
   expect(s.timeline.tracks.find(t=>t.id==="bed")).toEqual(initial.timeline.tracks.find(t=>t.id==="bed"));assertAppliedSubtitleVoices(s.timeline,fixture.doc,s.assets);};
  const buttons=(text:string)=>Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(b=>b.textContent===text||b.getAttribute("aria-label")===text)!;
- let n=0,held:Promise<void>|undefined,release:(()=>void)|undefined,latestFramePath="";
+ let n=0,reorderCount=0,held:Promise<void>|undefined,release:(()=>void)|undefined,latestFramePath="";
  const inFlight=new Set<Promise<unknown>>();
  const actual=async(request:DesktopRequest):Promise<DesktopResponse>=>{
   if(request.kind==="reopen"){const r=await send({kind:"open",directory:fixture.project});if(r.kind!=="project")throw Error("open");return r;}
   if(request.kind==="edit"||request.kind==="snapshot"||request.kind==="close"){
-   if(request.kind==="edit"&&request.edit.type==="reorder"&&held)await held;
+   if(request.kind==="edit"&&request.edit.type==="reorder"){reorderCount++;if(held)await held;}
    const r=await send(request);if(r.kind!=="project"&&r.kind!=="closed")throw Error("project");return r;
   }
   if(request.kind==="frame"){const r=await send({...request,outputPath:join(dir,"frame-"+n+++".png")});if(r.kind!=="frame")throw Error("frame");latestFramePath=r.path;return {...r,url:pathToFileURL(r.path).href};}
@@ -196,6 +196,92 @@ it("real App reorder keeps the selected placement and offset, arbitrary cross-sc
   await click(buttons("关闭工程"));await click(buttons("重新打开"));await click(container.querySelector('nav[aria-label="制作阶段"] button:last-child') as HTMLButtonElement);
   const reopened=await snapshot();expect(reopened).toEqual(s);focus("C",0,0);history(reopened);
   for(const asset of reopened.assets)expect(readFileSync(join(fixture.project,asset.relativePath))).toEqual(fixture.sources.get(asset.id));
+  // Use the ordinary clip buttons, not a second ordering UI. HappyDOM has no
+  // layout; the explicit geometry is only the event fixture, not a media mock.
+  const dragButton=(id:string)=>buttons("时间线 "+id);
+  const eventFor=(kind:string,data:DataTransfer,x=0)=>{const event=new DragEvent(kind,{bubbles:true,cancelable:true,clientX:x});
+   Object.defineProperties(event,{dataTransfer:{value:data},clientX:{value:x}});return event;};
+  const dragStart=async(id:string)=>{const b=dragButton(id),data=new DataTransfer();expect(b.getAttribute("draggable")).toBe("true");
+   await React.act(async()=>{b.dispatchEvent(eventFor("dragstart",data));});return data;};
+  const dragOver=async(id:string,edge:"before"|"after",data:DataTransfer)=>{
+   const b=dragButton(id),bounds=vi.spyOn(b,"getBoundingClientRect").mockReturnValue(new DOMRect(20,0,100,50));
+   const x=edge==="before"?35:105;
+   try{await React.act(async()=>{b.dispatchEvent(eventFor("dragover",data,x));});}finally{bounds.mockRestore();}
+   return b.getAttribute("data-drop-edge");
+  };
+  const dragEnd=async(id:string,data:DataTransfer)=>React.act(async()=>{dragButton(id).dispatchEvent(eventFor("dragend",data));});
+  const drop=async(id:string,edge:"before"|"after",data:DataTransfer,duplicate=false)=>{
+   const b=dragButton(id),bounds=vi.spyOn(b,"getBoundingClientRect").mockReturnValue(new DOMRect(20,0,100,50));
+   const x=edge==="before"?35:105;
+   try{await React.act(async()=>{b.dispatchEvent(eventFor("drop",data,x));if(duplicate)b.dispatchEvent(eventFor("drop",data,x));await drain();});}
+   finally{bounds.mockRestore();}
+  };
+  await seek(12);focus("C",12,12*tick);
+  let revision=reopened.revision,commands=reorderCount;
+  let data=await dragStart("C");
+  // The first boundary before A is already C's position: no highlight or edit.
+  expect(await dragOver("A","before",data)).toBeNull();await drop("A","before",data);await dragEnd("C",data);
+  expect(await snapshot()).toEqual(reopened);expect(reorderCount).toBe(commands);
+  // Cancellation/outside drop cannot commit even after a valid highlighted target.
+  data=await dragStart("C");expect(await dragOver("B","after",data)).toBe("after");
+  await dragEnd("C",data);expect(dragButton("B").getAttribute("data-drop-edge")).toBeNull();
+  await drop("B","after",data);expect(await snapshot()).toEqual(reopened);expect(reorderCount).toBe(commands);
+  // Payload not matching this window's active drag is ignored (no external drop).
+  data=await dragStart("C");data.setData("application/x-aivora-clip","other");
+  await drop("B","after",data);expect(await snapshot()).toEqual(reopened);expect(reorderCount).toBe(commands);
+
+  data=await dragStart("C");expect(await dragOver("B","after",data)).toBe("after");
+  // Repeated drop events for one gesture cannot issue two edits, even before reply.
+  await drop("B","after",data,true);await dragEnd("C",data);let dragged=await snapshot();
+  expect(dragged.revision).toBe(++revision);expect(reorderCount).toBe(++commands);
+  expect(ordered(dragged)).toEqual(["A","B","C"]);focus("C",72,12*tick);expect(ids(latestFramePath)).toEqual([73]);history(dragged);
+  await checkedPcm(dragged,2,"drag-right");const rightMovie=await exportMovie(dragged,"drag-right");expect(ids(rightMovie)).toEqual(ids(beforeMovie));
+  expect(captionPixels(rightMovie,72)).toBeGreaterThan(12);expect(captionPixels(rightMovie,12)).toBe(0);
+  await click(buttons("撤销"));let restored=await snapshot();expect(restored.revision).toBe(++revision);expect(ordered(restored)).toEqual(["C","A","B"]);history(restored);
+  await click(buttons("重做"));dragged=await snapshot();expect(dragged.revision).toBe(++revision);expect(ordered(dragged)).toEqual(["A","B","C"]);history(dragged);
+  await seek(72);data=await dragStart("C");expect(await dragOver("A","before",data)).toBe("before");
+  await drop("A","before",data);await dragEnd("C",data);dragged=await snapshot();
+  expect(dragged.revision).toBe(++revision);expect(reorderCount).toBe(++commands);
+  expect(ordered(dragged)).toEqual(["C","A","B"]);focus("C",12,12*tick);expect(ids(latestFramePath)).toEqual([73]);history(dragged);
+  await checkedPcm(dragged,0,"drag-left");const leftMovie=await exportMovie(dragged,"drag-left");expect(ids(leftMovie)).toEqual(ids(movie));
+  expect(captionPixels(leftMovie,12)).toBeGreaterThan(12);expect(captionPixels(leftMovie,72)).toBe(0);
+
+  // Changing project revision before drop invalidates the gesture, not the
+  // current operation. An Undo is an actual Worker revision, not a fake prop.
+  data=await dragStart("C");expect(await dragOver("B","after",data)).toBe("after");
+  await click(buttons("撤销"));restored=await snapshot();expect(restored.revision).toBe(++revision);
+  expect(ordered(restored)).toEqual(["A","B","C"]);expect(await dragOver("A","before",data)).toBeNull();
+  await drop("A","before",data);expect(await snapshot()).toEqual(restored);expect(reorderCount).toBe(commands);
+  await click(buttons("重做"));dragged=await snapshot();expect(dragged.revision).toBe(++revision);expect(ordered(dragged)).toEqual(["C","A","B"]);history(dragged);
+
+  // A more recent user seek DURING the drag must not be replaced by its old
+  // drag-start focus (the existing held-IPC test above covers after submission).
+  await seek(12);data=await dragStart("C");await seek(75);focus("B",75,15*tick);
+  expect(await dragOver("B","after",data)).toBe("after");await drop("B","after",data);dragged=await snapshot();
+  expect(dragged.revision).toBe(++revision);expect(reorderCount).toBe(++commands);expect(ordered(dragged)).toEqual(["A","B","C"]);
+  focus("C",75,15*tick);history(dragged);
+  await click(buttons("撤销"));dragged=await snapshot();expect(dragged.revision).toBe(++revision);expect(ordered(dragged)).toEqual(["C","A","B"]);
+
+  // Dragging a nonselected placement targets that placement (its offset is
+  // zero rather than a fabricated offset from the current selected picture).
+  await seek(12);data=await dragStart("B");expect(await dragOver("C","before",data)).toBe("before");
+  await drop("C","before",data);dragged=await snapshot();expect(dragged.revision).toBe(++revision);expect(reorderCount).toBe(++commands);
+  expect(ordered(dragged)).toEqual(["B","C","A"]);focus("B",0,0);expect(ids(latestFramePath)).toEqual([31]);history(dragged);
+  await click(buttons("撤销"));dragged=await snapshot();expect(dragged.revision).toBe(++revision);expect(ordered(dragged)).toEqual(["C","A","B"]);
+  // Real transition contract: create a valid incoming transition C -> A using
+  // actual spare frames, then try inserting B between this inseparable pair.
+  await seek(42);await React.act(async()=>changeInput("源起点帧","2"));
+  await click(buttons("应用裁切"));await click(buttons("应用入镜叠化"));
+  const withTransition=await snapshot(),transition=compileTimeline(withTransition.timeline).transitions[0];
+  expect(transition).toMatchObject({leftClipId:"C",rightClipId:"A",frames:2});
+  data=await dragStart("B");expect(await dragOver("A","before",data)).toBeNull();await drop("A","before",data);await dragEnd("B",data);
+  expect(await snapshot()).toEqual(withTransition);expect(reorderCount).toBe(commands);
+  await click(buttons("撤销"));await click(buttons("撤销"));dragged=await snapshot();history(dragged);
+  expect(ordered(dragged)).toEqual(["C","A","B"]);
+  await click(buttons("关闭工程"));await click(buttons("重新打开"));await click(container.querySelector('nav[aria-label="制作阶段"] button:last-child') as HTMLButtonElement);
+  expect(await snapshot()).toEqual(dragged);focus("C",0,0);
+  for(const asset of dragged.assets)expect(readFileSync(join(fixture.project,asset.relativePath))).toEqual(fixture.sources.get(asset.id));
+  console.log(JSON.stringify({realDragHandlers:true,edgeBeforeAfter:true,crossScene:true,oneCommandPerDrop:true,cancelOutsideNoop:true,foreignPayloadRejected:true,staleRevisionRejected:true,newerSeekDuringDrag:true,nonselectedOwnPlacement:true,transitionRejected:true,picturePcmVerified:true,reopened:true}));
   console.log(JSON.stringify({actualAppAndWorker:true,nativeWindow:false,frames:90,pcmSamples:144000,offsetFrame:12,captionPixels:{before:beforeCaption,beforeClear,after:afterCaption,afterClear},arbitraryOneUndo:true,newerSeekWins:true,sourceSubtitleVoiceAndStagePreserved:true,oldGuideRejected:true,reopen:true}));
  }finally{release?.();await React.act(async()=>root.unmount());container.remove();window.aivoraV4=prior;vi.unstubAllGlobals();await send({kind:"close"}).catch(()=>{});
   if(savedFont===undefined)delete process.env.AIVORA_V4_SUBTITLE_FONT;else process.env.AIVORA_V4_SUBTITLE_FONT=savedFont;

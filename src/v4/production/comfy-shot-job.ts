@@ -14,7 +14,7 @@ import { prepareComfyJob,submitComfyJob,pollComfyJob,cancelComfyJob,type Prepare
  type ComfyJobResult,type TrustedComfyInstance } from "../comfy";
 import { sha256,validateControlVideoTiming,vaceTailHoldFrames } from "../comfy/workflow";
 import { loopback } from "../comfy/network";
-import { inspectComfyCancellation } from "../comfy/jobs";
+import { inspectComfyCancellation,inspectComfyRecovery } from "../comfy/jobs";
 import type { ShotJobRequest,ShotTake } from "./types";
 
 type Repo=ProjectRepository<TimelineDocument>;type Snapshot=ProjectSnapshot<TimelineDocument>;
@@ -216,6 +216,15 @@ export function inspectShotComfyCancellation(repo:Repo,requestId:string,ledger:S
  const nativeId=inspectComfyCancellation(job,{ledger,currentInstance:()=>job.instance,timeoutMs:20000});
  if(!nativeId)throw Error("没有已受理的可取消本地任务。");
  return {job,nativeId};
+}
+/** Launcher-scoped local receipt only. Never use an unknown/planned native
+ * ID to recover through MCP, or reopen a previously completed job. */
+export function inspectShotComfyRecovery(repo:Repo,requestId:string,ledger:ShotComfyDependencies["ledger"]){
+ const {job}=recover(repo,requestId,{ledger});
+ const local=repo.snapshot().production.jobs.find(j=>j.id===job.target.targetId)!;
+ const receipt=inspectComfyRecovery(job,{ledger,currentInstance:()=>job.instance,timeoutMs:20000});
+ const canRecover=["running","unknown"].includes(local.status)&&["accepted","cancel-requested"].includes(receipt.state)&&receipt.nativeId!==null;
+ return {job,receiptState:receipt.state,nativeId:receipt.nativeId,canRecover};
 }
 export async function cancelShotComfy(repo:Repo,requestId:string,deps:Pick<ShotComfyDependencies,"ledger"|"currentInstance"|"timeoutMs"|"signal">):Promise<ComfyJobResult>{
  const {job}=recover(repo,requestId,deps);return cancelComfyJob(job,deps);

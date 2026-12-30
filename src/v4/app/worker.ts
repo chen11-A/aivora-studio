@@ -199,6 +199,7 @@ async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): P
       command = { type: "addScene", scene: { id: randomUUID(), episodeId: episode.id, title: edit.title.trim() } };
       break;
     }
+    case "removeEmptyScene": command={type:"removeEmptyScene",sceneId:edit.sceneId};break;
     case "addShot":
       command = { type: "addShot", shot: { id: randomUUID(), sceneId: edit.sceneId, title: edit.title.trim() } };
       break;

@@ -127,7 +127,7 @@ export class ProjectRepository<Timeline> {
       throw new Error("工程命令无效。");
     }
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
-    if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "addAssets", "addImportedAssetCandidate", "replaceTimeline",
+    if (!["renameProject", "editScript", "addEpisode", "addScene", "removeEmptyScene", "addShot", "addAsset", "addAssets", "addImportedAssetCandidate", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
       "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
       "addShotTake", "registerShotGroup", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]

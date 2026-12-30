@@ -45,10 +45,47 @@ try {
     const status = text => page.getByRole("status").filter({hasText:text}).waitFor();
     await page.getByRole("textbox",{name:"新工程剧名"}).fill("Phase1 从故事到本地预演");
     await page.getByRole("button",{name:"创建空工程"}).click();
+    const projectSnapshot=async()=>(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+    await status("创建工程完成");
+    await stage("角色场景");
+    for(const name of ["误加空场","保留空场"]){
+      await page.getByRole("textbox",{name:"新场次名称"}).fill(name);await page.getByRole("button",{name:"添加场次",exact:true}).click();await status("添加场次完成");
+    }
+    await stage("剧本");await page.getByRole("textbox",{name:"剧名",exact:true}).fill("Phase1 保留剧名");
+    await page.getByRole("button",{name:"保存剧名",exact:true}).click();await status("保存剧名完成");
+    const beforeScene=await projectSnapshot();assert.deepEqual(beforeScene.scenes.map(s=>s.title),["误加空场","保留空场"]);
+    await stage("分镜");const addShotScene=page.getByRole("combobox",{name:"新增镜头所在场次"});await addShotScene.selectOption(beforeScene.scenes[1].id);await addShotScene.selectOption(beforeScene.scenes[0].id);
+    await stage("角色场景");
+    page.once("dialog",d=>d.dismiss());await page.getByRole("button",{name:"删除空场次 误加空场",exact:true}).click();
+    assert.deepEqual(await projectSnapshot(),beforeScene,"cancel must not make an edit");
+    page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"删除空场次 误加空场",exact:true}).click();await status("删除空场次完成");
+    const removedScene=await projectSnapshot();assert.equal(removedScene.revision,beforeScene.revision+1);assert.deepEqual(removedScene.scenes,[beforeScene.scenes[1]]);assert.deepEqual(removedScene.project,beforeScene.project);
+    await stage("分镜");assert.equal(await addShotScene.inputValue(),beforeScene.scenes[1].id);
+    await page.getByRole("textbox",{name:"新镜头名称"}).fill("删除后仍能添加");await page.getByRole("button",{name:"添加镜头",exact:true}).click();await status("添加镜头完成");
+    assert.equal((await projectSnapshot()).shots[0].sceneId,beforeScene.scenes[1].id);
+    await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");const removedAfterShotUndo=await projectSnapshot();assert.deepEqual(removedAfterShotUndo.scenes,removedScene.scenes);assert.deepEqual(removedAfterShotUndo.shots,[]);
+    await page.getByRole("button",{name:"关闭工程"}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
+    await page.getByRole("button",{name:"重新打开"}).click();await status("恢复工程完成");assert.deepEqual(await projectSnapshot(),removedAfterShotUndo);
+    await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");
+    const restoredScene=await projectSnapshot();assert.deepEqual(restoredScene.scenes,beforeScene.scenes);assert.deepEqual(restoredScene.project,beforeScene.project);
+    await page.getByRole("button",{name:"重做",exact:true}).click();await status("重做完成");assert.deepEqual((await projectSnapshot()).scenes,removedScene.scenes);
+    await stage("角色场景");page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"删除空场次 保留空场",exact:true}).click();await status("删除空场次完成");
+    assert.deepEqual((await projectSnapshot()).scenes,[]);
+    await stage("剧本");await page.getByRole("textbox",{name:"剧名",exact:true}).fill("Phase1 从故事到本地预演");
+    await page.getByRole("button",{name:"保存剧名",exact:true}).click();await status("保存剧名完成");
     await page.getByRole("textbox",{name:"剧本原文"}).fill(script);
     await page.getByRole("button",{name:"保存剧本",exact:true}).click();
     await status("保存剧本完成");
     assert.equal(await page.locator(".beat-row").count(),6);
+    // An accidental empty draft row cannot strand unrelated draft editing.
+    const draftScope=await projectSnapshot(),firstTitle=page.getByRole("textbox",{name:"场次 1 名称",exact:true});
+    await firstTitle.fill("书店 人工草稿");await page.getByRole("button",{name:"添加节拍场次",exact:true}).click();
+    assert.equal(await page.locator(".outline-scenes input").count(),3);
+    assert.equal(await page.getByRole("button",{name:"移除草稿空场次 书店 人工草稿",exact:true}).count(),0);
+    const emptyDraft=(await page.getByRole("textbox",{name:"场次 3 名称",exact:true}).inputValue());
+    await page.getByRole("button",{name:"移除草稿空场次 "+emptyDraft,exact:true}).click();
+    assert.equal(await page.locator(".outline-scenes input").count(),2);assert.equal(await firstTitle.inputValue(),"书店 人工草稿");assert.equal(await page.locator(".beat-row").count(),6);
+    assert.deepEqual(await projectSnapshot(),draftScope);await firstTitle.fill("书店");
     // Packaged Worker has no trustworthy remote authority: actual local story
     // request review is available, but no generation control or mutation.
     const beforeStory=(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
@@ -113,6 +150,8 @@ try {
     assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),script);
     await page.screenshot({path:join(evidence,"v4-phase1-outline.png")});
     await stage("角色场景");
+    assert.equal(await page.getByRole("button",{name:"删除空场次 书店",exact:true}).count(),0,"confirmed outline scene is protected even before adoption");
+    assert.ok((await page.locator(".list-item").filter({hasText:"书店"}).textContent()).includes("确认的提纲"));
     await choose([reference]);
     await page.getByRole("button",{name:"导入参考图片"}).click();
     await status("导入参考图片完成");

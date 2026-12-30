@@ -93,6 +93,7 @@ export type ProjectCommand<Timeline> =
   | { type: "editScript"; scriptText: string }
   | { type: "addEpisode"; episode: ProjectEpisode }
   | { type: "addScene"; scene: ProjectScene }
+  | { type: "removeEmptyScene"; sceneId:string }
   | { type: "addShot"; shot: ProjectShot }
   | { type: "addAsset"; asset: ProjectAsset }
   | { type: "addAssets"; assets: ProjectAsset[] }

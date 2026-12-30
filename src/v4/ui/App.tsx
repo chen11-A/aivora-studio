@@ -1,3 +1,4 @@
+import {emptySceneRemovalIssue} from "../core/scene-removal";
 import { useRef, useState } from "react";
 import { compileTimeline, frameToTick, ticksToSeconds } from "../timeline";
 import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot, HandoffFormat } from "../app/contracts";
@@ -59,6 +60,7 @@ export function App() {
   const adoptedProposal = snapshot?.film.proposals.find(item => item.id === snapshot.film.adoptedProposalId && item.scriptRevision === snapshot.film.scriptRevision && item.outlineId === snapshot.film.outline?.id);
   const activeEpisodeId=snapshot?.production.activeEpisodeId;
   const episodeScenes=snapshot?.scenes.filter(scene=>scene.episodeId===activeEpisodeId)??[];
+  const effectiveSceneId=episodeScenes.some(scene=>scene.id===selectedScene)?selectedScene:episodeScenes[0]?.id??"";
   const visibleScenes = (adoptedProposal ? snapshot?.film.outline?.scenes ?? [] : episodeScenes).filter(scene=>scene.episodeId===activeEpisodeId);
   const visibleShots = (adoptedProposal ? adoptedProposal.shots : snapshot?.shots ?? []).filter(shot=>visibleScenes.some(scene=>scene.id===shot.sceneId));
   const videoClips = timeline?.tracks.find((item) => item.kind === "video")?.clips ?? [];
@@ -305,8 +307,12 @@ export function App() {
           <FilmAssets snapshot={snapshot} busy={!!activity} edit={edit} importImages={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "reference" }, "导入参考图片")} />
           <div className="columns">
             <section className="panel"><h2>场次 <span>{episodeScenes.length}</span></h2>
-              {episodeScenes.map((scene, index) => <div className="list-item" key={scene.id}><span className="index">{String(index + 1).padStart(2, "0")}</span><div><strong>{scene.title}</strong><small>{snapshot.shots.filter(shot => shot.sceneId === scene.id).length} 个镜头</small></div></div>)}
-              {snapshot.scenes.length === 0 && <p className="hint">尚无场次，请添加场次。</p>}
+              {episodeScenes.map((scene, index) => {
+                const issue=emptySceneRemovalIssue(snapshot,scene.id),count=snapshot.shots.filter(shot=>shot.sceneId===scene.id).length;
+                return <div className="list-item" key={scene.id}><span className="index">{String(index+1).padStart(2,"0")}</span><div><strong>{scene.title}</strong><small>{count} 个镜头</small>{issue&&count===0&&<small>{issue}</small>}</div>
+                  {!issue&&<button aria-label={"删除空场次 "+scene.title} disabled={!!activity||!!rendering} onClick={()=>{if(window.confirm("删除空场次「"+scene.title+"」？不会删除任何镜头或素材，可撤销。"))edit({type:"removeEmptyScene",sceneId:scene.id},"删除空场次");}}>删除空场</button>}</div>;
+              })}
+              {episodeScenes.length === 0 && <p className="hint">当前分集尚无场次，请添加场次。</p>}
               <div className="row add-row"><input aria-label="新场次名称" placeholder="新场次名称" value={sceneTitle} onChange={e => setSceneTitle(e.target.value)} />
                 <button disabled={!!activity || !sceneTitle.trim()} onClick={() => { edit({ type: "addScene", title: sceneTitle }, "添加场次"); setSceneTitle(""); }}>添加场次</button></div>
             </section>
@@ -348,13 +354,13 @@ export function App() {
             </section>)}
           </div>
           {!adoptedProposal && <section className="panel row add-row">
-            <select aria-label="新增镜头所在场次" value={selectedScene || episodeScenes[0]?.id || ""} onChange={e => setSelectedScene(e.target.value)}>
+            <select aria-label="新增镜头所在场次" value={effectiveSceneId} onChange={e => setSelectedScene(e.target.value)}>
               {!episodeScenes.length && <option value="">请先创建场次</option>}
               {episodeScenes.map(scene => <option key={scene.id} value={scene.id}>{scene.title}</option>)}
             </select>
             <input aria-label="新镜头名称" value={shotTitle} placeholder="新镜头名称" onChange={e => setShotTitle(e.target.value)} />
             <button disabled={!!activity || !shotTitle.trim() || !episodeScenes.length} onClick={() => {
-              edit({ type: "addShot", sceneId: selectedScene || episodeScenes[0]!.id, title: shotTitle }, "添加镜头"); setShotTitle("");
+              edit({ type: "addShot", sceneId: effectiveSceneId, title: shotTitle }, "添加镜头"); setShotTitle("");
             }}>添加镜头</button>
           </section>}
         </section> : <Editor snapshot={snapshot} clips={videoClips} plan={plan!}
