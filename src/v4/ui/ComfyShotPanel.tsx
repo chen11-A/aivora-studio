@@ -50,7 +50,7 @@ export function ComfyShotPanel({snapshot,shotId,busy,locked,onProject}:{snapshot
   </section>}
   {activeReview&&<section className="candidate-row"><strong>准备完成 · 尚未派发</strong><p>{activeReview.shotTitle} · {ticksToSeconds(activeReview.durationTick).toFixed(3)} 秒 · {activeReview.origin}</p>
    <p>已检查安装目录和工作流能力，不代表实际 GPU 推理已通过。请求 {activeReview.requestId.slice(0,16)} · 图 {activeReview.workflowSha256.slice(0,16)}</p>
-   {activeReview.guide&&<p>动态控制帧区间 [{activeReview.guide.startFrame}, {activeReview.guide.endFrame}) · {activeReview.guide.width}×{activeReview.guide.height}</p>}
+   {activeReview.guide&&<p>动态控制帧区间 [{activeReview.guide.startFrame}, {activeReview.guide.endFrame}) · {activeReview.guide.width}×{activeReview.guide.height}；已核对控制片 {activeReview.guide.generationFrames} 帧，要求回片同长。{activeReview.guide.tailHoldFrames>0&&`尾部保持 ${activeReview.guide.tailHoldFrames} 帧，仅供生成，回片完整保存但候选仅采用原编辑区间。不改变剪辑或音轨。`}</p>}
    {activeReview.bindings.map(b=><div key={b.nodeId}><small>节点 {b.nodeId} · {b.role==="control-video"?"实际动态 MP4":"参考图"} · {b.name} · {b.sha256.slice(0,16)}</small></div>)}
    <details><summary>完整已审查工作流模板（含提示词）</summary><p className="hint">提交时仅替换已批准受管素材占位和请求专用输出文件前缀。</p><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:"240px",overflow:"auto"}}>{activeReview.workflowJson}</pre></details>
    <div className="row wrap"><button className="primary" disabled={busy||working||locked} onClick={()=>void execute({kind:"comfyDispatch",...at,requestId:activeReview.requestId},true)}>批准并提交本地任务</button><button onClick={()=>setReview(undefined)}>放弃审查</button></div>

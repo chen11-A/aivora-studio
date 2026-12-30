@@ -11,7 +11,7 @@ import { exportStageGuide,stageGuideBasis,type StageGuideRange,type StageGuideOp
 import { importMedia,type MediaTools } from "../media";
 import { prepareComfyJob,submitComfyJob,pollComfyJob,cancelComfyJob,type PreparedComfyJob,type ComfyBinding,type ComfyJobDependencies,
  type ComfyJobResult,type TrustedComfyInstance } from "../comfy";
-import { sha256,validateControlVideoTiming } from "../comfy/workflow";
+import { sha256,validateControlVideoTiming,vaceTailHoldFrames } from "../comfy/workflow";
 import { loopback } from "../comfy/network";
 import { inspectComfyCancellation } from "../comfy/jobs";
 import type { ShotJobRequest,ShotTake } from "./types";
@@ -23,6 +23,13 @@ export type ShotComfyInput={shotId:string;referenceSlots:readonly {candidateId:s
  guide?:{nodeId:string;range:StageGuideRange;width:number;height:number}};
 export type ShotComfyDependencies=Omit<ComfyJobDependencies,"currentTarget"|"currentBasis"|"resolveAsset"|"persistCandidate">;
 const prepared=new WeakMap<PreparedComfyJob,Basis>();
+/** Review the same verified control basis that dispatch/recovery use, not a second UI-side plan. */
+export function preparedControlReview(job:PreparedComfyJob){
+ const guide=prepared.get(job)?.guide;
+ if(!guide)return undefined;
+ const {startFrame,endFrame}=guide.range,{width,height,tailHoldFrames=0}=guide.options;
+ return {startFrame,endFrame,width,height,tailHoldFrames,generationFrames:endFrame-startFrame+tailHoldFrames};
+}
 function edit(repo:Repo,command:ProjectCommand<TimelineDocument>){return repo.execute({expectedRevision:repo.snapshot().revision,operationId:randomUUID(),command});}
 function target(snapshot:Snapshot,basis:Basis){
  const plan=currentDirectorProposal(snapshot.film);
@@ -38,7 +45,7 @@ function target(snapshot:Snapshot,basis:Basis){
  if(basis.guide){
   const guide=basis.guide,asset=snapshot.assets.find(a=>a.id===guide.assetId&&a.kind==="video");
   if(!asset||asset.sha256!==guide.sha256||
-    stageGuideBasis(snapshot.stage,compileTimeline(snapshot.timeline),{startFrame:guide.range.startFrame,endFrame:guide.range.endFrame},{width:guide.options.width,height:guide.options.height,revision:guide.options.revision})!==guide.basisSha256)return null;
+    stageGuideBasis(snapshot.stage,compileTimeline(snapshot.timeline),guide.range,guide.options)!==guide.basisSha256)return null;
  }
  return {projectId:snapshot.project.id,targetId:basis.job.id,revision:sha256(canonicalJson({basis,shot,refs}))};
 }
@@ -83,14 +90,21 @@ export async function prepareShotComfy(repo:Repo,instance:TrustedComfyInstance,i
   const range={startFrame:input.guide.range.startFrame,endFrame:input.guide.range.endFrame};
   const renderPlan=compileTimeline(snapshot.timeline);
   if(frameToTick(range.endFrame-range.startFrame,renderPlan.frameRate)!==shot.durationTick)throw Error("控制指导片范围必须恰好匹配当前镜头计划时长。");
-  const ids=new Set(renderPlan.videoSpans.filter(s=>s.outputStartFrame<range.endFrame&&s.outputStartFrame+s.outputFrames>range.startFrame).map(s=>s.assetId));
+  const editFrames=range.endFrame-range.startFrame,tailHoldFrames=vaceTailHoldFrames(editFrames),generationFrames=editFrames+tailHoldFrames;
+  try{validateControlVideoTiming(input.workflow,input.outputNodeId,nodeId,{frameCount:generationFrames,frameRate:renderPlan.frameRate});}
+  catch(error){throw new Error(`已批准编辑区间 ${editFrames} 帧不变；本机 VACE 需 ${generationFrames} 帧（生成专用尾部保持 ${tailHoldFrames} 帧）。${error instanceof Error?error.message:String(error)} 原剪辑不能通过改范围解决。`);}
+  const placements=renderPlan.videoSpans.filter(s=>s.shotId===shot.id);
+  if(placements.length!==1||placements[0]!.outputStartFrame!==range.startFrame||placements[0]!.outputFrames!==editFrames)
+   throw Error("动态控制回片只支持一个完整镜头片段；不自动重组已有切点。");
+  if(placements[0]!.transitionIn)throw Error("当前镜头的入点叠化需要前置素材；本工作流只生成尾部保持帧，不改变原叠化。");
+  const ids=new Set(placements.map(s=>s.assetId));
   if((await repo.verifyAssets()).some(issue=>ids.has(issue.assetId)))throw Error("舞台指导关联素材已改变。");
-  const options={width,height,revision:original.revision};
+  const options:StageGuideOptions={width,height,revision:original.revision,...(tailHoldFrames?{tailHoldFrames}:{})};
   const temp=await mkdtemp(join(tmpdir(),"aivora-comfy-guide-"));
   try{
    const output=join(temp,"guide");
    const guide=await exportStageGuide(snapshot.stage,renderPlan,range,output,tools,options,signal);
-   if(guide.frames.some(f=>f.shotId!==shot.id)||guide.durationTick!==shot.durationTick)throw Error("指导片包含其他镜头或时间范围。");
+   if(guide.frames.some(f=>f.shotId!==shot.id)||guide.durationTick!==frameToTick(generationFrames,renderPlan.frameRate))throw Error("指导片包含其他镜头或时间范围。");
    validateControlVideoTiming(input.workflow,input.outputNodeId,nodeId,guide);
    const imported=await importMedia(join(output,"control.mp4"),repo.projectDir,tools,signal);
    if(imported.sha256!==guide.files.control.sha256||imported.kind!=="video"||imported.durationTick!==guide.durationTick)throw Error("实际指导片摘要/时间不符。");
@@ -129,10 +143,13 @@ async function persist(repo:Repo,job:PreparedComfyJob,basis:Basis,result:Extract
  }
  const candidate=result.candidate;
  const video=candidate.probe.video;
- if(candidate.mimeType!=="video/mp4"||!video||sha256(candidate.bytes)!==candidate.sha256||
-   Math.abs(candidate.probe.durationTick-basis.durationTick)>ticksPerFrame(video.frameRate))throw Error("Worker 实际回片类型、摘要或时长不符。");
- if(basis.guide&&(video.frameCount!==basis.guide.range.endFrame-basis.guide.range.startFrame||
-   candidate.probe.durationTick!==basis.durationTick||video.startTick!==0))throw Error("Worker 实际回片的控制片帧数、帧率或起点不符。");
+ if(candidate.mimeType!=="video/mp4"||!video||sha256(candidate.bytes)!==candidate.sha256)throw Error("Worker 实际回片类型或摘要不符。");
+ if(basis.guide){
+  const editFrames=basis.guide.range.endFrame-basis.guide.range.startFrame,hold=basis.guide.options.tailHoldFrames??0;
+  if(video.frameCount!==editFrames+hold||frameToTick(editFrames,video.frameRate)!==basis.durationTick||
+    candidate.probe.durationTick!==frameToTick(editFrames+hold,video.frameRate)||video.startTick!==0)
+   throw Error("Worker 实际回片的生成帧数、帧率或起点不符。");
+ }else if(Math.abs(candidate.probe.durationTick-basis.durationTick)>ticksPerFrame(video.frameRate))throw Error("Worker 实际回片时长不符。");
  const temp=await mkdtemp(join(tmpdir(),"aivora-comfy-output-"));
  try{
   const path=join(temp,"worker-return.mp4");await writeFile(path,candidate.bytes,{flag:"wx",signal:deps.signal});
@@ -143,7 +160,7 @@ async function persist(repo:Repo,job:PreparedComfyJob,basis:Basis,result:Extract
   const snapshot=repo.snapshot();
   let same=false;try{same=canonicalJson(target(snapshot,basis))===canonicalJson(job.target)&&verifiedBindings(repo,job);}catch{/* old basis */}
   const stale=result.kind==="stale"||!same||deps.ledger.find(job.id)?.state==="cancel-requested";
-  const take:ShotTake={...basis.job,id:basis.job.id+":returned",assetId:id,sourceInTick:0,sourceOutTick:durationTick,
+  const take:ShotTake={...basis.job,id:basis.job.id+":returned",assetId:id,sourceInTick:0,sourceOutTick:basis.guide?basis.durationTick:durationTick,
    ...(stale?{staleReason:"Worker 返回时镜头、参考、舞台或取消状态已变化。"}:{}),
    ...(basis.guide?{stageGuide:{basisSha256:basis.guide.basisSha256,range:basis.guide.range,options:basis.guide.options}}:{})};
   repo.execute({expectedRevision:snapshot.revision,operationId:randomUUID(),command:{type:"finishShotJob",jobId:basis.job.id,outcome:"succeeded",providerReceiptId:job.id,take,asset}});

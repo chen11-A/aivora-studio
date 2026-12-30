@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { afterEach,beforeEach,describe,expect,it } from "vitest";
 import { inspectComfy,prepareComfyJob,validateComfyWorkflow,ComfyLedger,submitComfyJob,pollComfyJob,cancelComfyJob,
   type ComfyJobDependencies,type PreparedComfyJob,type ComfyWorkflow,type ComfyBinding,type TrustedComfyInstance,type ComfyObjectInfo } from "./index";
-import { sha256 } from "./workflow";
+import { sha256,vaceTailHoldFrames } from "./workflow";
 import { createProject,openProject,type ProjectCommand } from "../core";
-import { importMedia } from "../media";
+import { importMedia,probeMedia } from "../media";
 import type { TimelineDocument } from "../timeline";
 import { prepareShotComfy,dispatchShotComfy,recoverShotComfy,cancelShotComfy,type ShotComfyDependencies } from "../production/comfy-shot-job";
 import type { SceneStage } from "../stage";
 import { WorkerComfy } from "../app/worker-comfy";
+import { verifyAdoption } from "./fixtures/verify-adoption";
 const tools={ffmpegPath:process.env.AIVORA_FFMPEG_PATH||process.env.FFMPEG_PATH||"ffmpeg",ffprobePath:process.env.AIVORA_FFPROBE_PATH||process.env.FFPROBE_PATH||"ffprobe"};
 const target={projectId:"test-project",targetId:"shot",revision:"rev-1"};
 const moduleCore="nodes",moduleVideo="comfy_extras.nodes_video",moduleWan="comfy_extras.nodes_wan";
@@ -26,7 +27,7 @@ const metadata:ComfyObjectInfo={
   GetVideoComponents:meta(moduleVideo,{video:["VIDEO"]},["IMAGE","AUDIO","FLOAT"]),
   LoadImage:meta(moduleCore,{image:[[]]},["IMAGE","MASK"]),
   WanVaceToVideo:meta(moduleWan,{positive:["CONDITIONING"],negative:["CONDITIONING"],vae:["VAE"],width:["INT",{min:16,max:2048}],height:["INT",{min:16,max:2048}],
-    length:["INT",{min:1,max:120}],batch_size:["INT",{min:1,max:4}],strength:["FLOAT",{min:0,max:1000}]},["CONDITIONING","CONDITIONING","LATENT","INT"],
+    length:["INT",{min:1,max:300}],batch_size:["INT",{min:1,max:4}],strength:["FLOAT",{min:0,max:1000}]},["CONDITIONING","CONDITIONING","LATENT","INT"],
     {control_video:["IMAGE"],reference_image:["IMAGE"],control_masks:["MASK"]}),
   KSampler:meta(moduleCore,{model:["MODEL"],positive:["CONDITIONING"],negative:["CONDITIONING"],latent_image:["LATENT"],seed:["INT"],steps:["INT",{min:1,max:100}],cfg:["FLOAT"],sampler_name:[["euler"]],scheduler:[["normal"]],denoise:["FLOAT"]},["LATENT"]),
   TrimVideoLatent:meta(moduleWan,{samples:["LATENT"],trim_amount:["INT"]},["LATENT"]),
@@ -284,7 +285,13 @@ describe("actual local HTTP ComfyUI contract, synthetic server and real media fi
 
 
 describe("production Comfy shot bridge on actual loopback server and SQLite",()=>{
- it("renders true selected stage control + image; durable reopen/persistence retry; stale and exact cancellation never adopt",async()=>{
+ it("computes the minimum native length for common exact-second edit frame counts",()=>{
+  for(const rate of [24,25,30])for(const seconds of [4,8]){
+   const frames=rate*seconds;expect(vaceTailHoldFrames(frames)).toBe(1);
+  }
+  expect([1,2,3,4,5].map(vaceTailHoldFrames)).toEqual([0,3,2,1,0]);
+ });
+ it.each([25,96,192])("renders %i approved edit frames; preserves complete generated receipt and excludes extra tail; durable recovery, stale and cancellation",async(editFrames)=>{
   const project=join(dir,"project");
   const empty:TimelineDocument={version:1,width:64,height:64,frameRate:{num:24,den:1},tracks:[]};
   let repo=createProject(project,{title:"fixture",scriptText:"演员走动。",timeline:empty,episodes:[{id:"e",title:"第一集"}]});
@@ -294,7 +301,10 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
     const asset={id,kind,name,relativePath,sha256,byteLength,durationTick};edit({type:"addAsset",asset});return asset;
   }
   try{
-   const picture=await register(join(dir,"control.mp4")),ref=await register(join(dir,"ref.png"));
+   const generatedFrames=editFrames+vaceTailHoldFrames(editFrames);
+   const graph=()=>{const g=graphVideo();g["9"]!.inputs.length=generatedFrames;return g;};
+   if(editFrames!==25)generate(["-f","lavfi","-i","testsrc2=s=64x64:r=24",...(editFrames===192?["-f","lavfi","-i","sine=frequency=333:sample_rate=48000:duration=8","-c:a","aac"]:[]),"-frames:v",String(editFrames),"-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"edit-only.mp4")]);
+   const picture=await register(join(dir,editFrames!==25?"edit-only.mp4":"control.mp4")),ref=await register(join(dir,"ref.png"));
    const scriptRevision=repo.snapshot().film.scriptRevision;
    const duration=picture.durationTick,frames=duration/10000;
    edit({type:"setFilmOutline",outline:{id:"o",scriptRevision,scenes:[{id:"s",episodeId:"e",title:"室内"}],entities:[{id:"actor",kind:"character",name:"演员"}],
@@ -305,16 +315,26 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
    edit({type:"adoptAssetCandidate",candidateId:"reference"});
    const take={id:"manual",shotId:"shot",assetId:picture.id,scriptRevision,outlineId:"o",proposalId:"p",referenceCandidateIds:["reference"],sourceInTick:0,sourceOutTick:duration};
    edit({type:"addShotTake",take});
-   const timeline:TimelineDocument={...empty,tracks:[{id:"v",kind:"video",clips:[{id:"clip",shotId:"shot",takeId:"manual",assetId:picture.id,sourceInTick:0,sourceOutTick:duration,timelineStartTick:0}]}]};
+   generate(["-f","lavfi","-i","color=c=green:s=64x64:r=24:d=1","-f","lavfi","-i","sine=frequency=790:sample_rate=48000:duration=1","-c:a","aac","-c:v","libx264","-threads","1",join(dir,"neighbor.mp4")]);
+   generate(["-f","lavfi","-i","sine=frequency=431:sample_rate=48000:duration=1","-c:a","pcm_s16le",join(dir,"tone.wav")]);
+   const neighbor=await register(join(dir,"neighbor.mp4")),sound=await register(join(dir,"tone.wav"));
+   const timeline:TimelineDocument={...empty,audioMode:"mixed",tracks:[{id:"v",kind:"video",clips:[
+    {id:"clip",shotId:"shot",takeId:"manual",assetId:picture.id,sourceInTick:0,sourceOutTick:duration,timelineStartTick:0,audio:{participation:editFrames===192?"native-mix":"mute",gain:.25}},
+    {id:"neighbor",assetId:neighbor.id,sourceInTick:0,sourceOutTick:240000,timelineStartTick:duration,audio:{participation:"native-mix",gain:.5}}]},
+    {id:"sound",kind:"audio",clips:[{id:"seam-tone",assetId:sound.id,sourceInTick:0,sourceOutTick:240000,timelineStartTick:duration-120000,audioRole:"sfx",gain:.7,pan:.3}]}]};
    edit({type:"adoptShotTake",takeId:"manual",timeline});
    const stage:SceneStage={sceneId:"s",durationTick:duration,
      objects:[{id:"actor-model",entityId:"actor",shape:"capsule",size:[.6,1.8,.6],keyframes:[{tick:0,position:[-1,.9,0],rotation:[0,0,0]},{tick:duration,position:[1,.9,0],rotation:[0,0,0]}]}],
      cameras:[{id:"cam",name:"cam",fov:50,keyframes:[{tick:0,position:[0,3,8],target:[0,.8,0]}]}],landmarks:[]};
    edit({type:"setSceneStage",stage,bindings:[{clipId:"clip",shotId:"shot",assetId:picture.id,sceneId:"s",cameraId:"cam",sourceInTick:0,sourceOutTick:duration,performanceInTick:0,performanceOutTick:duration}]});
-   const input={shotId:"shot",referenceSlots:[{candidateId:"reference",nodeId:"8"}],workflow:graphVideo(),outputNodeId:"14",guide:{nodeId:"6",range:{startFrame:0,endFrame:frames},width:64,height:64}};
+   const input={shotId:"shot",referenceSlots:[{candidateId:"reference",nodeId:"8"}],workflow:graph(),outputNodeId:"14",guide:{nodeId:"6",range:{startFrame:0,endFrame:frames},width:64,height:64}};
    const invalid=graphVideo();invalid["9"]!.inputs.length=21;
    const assetCount=repo.snapshot().assets.length;
-   await expect(prepareShotComfy(repo,instance,{...input,workflow:invalid},tools)).rejects.toThrow("截断或补帧");
+   await expect(prepareShotComfy(repo,instance,{...input,workflow:invalid},{...tools,ffmpegPath:join(dir,"never-invoked-ffmpeg")})).rejects.toThrow("已批准编辑区间");
+   if(editFrames!==25){
+    const exact=graphVideo();exact["9"]!.inputs.length=editFrames;
+    await expect(prepareShotComfy(repo,instance,{...input,workflow:exact},{...tools,ffmpegPath:join(dir,"never-invoked-ffmpeg")})).rejects.toThrow(`需 ${generatedFrames} 帧`);
+   }
    expect(repo.snapshot().assets).toHaveLength(assetCount);expect(calls).toEqual([]);
    const job=await prepareShotComfy(repo,instance,input,tools);
    const dep=():ShotComfyDependencies=>({ledger,currentInstance:()=>instance,mediaTools:tools,timeoutMs:3000,approvedJobId:job.id});
@@ -324,13 +344,23 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
    expect(received.get(String(submitted!["6"]!.inputs.file))).toEqual(readFileSync(repo.resolveAssetPath(guide.assetId)));
    expect(received.get(String(submitted!["8"]!.inputs.image))).toEqual(png);
    expect(guide.sha256).not.toBe(picture.sha256);expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(1);
+   expect((await probeMedia(repo.resolveAssetPath(guide.assetId),tools)).video).toMatchObject({frameCount:generatedFrames,frameRate:{num:24,den:1}});
    // A one-frame-too-long actual return was previously inside the duration tolerance.
-   generate(["-f","lavfi","-i","color=c=green:s=64x64:r=24","-frames:v","26","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"wrong-return.mp4")]);
+   generate(["-f","lavfi","-i","color=c=green:s=64x64:r=24","-frames:v",String(generatedFrames+1),"-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"wrong-return.mp4")]);
    mp4=readFileSync(join(dir,"wrong-return.mp4"));completed=true;
    expect((await recoverShotComfy(repo,job.id,dep())).kind).toBe("unknown");
    expect(ledger.find(job.id)?.state).toBe("accepted");expect(repo.snapshot().production.takes).toHaveLength(1);
+   if(editFrames===96){
+    // An edit-only receipt, a wrong rate, and a nonzero origin must each remain recoverable, never a take.
+    for(const [label,rate,count,delay] of [["missing-tail",24,editFrames,false],["rate",25,generatedFrames,false],["origin",24,generatedFrames,true]] as const){
+     const p=join(dir,label+".mp4");
+     generate(["-f","lavfi","-i",`color=c=blue:s=64x64:r=${rate}`,...(delay?["-output_ts_offset","1"]:[]),"-frames:v",String(count),"-c:v","libx264","-threads","1","-pix_fmt","yuv420p","-video_track_timescale","240000",p]);
+     const actual=(await probeMedia(p,tools)).video!;expect(actual.frameCount).toBe(count);expect(actual.frameRate.num).toBe(rate);expect(actual.startTick!==0).toBe(delay);
+     mp4=readFileSync(p);expect((await recoverShotComfy(repo,job.id,dep())).kind).toBe("unknown");expect(repo.snapshot().production.takes).toHaveLength(1);
+    }
+   }
    // Distinct actual output MP4, intentionally block first import at the content-addressed destination.
-   generate(["-f","lavfi","-i","color=c=blue:s=64x64:r=24","-frames:v","25","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"return.mp4")]);
+   generate(["-f","lavfi","-i","color=c=blue:s=64x64:r=24","-vf",`drawbox=x=0:y=0:w=iw:h=ih:color=magenta:t=fill:enable=gte(n\\,${editFrames})`,"-frames:v",String(generatedFrames),"-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"return.mp4")]);
    mp4=readFileSync(join(dir,"return.mp4"));
    const dest=join(project,"media",sha256(mp4)+".media");writeFileSync(dest,"conflicting fixture");
    completed=true;
@@ -341,8 +371,14 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
    expect(repo.snapshot().production.takes).toHaveLength(2);
    const returned=repo.snapshot().production.takes.find(t=>t.id!=="manual")!;
    expect(returned.stageGuide).toBeDefined();expect(readFileSync(repo.resolveAssetPath(returned.assetId))).toEqual(mp4);
+   expect(returned.sourceOutTick).toBe(duration);
+   expect(repo.snapshot().assets.find(a=>a.id===returned.assetId)?.durationTick).toBe(generatedFrames*10000);
+   expect(returned.stageGuide?.options.tailHoldFrames??0).toBe(generatedFrames-editFrames);
+   expect(returned.stageGuide?.range).toEqual({startFrame:0,endFrame:editFrames});
+   expect(repo.snapshot().timeline).toEqual(timeline);
    expect(repo.snapshot().production.takeSelections[0]?.takeId).toBe("manual");
    expect((await recoverShotComfy(repo,job.id,dep())).kind).toBe("closed");expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(1);
+   if(editFrames!==25)await verifyAdoption(project,dir,timeline,returned,editFrames,editFrames===192);
    completed=false;
    const another=await prepareShotComfy(repo,instance,input,tools);
    const next=():ShotComfyDependencies=>({...dep(),approvedJobId:another.id});
@@ -367,7 +403,7 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
    expect(repo.snapshot().timeline).toEqual(timeline);
    // Exercise the actual desktop worker controller request boundary, not a provider-only call.
    completed=false;cancelled=false;
-   const workflowPath=join(dir,"approved-workflow.json");writeFileSync(workflowPath,JSON.stringify(graphVideo()));
+   const workflowPath=join(dir,"approved-workflow.json");writeFileSync(workflowPath,JSON.stringify(graph()));
    const appLedgerPath=join(dir,"app-comfy.sqlite");let controller=new WorkerComfy(appLedgerPath);
    const identity=()=>({projectId:repo.snapshot().project.id,revision:repo.snapshot().revision});
    const chosen=await controller.execute({kind:"comfyChooseWorkflow",...identity(),path:workflowPath},repo,tools);
@@ -378,6 +414,8 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
    const reviewed=await controller.execute({kind:"comfyPrepare",...identity(),ticket:chosen.workflow.ticket,origin:instance.origin,shotId:"shot",referenceSlots:[{candidateId:"reference",nodeId:"8"}]},repo,tools);
    expect(reviewed.kind).toBe("comfyPrepared");if(reviewed.kind!=="comfyPrepared")throw Error("fixture");
    expect(reviewed.review.status).toBe("metadata-only");expect(reviewed.review.bindings.map(b=>b.role)).toEqual(["reference-image","control-video"]);
+   expect(reviewed.review.guide).toMatchObject({startFrame:0,endFrame:editFrames,generationFrames:generatedFrames,tailHoldFrames:generatedFrames-editFrames});
+   expect(reviewed.review.durationTick).toBe(duration);
    expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(beforeReview);
    await expect(controller.execute({kind:"comfyDispatch",...identity(),requestId:"wrong"},repo,tools)).rejects.toThrow("审查");
    const accepted=await controller.execute({kind:"comfyDispatch",...identity(),requestId:reviewed.review.requestId},repo,tools);

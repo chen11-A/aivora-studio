@@ -9,7 +9,7 @@ import type { MediaTools } from "../media";
 import { ComfyLedger,inspectComfy,validateComfyWorkflow,type PreparedComfyJob,type TrustedComfyInstance } from "../comfy";
 import { loopback } from "../comfy/network";
 import { sha256 } from "../comfy/workflow";
-import { prepareShotComfy,dispatchShotComfy,recoverShotComfy,cancelShotComfy } from "../production/comfy-shot-job";
+import { preparedControlReview,prepareShotComfy,dispatchShotComfy,recoverShotComfy,cancelShotComfy } from "../production/comfy-shot-job";
 import type { ComfyWorkerRequest,ComfyWorkerData,WorkflowTicket,ComfyReview,LocalJobView } from "./comfy-contract";
 
 type Repo=ProjectRepository<TimelineDocument>;
@@ -81,7 +81,7 @@ export class WorkerComfy {
    const after=repo.snapshot();
    const review:ComfyReview={projectId:after.project.id,revision:after.revision,requestId:job.id,origin:instance.origin,shotId:shot.id,shotTitle:shot.title,
     durationTick:shot.durationTick,workflowName:selection.view.name,workflowJson:job.workflowJson,workflowSha256:sha256(job.workflowJson),status:"metadata-only",
-    ...(guide?{guide:{...guide.range,width:guide.width,height:guide.height}}:{}),
+    guide:preparedControlReview(job),
     bindings:job.bindings.map(b=>({nodeId:b.nodeId,role:b.role,assetId:b.assetId,sha256:b.sha256,name:after.assets.find(a=>a.id===b.assetId)?.name??b.assetId}))};
    this.prepared={review,job};this.selected=undefined;return {kind:"comfyPrepared",review};
   }

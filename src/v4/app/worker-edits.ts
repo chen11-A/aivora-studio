@@ -1,9 +1,10 @@
 import {randomUUID} from "node:crypto";
-import {frameToTick,videoDurationTick,type TimelineDocument} from "../timeline";
+import {compileTimeline,frameToTick,videoDurationTick,type TimelineDocument} from "../timeline";
 import {currentDirectorProposal} from "../film";
 import type {Snapshot} from "./contracts";
+import type {ShotTake} from "../production/types";
 
-export function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: string, take?:{id:string;sourceInTick:number;sourceOutTick:number}): TimelineDocument {
+export function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: string, take?:Pick<ShotTake,"id"|"sourceInTick"|"sourceOutTick"|"stageGuide">): TimelineDocument {
   if (!snapshot.shots.some((shot) => shot.id === shotId)) throw new Error("镜头不存在。");
   const asset = snapshot.assets.find((item) => item.id === assetId);
   const track = snapshot.timeline.tracks.find((item) => item.kind === "video");
@@ -15,10 +16,22 @@ export function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: str
   if (sourceOutTick < frameTick) throw new Error("视频不足一帧。");
   const adopted = { id: shotId, shotId, assetId, sourceInTick: take?.sourceInTick??0, sourceOutTick:take?.sourceOutTick??sourceOutTick, ...(take?{takeId:take.id}:{}), timelineStartTick: 0, ...(snapshot.timeline.audioMode === "mixed" ? { audio: { participation: "native-mix" as const, gain: 1 } } : {}) };
   if(track.clips.filter(clip=>(clip.shotId??clip.id)===shotId).length>1)throw new Error("当前镜头已拆分成多个剪辑片段，请保留现有剪辑；采用新版前先明确重组。");
-  const existing = track.clips.findIndex((clip) => clip.id === shotId);
+  const existing = track.clips.findIndex(clip => (clip.shotId??clip.id)===shotId);
+  const prior=track.clips[existing];
+  if(take?.stageGuide){
+    // The guide already sampled the edited presentation; do not apply source retiming again.
+    const range=take.stageGuide.range, rate=snapshot.timeline.frameRate;
+    if(!prior || prior.timelineStartTick!==frameToTick(range.startFrame,rate) ||
+        videoDurationTick(prior,rate)!==frameToTick(range.endFrame-range.startFrame,rate) ||
+        take.sourceOutTick-take.sourceInTick!==videoDurationTick(prior,rate))throw Error("控制回片与当前剪辑区间不一致，不能自动移动剪点。");
+    if(prior.transitionIn)throw Error("控制回片没有入点前的转场素材，不更改原叠化。");
+    const replacement={...prior,assetId,takeId:take.id,sourceInTick:take.sourceInTick,sourceOutTick:take.sourceOutTick};
+    delete replacement.retime;
+    return {...snapshot.timeline,tracks:snapshot.timeline.tracks.map(t=>t===track?{...t,clips:t.clips.map(c=>c===prior?replacement:c)}:t)};
+  }
   let clips = track.clips.slice();
-  if (existing >= 0) {
-    clips[existing] = adopted;
+  if (prior) {
+    clips[existing] = {...adopted,id:prior.id,...(prior.originClipId?{originClipId:prior.originClipId}:{}),...(prior.audio?{audio:prior.audio}:{})};
   } else {
     const order = currentDirectorProposal(snapshot.film)?.shots ?? snapshot.shots;
     const shotIndex = order.findIndex((shot) => shot.id === shotId);
@@ -32,6 +45,14 @@ export function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: str
     return positioned;
   });
   return { ...snapshot.timeline, tracks: snapshot.timeline.tracks.map((item) => item.id === track.id ? { ...item, clips } : item) };
+}
+
+/** Preserve native audio ownership on explicit guided replacement; never synthesize or extract a track. */
+export async function checkGuidedAudio(timeline:TimelineDocument,take:ShotTake,hasAudio:(id:string)=>Promise<boolean>){
+  if(!take.stageGuide)return;
+  const prior=compileTimeline(timeline).videoSpans.find(c=>c.shotId===take.shotId);
+  if(prior?.nativeAudio?.gain&&!await hasAudio(take.assetId)&&(timeline.audioMode==="mixed"||await hasAudio(prior.assetId)))
+    throw Error("回片没有音轨，不能替换当前启用的镜头原声。原剪辑未改动；请先另行确认声音安排。");
 }
 
 export function asMixed(timeline: TimelineDocument): TimelineDocument {

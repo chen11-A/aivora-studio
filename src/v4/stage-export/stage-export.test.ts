@@ -90,6 +90,19 @@ describe("actual CFR stage proxy guide", () => {
     await expect(exportStageGuide(state, plan, range, output, tools, options)).rejects.toThrow(/存在/);
     expect(JSON.parse(await readFile(join(output, "manifest.json"), "utf8"))).toEqual(manifest);
   }, 30000);
+  it("renders an explicit generation-only tail hold at the exact eight-second edit boundary",async()=>{
+    const range={startFrame:0,endFrame:192},output=join(root,"generation-handle");
+    const withHold={...options,tailHoldFrames:1};
+    const manifest=await exportStageGuide(state,plan,range,output,tools,withHold);
+    expect(manifest.range).toEqual(range);expect(manifest.frameCount).toBe(193);expect(manifest.durationTick).toBe(ft(193));
+    expect(manifest.frames[191]).toMatchObject({frame:191,shotId:"shot-a",ptsTick:ft(191)});
+    expect(manifest.frames[192]).toMatchObject({frame:191,shotId:"shot-a",ptsTick:ft(192),tailHold:true,
+      rgbSha256:manifest.frames[191]!.rgbSha256,sampleSha256:manifest.frames[191]!.sampleSha256});
+    expect(manifest.frames.slice(0,192).every(f=>!f.tailHold&&f.shotId==="shot-a")).toBe(true);
+    expect(manifest.frames[192]?.decodedSha256).toBe(decodedHash(join(output,"control.mp4"),192));
+    expect(manifest.basisSha256).toBe(stageGuideBasis(state,plan,range,withHold));
+    expect(manifest.basisSha256).not.toBe(stageGuideBasis(state,plan,range,options));
+  },30000);
   it("decodes a selected continuous range crossing the cut without resetting source mapping", async () => {
     const range = { startFrame: 190, endFrame: 195 };
     const output = join(root, "seam");

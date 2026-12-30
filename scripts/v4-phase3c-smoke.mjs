@@ -172,6 +172,27 @@ try{
   assert.ok(tone(join(directory,en.pcmMix.path),910)>.03);
   assert.ok(tone(join(directory,zh.pcmMix.path),910)<.005);
   assert.ok(tone(join(directory,en.pcmMix.path),710)<.005);
-  console.log(JSON.stringify({ok:true,alphaPixels:[160,160,192],retimeFrames:[420,150,105],portableLanguages:manifest.variants.map(item=>item.language),portablePictures:manifest.pictures.length,remoteGeneration:false}));
+  // Revise a spoken line, then delete the last line. Edits don't silently remove applied tracks
+  // or re-attest old audio. Clearing must be explicit, reversible, and preserve unrelated stems.
+  const snapshot=async()=>(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+  const beforeVoice=await snapshot(),oldDoc=beforeVoice.production.subtitleDocuments[0].document;
+  const language=oldDoc.language,original=oldDoc.lines[0].variants.find(v=>v.language===language);
+  assert.ok(original.voice);assert.equal(beforeVoice.timeline.tracks.filter(t=>t.id.startsWith("subtitle-voice:")).length,1);
+  await page.getByRole("textbox",{name:"字幕语言代码"}).fill(language);
+  await page.getByRole("textbox",{name:"字幕人工译文"}).fill("再见。");
+  await page.getByRole("button",{name:"保存人工语言版本"}).click();await status("保存字幕语言版本完成");
+  const revised=await snapshot(),variants=revised.production.subtitleDocuments[0].document.lines[0].variants;
+  assert.equal(variants.find(v=>v.language===language).voice,undefined);assert.deepEqual(variants.filter(v=>v.language!==language),oldDoc.lines[0].variants.filter(v=>v.language!==language));
+  assert.deepEqual(revised.assets,beforeVoice.assets);assert.deepEqual(revised.timeline,beforeVoice.timeline);
+  page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"移除此条字幕",exact:true}).click();await status("移除字幕完成");
+  const removed=await snapshot();assert.equal(removed.production.subtitleDocuments[0].document.lines.length,0);
+  const clear=page.getByRole("button",{name:"移除已应用的字幕配音轨"});
+  page.once("dialog",d=>d.dismiss());await clear.click();assert.deepEqual(await snapshot(),removed);
+  page.once("dialog",d=>d.accept());await clear.click();await status("移除已应用的字幕配音轨完成");
+  const cleared=await snapshot();assert.deepEqual(cleared.timeline.tracks,beforeVoice.timeline.tracks.filter(t=>!t.id.startsWith("subtitle-voice:")));
+  assert.deepEqual(cleared.assets,beforeVoice.assets);assert.equal(await clear.count(),0);
+  await page.getByRole("button",{name:"关闭工程"}).click();await status("工程已关闭");await page.getByRole("button",{name:"重新打开"}).click();await status("恢复工程完成");assert.deepEqual((await snapshot()).timeline,cleared.timeline);
+  await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");assert.deepEqual((await snapshot()).timeline,beforeVoice.timeline);
+  console.log(JSON.stringify({ok:true,voiceRevisionRecovery:true,alphaPixels:[160,160,192],retimeFrames:[420,150,105],portableLanguages:manifest.variants.map(item=>item.language),portablePictures:manifest.pictures.length,remoteGeneration:false}));
  }finally{await app.close();}
 }finally{await rm(root,{recursive:true,force:true});}

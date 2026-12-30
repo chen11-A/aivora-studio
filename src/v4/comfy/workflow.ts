@@ -111,6 +111,11 @@ function graphCheck(g:ComfyWorkflow,bindings:readonly ComfyBinding[],out:string)
   }
   return output.class_type==="SaveImage"?"image":"video";
 }
+/** Smallest native 4n+1 generation length that retains every approved edit frame. */
+export function vaceTailHoldFrames(editFrames:number):number {
+  if(!Number.isSafeInteger(editFrames)||editFrames<1)throw new Error("控制指导片编辑帧数无效。");
+  return (5-editFrames%4)%4;
+}
 /** The reviewed direct VACE path consumes frames, not timestamps. Never silently
  * truncate, pad, retime or count reference-latent frames as the guide. */
 export function validateControlVideoTiming(raw:unknown,outputNodeId:string,controlNodeId:string,video:Pick<NonNullable<MediaProbe["video"]>,"frameCount"|"frameRate">):void{
@@ -133,7 +138,7 @@ export function validateControlVideoTiming(raw:unknown,outputNodeId:string,contr
     throw new Error("请按 VACE 的原生参考帧裁切值移除参考 latent，不得改变控制片时序。");
   const length=vace.inputs.length;
   if(typeof length!=="number"||!Number.isSafeInteger(length)||length!==video.frameCount)
-    throw new Error(`控制片实际 ${video.frameCount} 帧，VACE 长度 ${typeof length==="number"?length:"未明确"}；继续会截断或补帧，请调整工作流或重新明确指导片范围。`);
+    throw new Error(`控制片实际 ${video.frameCount} 帧，VACE 长度 ${typeof length==="number"?length:"未明确"}；继续会截断或补帧，请调整工作流长度，不要改变已批准的剪辑范围。`);
   // VACE encodes ((length - 1) // 4) + 1 temporal latent frames; 4n+1
   // is the reviewed native cadence, and one clip requires one latent batch.
   if((length-1)%4!==0||vace.inputs.batch_size!==1)

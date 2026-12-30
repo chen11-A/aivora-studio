@@ -5,9 +5,10 @@ import { spawnSync } from "node:child_process";
 import { describe, it, expect } from "vitest";
 import { createProject, openProject, type ProjectCommand, type ProjectRepository } from "../core";
 import { compileTimeline, setVideoRetime, trimClip, type TimelineDocument } from "../timeline";
+import { prepareProductionComposition } from "../app/production-composition";
 import { exportMp4, importMedia, renderPcm } from "../media";
 import { assertAppliedSubtitleVoices, compileSubtitles, compileVoiceTracks, editPictureWithSubtitleVoices,
-  selectSubtitleLanguage, type SubtitleDocument } from ".";
+  selectSubtitleLanguage, withoutAppliedSubtitleVoices, type SubtitleDocument } from ".";
 
 const tools = { ffmpegPath: process.env.AIVORA_FFMPEG_PATH || process.env.FFMPEG_PATH || "ffmpeg",
   ffprobePath: process.env.AIVORA_FFPROBE_PATH || process.env.FFPROBE_PATH || "ffprobe" };
@@ -115,6 +116,28 @@ describe("subtitle-owned actual voice timing", () => {
       expect(undone.production.subtitleDocuments).toEqual(before.production.subtitleDocuments);
       assertAppliedSubtitleVoices(undone.timeline,document,undone.assets);
       repo.close(); repo=openProject(dir); expect(repo.snapshot()).toEqual(undone);
+
+      // A changed text / deleted last line fixes neither the old applied track nor its media by itself.
+      const changedText={...document,lines:document.lines.map(line=>({...line,variants:[{language:"zh",
+        text:"再见。",manual:true,revision:1}]}))};
+      const textOnly=run({type:"setEpisodeSubtitles",episodeId:"e",document:changedText});
+      const composition=()=>prepareProductionComposition(repo!.snapshot(),{validateAppliedVoice:true,
+        subtitleFontPath:join(process.cwd(),"resources/fonts/NotoSansCJK-Regular.ttc")});
+      expect(textOnly.timeline).toEqual(undone.timeline);expect(()=>composition()).toThrow(/重新应用/);
+      run({type:"setEpisodeSubtitles",episodeId:"e",document:{...changedText,lines:[]}});
+      repo.close(); repo=openProject(dir);expect(()=>composition()).toThrow(/重新应用/);
+      const old=repo.snapshot();
+      const cleared=run({type:"replaceTimeline",timeline:withoutAppliedSubtitleVoices(old.timeline)});
+      expect(cleared.assets).toEqual(undone.assets);expect(cleared.timeline).toEqual(picture);
+      expect(cleared.production.subtitleDocuments).toEqual(old.production.subtitleDocuments);
+      repo.close(); repo=openProject(dir);expect(repo.snapshot()).toEqual(cleared);
+      const clearOutput=join(root,"clear-no-old-voice.mp4"),c=composition();
+      await exportMp4(c.plan,resolve,clearOutput,tools,undefined,c.options);
+      const cleaned=pcm(clearOutput);
+      expect(peak(cleaned,2.55,.1)).toBeLessThan(.01); // previous voice not played
+      expect(peak(cleaned,3.55,.1)).toBeGreaterThan(.04); // other independent audio still plays
+      expect(repo.undo(cleared.revision,"undo-clear").timeline).toEqual(old.timeline);
+      expect(()=>composition()).toThrow(/重新应用/);
     } finally { repo?.close(); await rm(root,{recursive:true,force:true}); }
   },30000);
 });

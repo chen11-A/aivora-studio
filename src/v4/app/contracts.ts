@@ -52,6 +52,7 @@ export type RevisionEdit =
   | {type:"setVideoTransition";rightClipId:string;transition?:VideoTransitionEdit}
   | { type:"setRetime";clipId:string;retime?:VideoRetime;audioPolicy?:"mute"|"replace" }
   | { type:"applySubtitleVoiceTracks" }
+  | { type:"clearAppliedSubtitleVoiceTracks" }
   | { type:"setEpisodeSubtitles";episodeId:string;document:SubtitleDocument }
   | { type:"approveWordHighlight";recordId:string;characterId:string }
   | { type:"clearWordHighlight";lineId:string;language:string }

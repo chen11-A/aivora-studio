@@ -110,7 +110,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       const review=localComfyReview;
       if(!review||review.projectId!==activeProjectId||review.projectId!==request.projectId||review.revision!==request.revision||review.requestId!==request.requestId)throw Error("当前本地请求尚未完成审查。");
       const approved=await dialog.showMessageBox(win,{type:"warning",title:"批准实际本地生成",message:`提交镜头「${review.shotTitle}」到 ${review.origin}？`,
-        detail:`工作流：${review.workflowName}；摘要 ${review.workflowSha256}。实际上传：${review.bindings.map(b=>b.role==="control-video"?"动态控制 MP4 "+b.name:"参考图 "+b.name).join("、")||"无"}。仅提交一次本机请求，可能使用本机 GPU/磁盘资源；软件仅连接本机回环、不会自动采用，请确认您信任 Worker 进程及安装环境。请求 ID：${review.requestId}`,
+        detail:`工作流：${review.workflowName}；摘要 ${review.workflowSha256}。实际上传：${review.bindings.map(b=>b.role==="control-video"?"动态控制 MP4 "+b.name:"参考图 "+b.name).join("、")||"无"}。${review.guide?`编辑 ${review.guide.endFrame-review.guide.startFrame} 帧，要求回片 ${review.guide.generationFrames} 帧；${review.guide.tailHoldFrames?`生成尾部保持 ${review.guide.tailHoldFrames} 帧，完整回片保留，候选仅包含原编辑区间，不改变剪辑或音轨。`:"无额外生成尾帧。"}`:""}仅提交一次本机请求，可能使用本机 GPU/磁盘资源；软件仅连接本机回环、不会自动采用，请确认您信任 Worker 进程及安装环境。请求 ID：${review.requestId}`,
         buttons:["取消","批准本地生成"],defaultId:0,cancelId:0});
       if(approved.response!==1)return {kind:"cancelled"};
       if(localComfyReview!==review)throw Error("本地审查请求已改变。");

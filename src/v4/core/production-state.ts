@@ -348,6 +348,10 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
               (variant.revision !== prior.revision + 1 || (prior.manual && !variant.manual))) {
             throw new Error("字幕语言修订已变化或受人工编辑保护。");
           }
+          if (prior?.voice && prior.text !== variant.text && variant.voice &&
+              canonicalJson(prior.voice) === canonicalJson(variant.voice)) {
+            throw new Error("台词已改变，请保存新文字后重新绑定已核对的录音；不沿用旧版配音。");
+          }
         }
       }
       const record = { episodeId: command.episodeId, document: detached(command.document) };
@@ -362,7 +366,7 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
       if (!take) throw new Error("镜头候选不存在。");
       requireCurrentBasis(content, take); validateTake(content, take);
       if(take.staleReason)throw Error("该回片已过期，不能直接采用。");
-      if(take.stageGuide&&stageGuideBasis(content.stage,compileTimeline(content.timeline as unknown as TimelineDocument),{startFrame:take.stageGuide.range.startFrame,endFrame:take.stageGuide.range.endFrame},{width:take.stageGuide.options.width,height:take.stageGuide.options.height,revision:take.stageGuide.options.revision})!==take.stageGuide.basisSha256)
+      if(take.stageGuide&&stageGuideBasis(content.stage,compileTimeline(content.timeline as unknown as TimelineDocument),take.stageGuide.range,take.stageGuide.options)!==take.stageGuide.basisSha256)
         throw Error("舞台指导依据已变化，不能直接采用旧回片。");
       const selection = p.takeSelections.find((entry) => entry.shotId === take.shotId);
       if (selection?.locked && selection.takeId !== take.id) throw new Error("镜头已锁定。");

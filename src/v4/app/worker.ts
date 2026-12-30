@@ -7,7 +7,7 @@ import {
 import {
   compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setAudioPan, setDialogueDucking, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
-import { ExactFramePreviewCache, exportMp4, type MediaTools } from "../media";
+import { ExactFramePreviewCache, exportMp4, probeMedia, type MediaTools } from "../media";
 import { prepareBatchReview } from "../production/batch-review";
 import {hasWordHighlights,updateWordHighlightApproval} from "./word-highlight";
 import { prepareProductionComposition } from "./production-composition";
@@ -16,8 +16,8 @@ import {WorkerExtras,isExtraRequest} from "./worker-extras";
 import {WorkerComfy,isComfyRequest} from "./worker-comfy";
 import type {ExtraWorkerRequest} from "./extra-contracts";
 import {validateShotGroup} from "./shot-group";
-import { adoptedTimeline,asMixed,localTake } from "./worker-edits";
-import { compileSubtitles, compileVoiceTracks, editPictureWithSubtitleVoices, exportSrt, isSubtitleVoiceTrack } from "../subtitles";
+import { adoptedTimeline,asMixed,localTake,checkGuidedAudio } from "./worker-edits";
+import { compileSubtitles, compileVoiceTracks, editPictureWithSubtitleVoices, withoutAppliedSubtitleVoices, exportSrt, isSubtitleVoiceTrack } from "../subtitles";
 import { exportOtioPackage } from "../delivery";
 import { inspectOutput } from "../qc";
 import { currentDirectorProposal } from "../film";
@@ -84,7 +84,7 @@ function replaceRepository(next: Repo, nextDirectory: string): void {
   directory = nextDirectory;
 }
 
-function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerResponse {
+async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): Promise<WorkerResponse> {
   const repository = current();
   let snapshot = snapshotAt(request.projectId, request.revision);
   const edit = request.edit;
@@ -100,6 +100,11 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     editPictureWithSubtitleVoices(snapshot.timeline,
       snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document,
       snapshot.assets, edit);
+  async function adoption(take:Snapshot["production"]["takes"][number]){
+    const timeline=editPicture(picture=>adoptedTimeline({...snapshot,timeline:picture},take.shotId,take.assetId,take));
+    await checkGuidedAudio(snapshot.timeline,take,async id=>!!(await probeMedia(repository.resolveAssetPath(id),tools)).audio);
+    return {type:"adoptShotTake" as const,takeId:take.id,timeline};
+  }
   let command: ProjectCommand<TimelineDocument>;
   switch (edit.type) {
     case "editScript":
@@ -149,6 +154,9 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
       command = { type: "addAssetCandidate", candidate: { id: randomUUID(), entityId: edit.entityId, assetId: edit.assetId, scriptRevision: snapshot.film.scriptRevision, outlineId: outline.id, role: "primary",variantId:edit.variantId } };
       break;
     }
+    case "clearAppliedSubtitleVoiceTracks":
+      command={type:"replaceTimeline",timeline:withoutAppliedSubtitleVoices(snapshot.timeline)};
+      break;
     case "applySubtitleVoiceTracks": {
       const document=snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document;
       if(!document)throw new Error("当前分集没有字幕语种版本。");
@@ -182,7 +190,7 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     case "adoptShotTake": {
       const take=snapshot.production.takes.find(item=>item.id===edit.takeId);
       if(!take)throw new Error("候选不存在。");
-      command={type:"adoptShotTake",takeId:take.id,timeline:editPicture(timeline=>adoptedTimeline({...snapshot,timeline},take.shotId,take.assetId,take))};
+      command=await adoption(take);
       break;
     }
     case "addScene": {
@@ -204,7 +212,7 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
           // Explicit local selection creates an inbox take before one atomic adoption+timeline change.
           snapshot=repository.execute({expectedRevision:snapshot.revision,operationId:request.operationId+":inbox",command:{type:"addShotTake",take}});
         }
-        command={type:"adoptShotTake",takeId:take.id,timeline:editPicture(timeline=>adoptedTimeline({...snapshot,timeline},take.shotId,take.assetId,take))};
+        command=await adoption(take);
       }else command = { type: "replaceTimeline", timeline: editPicture(timeline=>adoptedTimeline({...snapshot,timeline},edit.shotId,edit.assetId)) };
       break;
     }
