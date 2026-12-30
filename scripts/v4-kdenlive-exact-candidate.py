@@ -357,16 +357,51 @@ def assert_field(dialog, name, expected):
     require(actual == expected, f"Expected {name}={expected}, found {actual}")
 
 
-def open_duration_dialog():
-    # Kdenlive v26.12 exact source Clip.qml on right-press selects that item
-    # and opens its context menu; Edit Duration opens ClipDurationDialog.
-    # Fit Zoom was observed as an enabled accessible push button in 18261610571.
+def timeline_geometry():
+    # Actual artifact 18263674155 shows the three clips on V1 and the
+    # visible 02:00 and 02:20 ruler labels. QML clip text itself is absent
+    # from AT-SPI: only the project-bin table cell has name 000003.mp4.
+    # Deduplicate repeated tree visits by real desktop rectangles. No
+    # fallback coordinate, no substitute click in the project bin.
+    def rects(name):
+        answer=set()
+        for node in visible(app(), lambda n: n.getRoleName()=="label" and label(n)==name):
+            r=node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+            if r.x>=0 and r.y>=0 and r.width>0 and r.height>0:
+                answer.add((r.x,r.y,r.width,r.height))
+        return sorted(answer)
+    left,right=rects("00:00:02:00"),rects("00:00:02:20")
+    if len(left)!=1 or len(right)!=1:
+        return None
+    a,b=left[0],right[0]
+    if abs(a[1]-b[1])>4 or not 50 <= b[0]-a[0] <= 500:
+        return None
+    track_names={label(n) for n in visible(app(), lambda n: n.getRoleName()=="label" and
+                 re.fullmatch(r"[va][0-9]+",label(n)))}
+    if track_names!={"v1"}:
+        return None
+    v1=[r for r in rects("v1") if r[0]+r[2]<a[0] and a[1]+a[3]<r[1] and r[1]-a[1]<130]
+    if len(v1)!=2:
+        return None
+    y0,y1=sorted(r[1]+r[3]//2 for r in v1)
+    if not 12 <= y1-y0 <= 100:
+        return None
+    x=(a[0]+b[0])//2 # frame 70 (inside frame 60..87, including after trim)
+    y=(y0+y1)//2 # midpoint of V1's upper/lower labels in its only track
+    return {"ruler_60":a,"ruler_80":b,"v1_labels":v1,"right_click":(x,y)}
+
+
+def open_duration_dialog(tag):
+    # Exact native screenshot shows this identifiable location within V1's
+    # last proxy. Kdenlive Clip.qml right-press selects it; the real dialog
+    # position/source/duration checks below must prove this is the right item.
     zoom=wait("visible Fit Zoom to Project", lambda: unique(app(), lambda n: label(n)=="fit zoom to project" and n.getRoleName()=="push button"))
     click(zoom)
-    last=wait("last timeline proxy label (not project-bin cell)", lambda: unique(app(), lambda n:
-              label(n)=="000003.mp4" and n.getRoleName()=="label"))
-    screenshot("edit-fit-timeline")
-    click(last, 3)
+    geometry=wait("actual 02:00 and 02:20 ruler plus sole V1-track geometry",timeline_geometry)
+    screenshot(tag+"-edit-fit-timeline")
+    (evidence/(tag+"-timeline-geometry.json")).write_text(json.dumps(geometry,indent=2))
+    command("xdotool","mousemove",*geometry["right_click"],"click","3")
+    screenshot(tag+"-clip-context")
     edit=wait("visible Edit Duration clip context action", lambda: unique(app(), lambda n: label(n)=="edit duration" and
               n.getRoleName()=="menu item" and state(n,pyatspi.STATE_ENABLED)))
     click(edit)
@@ -375,7 +410,7 @@ def open_duration_dialog():
 
 
 def edit_duration(expected_before, requested, expected_after, tag):
-    dialog=open_duration_dialog()
+    dialog=open_duration_dialog(tag)
     screenshot(tag+"-dialog-before")
     assert_field(dialog,"position",60)
     assert_field(dialog,"crop start",0)
