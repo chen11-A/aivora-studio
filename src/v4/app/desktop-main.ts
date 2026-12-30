@@ -224,6 +224,12 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       if(selected.canceled||!selected.filePath)return {kind:"cancelled"};
       response=await send({...request,outputPath:selected.filePath});break;
     }
+    case "continuityOpen":{
+      const selected=await dialog.showOpenDialog(win,{title:"打开已保存尾帧校验记录（manifest.json）",properties:["openFile"],filters:[{name:"JSON",extensions:["json"]}]});
+      if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
+      if(basename(selected.filePaths[0])!=="manifest.json")throw Error("请选择原尾帧参照目录中的 manifest.json。");
+      response=await send({...request,manifestPath:selected.filePaths[0]});break;
+    }
     case "referenceInspect":case "continuityCheck":response=await send(request);break;
     case "inspectVfr":{
       const selected=await dialog.showOpenDialog(win,{title:"检查原始视频的时间戳（不导入、不修改）",properties:["openFile"],filters:[{name:"视频",extensions:["mp4","mov","mkv","webm","avi","m4v"]}]});
@@ -254,6 +260,11 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   } else if(response.kind==="continuityReference"){
     const {path,...rest}=response,cache=join(previewRoot,randomUUID()+".png");
     await copyContinuityPreview(path,cache,response.receipt.png);
+    return {...rest,url:publishPreview(cache,"image/png")};
+  } else if(response.kind==="continuityOpen"&&"path" in response){
+    const {path,...rest}=response,cache=join(previewRoot,randomUUID()+".png");
+    try{await copyContinuityPreview(path,cache,response.receipt.png);}
+    catch{return {kind:"continuityOpen",status:"damaged",projectId:response.projectId,revision:response.revision,message:"尾帧参照预览复制件校验失败。"};}
     return {...rest,url:publishPreview(cache,"image/png")};
   } else if(response.kind==="continuityCheck"&&response.status==="current"){
     const {path,png,...rest}=response,cache=join(previewRoot,randomUUID()+".png");

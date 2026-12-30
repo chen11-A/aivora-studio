@@ -69,6 +69,39 @@ try{
   await stage("分镜");
   await page.getByRole("button",{name:"生成本地导演计划"}).click();await status("生成本地导演计划完成");
   await page.getByRole("button",{name:"采用导演计划",exact:true}).click();await status("采用导演计划完成");
+  // F07 upstream native entry: plan blocking before adopting any video.
+  const plannedSnap=async()=>(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+  const emptyPicture=await plannedSnap();
+  assert.equal(emptyPicture.timeline.tracks.find(t=>t.kind==="video").clips.length,0);
+  const planningPanel=page.getByTestId("stage-planning-panel");
+  await planningPanel.locator("summary").first().click();
+  await planningPanel.getByRole("button",{name:"生成场次调度草案",exact:true}).click();
+  const plannedSample=planningPanel.getByTestId("planned-stage-sample");
+  await plannedSample.waitFor();
+  await plannedSample.locator('canvas[data-rendered="true"][data-frame="0"]').waitFor();
+  await planningPanel.getByRole("combobox",{name:"调度节拍"}).selectOption({index:1});
+  await planningPanel.getByRole("combobox",{name:"调度对象"}).selectOption({label:"阿宁"});
+  await planningPanel.getByRole("combobox",{name:"调度目标"}).selectOption({label:"钥匙"});
+  await planningPanel.getByRole("button",{name:"在此卡点试排动作",exact:true}).click();
+  const eventFrame=Number(await plannedSample.getAttribute("data-frame"));assert.ok(eventFrame>0);
+  await plannedSample.locator(`canvas[data-rendered="true"][data-frame="${eventFrame}"]`).waitFor();
+  assert.deepEqual(await plannedSnap(),emptyPicture);
+  await planningPanel.getByRole("button",{name:"确认保存场次调度",exact:true}).click();await status("保存已确认场次调度完成");
+  const approvedStage=await plannedSnap(),world=approvedStage.stage.worlds[0];
+  assert.equal(approvedStage.revision,emptyPicture.revision+1);assert.equal(approvedStage.stage.bindings.length,0);
+  assert.deepEqual(approvedStage.timeline,emptyPicture.timeline);assert.deepEqual(approvedStage.production,emptyPicture.production);
+  assert.deepEqual(approvedStage.assets,emptyPicture.assets);assert.deepEqual(approvedStage.film,emptyPicture.film);
+  assert.equal(world.planning.shots.length,8);assert.equal(world.durationTick,emptyPicture.film.proposals.find(p=>p.id===emptyPicture.film.adoptedProposalId).shots.reduce((n,p)=>n+p.durationTick,0));
+  const actor=world.objects.find(o=>o.entityId===emptyPicture.film.outline.entities.find(e=>e.name==="阿宁").id);
+  assert.ok(actor.keyframes.length>=3);assert.notDeepEqual(actor.keyframes[0].position,actor.keyframes.at(-1).position);
+  await plannedSample.screenshot({path:join(evidence,"stage-plan-before-video.png")});
+  await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");
+  assert.deepEqual((await plannedSnap()).stage,emptyPicture.stage);
+  await page.getByRole("button",{name:"重做",exact:true}).click();await status("重做完成");
+  assert.deepEqual((await plannedSnap()).stage,approvedStage.stage);
+  await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");
+  assert.deepEqual((await plannedSnap()).stage,emptyPicture.stage);
+  await planningPanel.locator("summary").first().click();
   const selects=page.getByRole("combobox",{name:/采用视频/});assert.equal(await selects.count(),8);
   for(let i=0;i<8;i++){await selects.nth(i).selectOption({label:`p2-shot-${i+1}.mp4`});await status("采用镜头完成");}
   await stage("剪辑");assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),8);
@@ -231,6 +264,6 @@ try{
   await page.getByRole("button",{name:"播放",exact:true}).waitFor();
   const last=Number(await page.getByTestId("current-frame").getAttribute("data-frame"));
   await stageButton.click();await assertStage(last,last%clipFrames*frameTick,last*frameTick);
-  console.log(JSON.stringify({ok:true,frames:1800,evidenceFrames,output,qc:qc.technicalStatus,creative:qc.creativeStatus,lastPresentedFrame:last,rendererKind,reorderFocus:{originalFrame,offsetFrame:offset,adjacentTwice:true,directOneRevision:true,stageBasisUnchanged:true,undoRestored:true}}));
+  console.log(JSON.stringify({ok:true,frames:1800,evidenceFrames,output,qc:qc.technicalStatus,creative:qc.creativeStatus,lastPresentedFrame:last,rendererKind,plannedBlocking:{eventFrame,preMediaPlanSaved:true,confirmedUndoRedo:true,actualVideoUnchanged:true},reorderFocus:{originalFrame,offsetFrame:offset,adjacentTwice:true,directOneRevision:true,stageBasisUnchanged:true,undoRestored:true}}));
  }finally{await app.close();}
 }finally{await rm(root,{recursive:true,force:true});}

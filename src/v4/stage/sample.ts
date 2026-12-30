@@ -66,11 +66,42 @@ export function validateSceneStage(stage: SceneStage): void {
       vector(key.target, "摄影机目标");
       if (key.position.every((part, index) => part === key.target[index])) throw new Error("摄影机位置与目标重合。");
     });
+    // Relative position-to-target is a line segment. Its closest point
+    // to zero may occur between two valid keys. Normalize by the actual
+    // coordinate scale before arithmetic and account only for float roundoff;
+    // two decimal inputs can coincide at a sampled frame even when their
+    // computed real-valued root rounds to a slightly different fraction.
+    if(stage.planning)for(let i=1;i<camera.keyframes.length;i++){
+      const a=camera.keyframes[i-1]!,b=camera.keyframes[i]!;
+      const scale=Math.max(...[...a.position,...a.target,...b.position,...b.target].map(Math.abs));
+      const from=a.position.map((p,j)=>p/scale-a.target[j]!/scale);
+      const to=b.position.map((p,j)=>p/scale-b.target[j]!/scale);
+      const delta=to.map((p,j)=>p-from[j]!);
+      const length2=delta.reduce((n,d)=>n+d*d,0);
+      const f=length2===0?0:Math.max(0,Math.min(1,-delta.reduce((n,d,j)=>n+d*from[j]!,0)/length2));
+      if(Math.hypot(...from.map((p,j)=>p+f*delta[j]!))<=16*Number.EPSILON)
+        throw Error("机位运动中与注视点重合，请调整中间路径");
+    }
   }
   for (const landmark of stage.landmarks) {
     text(landmark.name, "地标名称");
     vector(landmark.position, "地标位置");
     vector(landmark.size, "地标尺寸", true);
+  }
+  if(stage.planning!==undefined){
+    text(stage.planning.proposalId,"调度计划");
+    text(stage.planning.basis,"调度依据");
+    if(!Array.isArray(stage.planning.shots)||!stage.planning.shots.length)throw Error("调度计划没有镜头");
+    const shots=new Set<string>();
+    let cursor=0;
+    for(const shot of stage.planning.shots){
+      text(shot.shotId,"调度镜头");text(shot.cameraId,"调度机位");
+      requireTick(shot.performanceInTick,"调度入点");requireTick(shot.performanceOutTick,"调度出点");
+      if(shots.has(shot.shotId)||shot.performanceInTick!==cursor||shot.performanceOutTick<=cursor||
+         !stage.cameras.some(c=>c.id===shot.cameraId))throw Error("场次调度镜头范围或机位无效");
+      shots.add(shot.shotId);cursor=shot.performanceOutTick;
+    }
+    if(cursor!==stage.durationTick)throw Error("场次调度时长与镜头不符");
   }
 }
 
@@ -117,6 +148,7 @@ export function validateStageBinding(binding: StageBinding, world: SceneStage): 
     [binding?.clipId, "片段"], [binding?.assetId, "素材"], [binding?.shotId, "镜头"],
     [binding?.sceneId, "场次"], [binding?.cameraId, "摄影机"],
   ]) text(id, label + " ID");
+  if(binding.takeId!==undefined)text(binding.takeId,"舞台关联候选");
   for (const tick of [binding.sourceInTick, binding.sourceOutTick, binding.performanceInTick, binding.performanceOutTick]) {
     requireTick(tick, "舞台关联时间");
   }
@@ -136,7 +168,7 @@ export function performanceTickForSource(binding: StageBinding, sourceTick: numb
 }
 
 function sameMapping(a: StageBinding, b: StageBinding): boolean {
-  return a.shotId === b.shotId && a.sceneId === b.sceneId && a.cameraId === b.cameraId &&
+  return a.shotId === b.shotId && a.takeId===b.takeId && a.sceneId === b.sceneId && a.cameraId === b.cameraId &&
     a.sourceInTick === b.sourceInTick && a.sourceOutTick === b.sourceOutTick &&
     a.performanceInTick === b.performanceInTick && a.performanceOutTick === b.performanceOutTick;
 }
@@ -149,10 +181,10 @@ function sampleMappedStage(state: StageState, span: VideoRenderSpan, sourceTick:
   // Optional explicit stable shot identity is carried by newer timeline edit operations.
   const shotId = (span as typeof span & { shotId?: string }).shotId;
   let binding = state.bindings.find((item) => item.clipId === span.clipId);
-  if (binding && (binding.assetId !== span.assetId || (shotId !== undefined && binding.shotId !== shotId))) return null;
+  if (binding && (binding.assetId !== span.assetId || (binding.takeId!==undefined&&binding.takeId!==span.takeId) || (shotId !== undefined && binding.shotId !== shotId))) return null;
   if (!binding && shotId !== undefined) {
     const matching = state.bindings.filter((item) => item.shotId === shotId && item.assetId === span.assetId &&
-      performanceTickForSource(item, sourceTick) !== null);
+      (item.takeId===undefined||item.takeId===span.takeId) && performanceTickForSource(item, sourceTick) !== null);
     binding = matching[0];
     if (binding && matching.some((entry) => !sameMapping(binding!, entry))) return null;
   }

@@ -1,3 +1,4 @@
+import {assertPlannedStageRangeCurrent} from "../stage/planning";
 import { randomUUID } from "node:crypto";
 import { readFileSync,statSync } from "node:fs";
 import { readFile,stat,mkdtemp,writeFile,rm } from "node:fs/promises";
@@ -43,9 +44,10 @@ function target(snapshot:Snapshot,basis:Basis){
  });
  if(refs.some(r=>!r))return null;
  if(basis.guide){
-  const guide=basis.guide,asset=snapshot.assets.find(a=>a.id===guide.assetId&&a.kind==="video");
+  const guide=basis.guide,asset=snapshot.assets.find(a=>a.id===guide.assetId&&a.kind==="video"),render=compileTimeline(snapshot.timeline);
+  assertPlannedStageRangeCurrent(snapshot,render,guide.range);
   if(!asset||asset.sha256!==guide.sha256||
-    stageGuideBasis(snapshot.stage,compileTimeline(snapshot.timeline),guide.range,guide.options)!==guide.basisSha256)return null;
+    stageGuideBasis(snapshot.stage,render,guide.range,guide.options)!==guide.basisSha256)return null;
  }
  return {projectId:snapshot.project.id,targetId:basis.job.id,revision:sha256(canonicalJson({basis,shot,refs}))};
 }
@@ -89,6 +91,7 @@ export async function prepareShotComfy(repo:Repo,instance:TrustedComfyInstance,i
   const {width,height,nodeId}=input.guide;
   const range={startFrame:input.guide.range.startFrame,endFrame:input.guide.range.endFrame};
   const renderPlan=compileTimeline(snapshot.timeline);
+  assertPlannedStageRangeCurrent(snapshot,renderPlan,range);
   if(frameToTick(range.endFrame-range.startFrame,renderPlan.frameRate)!==shot.durationTick)throw Error("控制指导片范围必须恰好匹配当前镜头计划时长。");
   const editFrames=range.endFrame-range.startFrame,tailHoldFrames=vaceTailHoldFrames(editFrames),generationFrames=editFrames+tailHoldFrames;
   try{validateControlVideoTiming(input.workflow,input.outputNodeId,nodeId,{frameCount:generationFrames,frameRate:renderPlan.frameRate});}
@@ -108,9 +111,10 @@ export async function prepareShotComfy(repo:Repo,instance:TrustedComfyInstance,i
    validateControlVideoTiming(input.workflow,input.outputNodeId,nodeId,guide);
    const imported=await importMedia(join(output,"control.mp4"),repo.projectDir,tools,signal);
    if(imported.sha256!==guide.files.control.sha256||imported.kind!=="video"||imported.durationTick!==guide.durationTick)throw Error("实际指导片摘要/时间不符。");
-   const currentSnapshot=repo.snapshot();
+   const currentSnapshot=repo.snapshot(),currentRender=compileTimeline(currentSnapshot.timeline);
+   assertPlannedStageRangeCurrent(currentSnapshot,currentRender,range);
    if(canonicalJson(target(currentSnapshot,basis))!==canonicalJson(original)||
-     stageGuideBasis(currentSnapshot.stage,compileTimeline(currentSnapshot.timeline),range,options)!==guide.basisSha256)throw Error("准备期间舞台或镜头依据已变化。");
+     stageGuideBasis(currentSnapshot.stage,currentRender,range,options)!==guide.basisSha256)throw Error("准备期间舞台或镜头依据已变化。");
    const {id,kind,name,relativePath,sha256:hash,byteLength,durationTick}=imported;
    repo.execute({expectedRevision:currentSnapshot.revision,operationId:randomUUID(),command:{type:"addAsset",asset:{id,kind,name,relativePath,sha256:hash,byteLength,durationTick}}});
    basis.guide={assetId:id,sha256:hash,basisSha256:guide.basisSha256,range:{...range},options};

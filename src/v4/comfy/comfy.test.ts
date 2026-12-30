@@ -12,6 +12,7 @@ import { importMedia,probeMedia } from "../media";
 import type { TimelineDocument } from "../timeline";
 import { prepareShotComfy,dispatchShotComfy,recoverShotComfy,cancelShotComfy,type ShotComfyDependencies } from "../production/comfy-shot-job";
 import type { SceneStage } from "../stage";
+import {createStageProposal,plannedStageBinding,stagePlanningContext} from "../stage/planning";
 import { WorkerComfy } from "../app/worker-comfy";
 import { verifyAdoption } from "./fixtures/verify-adoption";
 const tools={ffmpegPath:process.env.AIVORA_FFMPEG_PATH||process.env.FFMPEG_PATH||"ffmpeg",ffprobePath:process.env.AIVORA_FFPROBE_PATH||process.env.FFPROBE_PATH||"ffprobe"};
@@ -291,6 +292,61 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
   }
   expect([1,2,3,4,5].map(vaceTailHoldFrames)).toEqual([0,3,2,1,0]);
  });
+ it("planned blocking: changed same-scene reference refuses a prepared guide and adoption; retains a late synthetic return as historical",async()=>{
+  const project=join(dir,"planned");
+  const empty:TimelineDocument={version:1,width:64,height:64,frameRate:{num:24,den:1},tracks:[]};
+  let repo=createProject(project,{title:"planned",scriptText:"演员走动。",timeline:empty,episodes:[{id:"e",title:"集"}]});
+  const edit=(command:ProjectCommand<TimelineDocument>)=>repo.execute({expectedRevision:repo.snapshot().revision,operationId:crypto.randomUUID(),command});
+  async function register(path:string){const asset=await importMedia(path,project,tools);edit({type:"addAsset",asset});return asset;}
+  try{
+   const file=join(dir,"planned-source.mp4"),returnedPath=join(dir,"planned-return.mp4");
+   generate(["-f","lavfi","-i","testsrc2=s=64x64:r=24","-frames:v","96","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",file]);
+   generate(["-f","lavfi","-i","color=blue:s=64x64:r=24","-frames:v","97","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",returnedPath]);
+   mp4=readFileSync(returnedPath);
+   const asset=await register(file),ref=await register(join(dir,"ref.png")),scriptRevision=repo.snapshot().film.scriptRevision;
+   edit({type:"setFilmOutline",outline:{id:"o",scriptRevision,scenes:[{id:"s",episodeId:"e",title:"室内"}],entities:[{id:"actor",kind:"character",name:"演员"}],
+    beats:[{id:"b",sceneId:"s",kind:"action",text:"演员走动。",sourceStart:0,sourceEnd:5,characterIds:["actor"]}]}});
+   edit({type:"addDirectorProposal",proposal:{id:"p",scriptRevision,outlineId:"o",shots:[{id:"shot",sceneId:"s",title:"动作",beatIds:["b"],lines:[],durationTick:960000,referenceEntityIds:["actor"]}]}});
+   edit({type:"adoptDirectorProposal",proposalId:"p"});
+   for(const [id,role] of [["reference","primary"],["face","face"]])edit({type:"addAssetCandidate",candidate:{id:id!,role:role!,entityId:"actor",assetId:ref.id,scriptRevision,outlineId:"o"}});
+   edit({type:"adoptAssetCandidate",candidateId:"reference"});
+   const stage=createStageProposal(stagePlanningContext(repo.snapshot(),"s"),()=>crypto.randomUUID());
+   edit({type:"setSceneStage",stage,planReviewed:true});
+   const take={id:"manual",shotId:"shot",assetId:asset.id,scriptRevision,outlineId:"o",proposalId:"p",referenceCandidateIds:["reference"],sourceInTick:0,sourceOutTick:960000};
+   edit({type:"addShotTake",take});
+   const timeline:TimelineDocument={...empty,tracks:[{id:"v",kind:"video",clips:[{id:"clip",shotId:"shot",takeId:"manual",assetId:asset.id,sourceInTick:0,sourceOutTick:960000,timelineStartTick:0}]}]};
+   edit({type:"adoptShotTake",takeId:"manual",timeline});
+   edit({type:"setStageBinding",binding:plannedStageBinding(repo.snapshot(),stage,"clip")});
+   const graph=graphVideo();graph["9"]!.inputs.length=97;
+   const input={shotId:"shot",referenceSlots:[{candidateId:"reference",nodeId:"8"}],workflow:graph,outputNodeId:"14",guide:{nodeId:"6",range:{startFrame:0,endFrame:96},width:64,height:64}};
+   const dep=(id:string):ShotComfyDependencies=>({ledger,currentInstance:()=>instance,mediaTools:tools,timeoutMs:3000,approvedJobId:id});
+   const first=await prepareShotComfy(repo,instance,input,tools);
+   expect((await dispatchShotComfy(repo,first,dep(first.id))).kind).toBe("pending");
+   completed=true;expect((await recoverShotComfy(repo,first.id,dep(first.id))).kind).toBe("candidate");
+   const accepted=repo.snapshot().production.takes.find(t=>t.id!=="manual")!;
+   completed=false;const second=await prepareShotComfy(repo,instance,input,tools);
+   const callsBefore=calls.slice(),beforeFace=repo.snapshot();
+   // Adding a selected face slot changes the approved spatial/identity scope, even
+   // though the already uploaded primary slot and actual stage/video bytes stay identical.
+   edit({type:"adoptAssetCandidate",candidateId:"face"});
+   expect(repo.snapshot().film.adoptions.map(a=>a.candidateId)).toEqual(["reference","face"]);
+   const changed=repo.snapshot();
+   await expect(prepareShotComfy(repo,instance,input,tools)).rejects.toThrow(/调度依据已变化/);
+   await expect(dispatchShotComfy(repo,second,dep(second.id))).rejects.toThrow(/批准/);
+   expect(calls).toEqual(callsBefore);expect(ledger.find(second.id)).toBeUndefined();
+   expect(()=>edit({type:"adoptShotTake",takeId:accepted.id})).toThrow(/调度依据已变化/);
+   expect(repo.snapshot()).toEqual(changed);expect(changed.stage).toEqual(beforeFace.stage);
+   repo.undo(changed.revision,crypto.randomUUID());
+   expect((await dispatchShotComfy(repo,second,dep(second.id))).kind).toBe("pending");
+   edit({type:"adoptAssetCandidate",candidateId:"face"});completed=true;
+   repo.close();repo=openProject(project);ledger.close();ledger=new ComfyLedger(join(dir,"jobs.sqlite"));
+   expect((await recoverShotComfy(repo,second.id,dep(second.id))).kind).toBe("stale");
+   expect(repo.snapshot().production.takes.find(t=>t.staleReason)).toBeTruthy();
+   expect(repo.snapshot().timeline).toEqual(timeline);expect(repo.snapshot().production.takeSelections[0]?.takeId).toBe("manual");
+   expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(2);
+   expect(()=>edit({type:"adoptShotTake",takeId:accepted.id})).toThrow(/调度依据已变化/);
+  }finally{repo.close();}
+ },90000);
  it.each([25,96,192])("renders %i approved edit frames; preserves complete generated receipt and excludes extra tail; durable recovery, stale and cancellation",async(editFrames)=>{
   const project=join(dir,"project");
   const empty:TimelineDocument={version:1,width:64,height:64,frameRate:{num:24,den:1},tracks:[]};

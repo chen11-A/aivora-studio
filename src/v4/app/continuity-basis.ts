@@ -48,8 +48,8 @@ export function isCurrentContinuity(snapshot:Snapshot,basis:ContinuityBasis):boo
  try{return canonicalJson(continuityBasis(snapshot,basis.targetShotId))===canonicalJson(basis);}catch{return false;}
 }
 export type ContinuityReceipt={
- version:1;kind:"adopted-v1-tail-reference";revision:number;basis:ContinuityBasis;
+ kind:"adopted-v1-tail-reference";revision:number;basis:ContinuityBasis;
  source:{index:number;pts:string;firstPts:string;timeBase:string};
  png:{fileName:"tail.png";sha256:string;byteLength:number};
-};
+}&({version:1}|{version:2;receiptId:string});
 export type ContinuityStatus="current"|"historical"|"damaged";

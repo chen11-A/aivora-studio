@@ -1,4 +1,5 @@
-import {saveContinuityReference,reviewContinuity} from "./continuity-reference";
+import {assertPlannedStageRangeCurrent} from "../stage/planning";
+import {saveContinuityReference,reviewContinuity,openContinuityReference,continuityReceiptDigest} from "./continuity-reference";
 import {listSpeechReview,suggestSpeechReview} from "./speech-review";
 import {randomUUID,createHash} from "node:crypto";
 import {mkdir,writeFile,readFile} from "node:fs/promises";
@@ -28,7 +29,7 @@ type PendingVfr={projectId:string;revision:number;path:string;inspection:VfrSour
 type PendingObservation={selection:ObservationSelection;manifest:ObservationManifest;directory:string};
 const identity=(snapshot:Snapshot)=>({projectId:snapshot.project.id,revision:snapshot.revision});
 export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequest {
- return ["stageGuide","observe","continuityReference","continuityCheck","recordHumanObservation","listObservations","listSpeechReview","suggestSpeechReview","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","dispatchOutlineChunk","cancelOutlineChunk","confirmOutlineCandidate","previewDirectorRequest","dispatchDirectorCandidate","cancelDirectorCandidate","finalizeDirectorDraft","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind);
+ return ["stageGuide","observe","continuityReference","continuityCheck","continuityOpen","recordHumanObservation","listObservations","listSpeechReview","suggestSpeechReview","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","dispatchOutlineChunk","cancelOutlineChunk","confirmOutlineCandidate","previewDirectorRequest","dispatchDirectorCandidate","cancelDirectorCandidate","finalizeDirectorDraft","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind);
 }
 function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
  const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{sourceInTick:number;sourceOutTick:number;assetId:string}):ObservationTarget=>{
@@ -124,6 +125,7 @@ export class WorkerExtras{
    case "stageGuide":{
     const plan=compileTimeline(snapshot.timeline),range=request.range;
     if(!Number.isSafeInteger(range.startFrame)||!Number.isSafeInteger(range.endFrame)||range.startFrame<0||range.endFrame>plan.totalFrames||range.endFrame<=range.startFrame)throw new Error("请选择有效指导片帧区间。");
+    assertPlannedStageRangeCurrent(snapshot,plan,range);
     const selected=new Set(plan.videoSpans.filter(span=>span.outputStartFrame<range.endFrame&&span.outputStartFrame+span.outputFrames>range.startFrame).map(span=>span.assetId));
     const issues=await repo.verifyAssets();
     if(issues.some(issue=>selected.has(issue.assetId)))throw new Error("指导片关联的实际素材已改变。");
@@ -136,10 +138,20 @@ export class WorkerExtras{
     return {kind:"stageGuide",...at,directory:request.outputPath,path:join(request.outputPath,"control.mp4"),guide:{basisSha256,revision,range,frameRate,width,height,frameCount,durationTick,providerVerified,files}};
    }
    case "continuityReference":{
-    const entry=await saveContinuityReference(snapshot,()=>repo.snapshot(),request.shotId,id=>repo.resolveAssetPath(id),request.outputPath,tools,signal);
-    const referenceId=randomUUID();this.continuity.set(referenceId,entry);
+    const referenceId=randomUUID(),entry=await saveContinuityReference(snapshot,()=>repo.snapshot(),request.shotId,id=>repo.resolveAssetPath(id),request.outputPath,tools,referenceId,signal);
+    try{if(signal?.aborted)throw Error("已取消");
+     repo.continuityReceipts().remember(referenceId,continuityReceiptDigest(entry.receipt));
+    }catch{throw Error("导出文件可能已存在，但未登记本工程的尾帧校验凭据，无法恢复核对："+entry.directory);}
+    this.continuity.set(referenceId,entry);
     if(this.continuity.size>24)this.continuity.delete(this.continuity.keys().next().value!);
     return {kind:"continuityReference",...at,referenceId,...entry,path:join(entry.directory,"tail.png")};
+   }
+   case "continuityOpen":{
+    const opened=await openContinuityReference(request.manifestPath,request.shotId,()=>repo.snapshot(),id=>repo.continuityReceipts().digest(id),id=>repo.resolveAssetPath(id),signal);
+    if("message" in opened)return {kind:"continuityOpen",...at,...opened};
+    this.continuity.set(opened.referenceId,opened.entry);
+    if(this.continuity.size>24)this.continuity.delete(this.continuity.keys().next().value!);
+    return {kind:"continuityOpen",...at,status:opened.status,referenceId:opened.referenceId,...opened.entry,path:join(opened.entry.directory,"tail.png")};
    }
    case "continuityCheck":{
     const entry=this.continuity.get(request.referenceId);

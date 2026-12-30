@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {mkdtemp,mkdir,readFile,readdir,rm,stat,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join,resolve} from "node:path";
+import {basename,join,resolve} from "node:path";
 import {spawnSync} from "node:child_process";
 import {_electron as electron} from "playwright-core";
 
@@ -125,6 +125,24 @@ try{
  assert.ok(refreshedPreview&&refreshedPreview!==priorPreview,"重核必须发布新校验的私有预览复制件");
  assert.deepEqual(await snap(),priorSnapshot);
  await page.screenshot({path:join(evidence,"v4-continuity-reference.png")});
+ // Re-open the same actual project and explicitly import its already-registered
+ // original tail record, never silently exporting another frame.
+ assert.equal(tail.version,2);assert.ok(tail.receiptId);
+ const tailManifest=join(tailDir,"manifest.json"),tailManifestSha=await fileSha(tailManifest);
+ await page.getByRole("button",{name:"关闭工程",exact:true}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
+ await page.getByRole("button",{name:"重新打开",exact:true}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+ await stage("分镜");
+ await targetCard.locator("details.take-panel").first().locator("summary").first().click();
+ assert.equal(await tailView.count(),0);
+ await choose([tailManifest]);await targetCard.getByRole("button",{name:"打开已保存尾帧校验记录",exact:true}).click();
+ await tailView.getByText("当前参照 · 已核对文件",{exact:true}).waitFor();
+ assert.equal(await tailView.locator("xpath=..").getByRole("alert").count(),0);
+ await page.waitForFunction(()=>{const img=document.querySelector('img[alt="实际采用前镜末帧参照"]');return img?.complete&&img.naturalWidth===640;});
+ assert.notEqual(await tailView.getByRole("img",{name:"实际采用前镜末帧参照"}).getAttribute("src"),refreshedPreview);
+ assert.equal(await fileSha(tailManifest),tailManifestSha);assert.equal(await fileSha(join(tailDir,"tail.png")),tail.png.sha256);
+ assert.deepEqual((await readdir(tailParent)),[basename(tailDir)]);
+ assert.deepEqual(await snap(),priorSnapshot);
+ await page.screenshot({path:join(evidence,"v4-continuity-reopen.png")});
  await stage("剪辑");assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),2);
  const locate=async frame=>{const code=page.getByRole("textbox",{name:"主时间码（非丢帧）"});await code.fill(tc(frame));await code.press("Enter");await page.waitForFunction(f=>document.querySelector('[data-testid="current-frame"]')?.getAttribute("data-frame")===String(f),frame);};
  const trim=async frame=>{await locate(frame);await page.getByRole("spinbutton",{name:"源起点帧"}).fill("4");await page.getByRole("spinbutton",{name:"源终点帧"}).fill("36");

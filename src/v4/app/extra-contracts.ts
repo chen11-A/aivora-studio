@@ -19,6 +19,7 @@ export type ExtraDesktopRequest =
  | ({kind:"observe";selection:ObservationSelection}&Identity)
  | ({kind:"continuityReference";shotId:string}&Identity)
  | ({kind:"continuityCheck";referenceId:string}&Identity)
+ | ({kind:"continuityOpen";shotId:string}&Identity)
  | ({kind:"listObservations"}&Identity)
  | ({kind:"listSpeechReview";lineId?:string}&Identity)
  | ({kind:"suggestSpeechReview";selection:SpeechReviewSelection}&Identity)
@@ -41,12 +42,14 @@ export type ExtraDesktopRequest =
 export type ExtraWorkerRequest =
  | (Extract<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"portableDelivery"|"referenceSheet"|"continuityReference"}>&{outputPath:string})
  | (Extract<ExtraDesktopRequest,{kind:"inspectVfr"}>&{sourcePath:string})
- | Exclude<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"inspectVfr"|"portableDelivery"|"referenceSheet"|"continuityReference"}>;
+ | (Extract<ExtraDesktopRequest,{kind:"continuityOpen"}>&{manifestPath:string})
+ | Exclude<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"inspectVfr"|"portableDelivery"|"referenceSheet"|"continuityReference"|"continuityOpen"}>;
 export type GuideSummary=Pick<StageGuideManifest,"basisSha256"|"revision"|"range"|"frameRate"|"width"|"height"|"frameCount"|"durationTick"|"providerVerified"|"files">;
 export type VfrReview={ticket:string;name:string;sha256:string;byteLength:number;sourceFrames:number;variable:boolean;maxGapTick:number;outputFrames:number;outputRate:FrameRate;sourceDurationSeconds:number;audio:boolean};
 export type ExtraBaseResponse =
  | ({kind:"speechReview";records:SpeechReviewRecord[]}&Identity)
  | ({kind:"continuityCheck";referenceId:string;status:Exclude<ContinuityStatus,"current">}&Identity)
+ | ({kind:"continuityOpen";status:"damaged"|"unverified";message:string}&Identity)
  | ({kind:"speechSuggestion";suggestion:SpeechCueSuggestion}&Identity)
  | ({kind:"observationHistory";records:{manifest:ObservationManifest;record:ObservationRecord}[]}&Identity)
  | ({kind:"listObservations"}&Identity)
@@ -64,10 +67,12 @@ export type ExtraDesktopResponse=ExtraBaseResponse
  | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;url:string}&Identity)
  | ({kind:"referenceSheet";sheet:ContactSheet;url:string}&Identity)
  | ({kind:"continuityReference";referenceId:string;directory:string;receipt:ContinuityReceipt;url:string}&Identity)
- | ({kind:"continuityCheck";referenceId:string;status:"current";url:string}&Identity);
+ | ({kind:"continuityCheck";referenceId:string;status:"current";url:string}&Identity)
+ | ({kind:"continuityOpen";status:"current"|"historical";referenceId:string;directory:string;receipt:ContinuityReceipt;url:string}&Identity);
 export type ExtraWorkerResponse=ExtraBaseResponse
  | ({kind:"stageGuide";directory:string;guide:GuideSummary;path:string}&Identity)
  | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;path:string}&Identity)
  | ({kind:"referenceSheet";sheet:ContactSheet;path:string}&Identity)
  | ({kind:"continuityReference";referenceId:string;directory:string;receipt:ContinuityReceipt;path:string}&Identity)
- | ({kind:"continuityCheck";referenceId:string;status:"current";png:ContinuityReceipt["png"];path:string}&Identity);
+ | ({kind:"continuityCheck";referenceId:string;status:"current";png:ContinuityReceipt["png"];path:string}&Identity)
+ | ({kind:"continuityOpen";status:"current"|"historical";referenceId:string;directory:string;receipt:ContinuityReceipt;path:string}&Identity);

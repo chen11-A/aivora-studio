@@ -457,7 +457,7 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
 async function runExtra(request:ExtraWorkerRequest):Promise<WorkerResponse>{
   const snapshot=snapshotAt(request.projectId,request.revision);
   const context={repo:current(),directory,snapshot,tools};
-  if(!["stageGuide","observe","continuityReference","continuityCheck","inspectVfr","normalizeVfr","portableDelivery","referenceInspect","referenceSheet","dispatchOutlineChunk","dispatchDirectorCandidate","finalizeDirectorDraft"].includes(request.kind))return extras.execute(request,context);
+  if(!["stageGuide","observe","continuityReference","continuityCheck","continuityOpen","inspectVfr","normalizeVfr","portableDelivery","referenceInspect","referenceSheet","dispatchOutlineChunk","dispatchDirectorCandidate","finalizeDirectorDraft"].includes(request.kind))return extras.execute(request,context);
   if(activeRender){
     if(activeRender.kind==="frame")activeRender.controller.abort();
     else throw new Error("正在渲染或处理媒体，请先完成或取消。");
@@ -477,7 +477,7 @@ port.on("message", ({ data }: { data: WorkerEnvelope }) => {
     stopRender();
     result = Promise.resolve({ kind: "cancelled" });
   } else if(request.kind==="cancelOutlineChunk"||request.kind==="cancelDirectorCandidate"){result=runExtra(request); // Do not queue behind the request being cancelled.
-  } else if(request.kind==="stageGuide"||request.kind==="observe"||request.kind==="continuityReference"||request.kind==="continuityCheck"||request.kind==="portableDelivery"||request.kind==="referenceInspect"||request.kind==="referenceSheet"){result=queue.catch(()=>{}).then(()=>runExtra(request));
+  } else if(request.kind==="stageGuide"||request.kind==="observe"||request.kind==="continuityReference"||request.kind==="continuityCheck"||request.kind==="continuityOpen"||request.kind==="portableDelivery"||request.kind==="referenceInspect"||request.kind==="referenceSheet"){result=queue.catch(()=>{}).then(()=>runExtra(request));
   } else if (request.kind === "animatic") {
     result = animatic(request);
   } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export" || request.kind === "handoff") {

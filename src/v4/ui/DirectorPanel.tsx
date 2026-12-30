@@ -1,4 +1,5 @@
 import {DirectorRequestPreview} from "./StoryReview";
+import { StagePlanningPanel } from "./StagePlanningPanel";
 import { useState } from "react";
 import { compileAnimatic } from "../director";
 import { plannedReferenceIds,plannedReferencesCurrent } from "../film";
@@ -117,6 +118,7 @@ export function DirectorPanel({ snapshot, busy, onProject, edit, preview, render
     </details>}
     {active && adopted && !!episodeShots.length && <div className="row wrap"><button className="primary" disabled={!!rendering || busy} onClick={()=>renderAnimatic([])}>生成故事卷预演</button>
       {rendering && <button onClick={cancel}>取消渲染</button>}<button onClick={onEditing}>进入剪辑</button></div>}
+    <StagePlanningPanel snapshot={snapshot} busy={busy||!!rendering} edit={edit}/>
     <DirectorRequestPreview snapshot={snapshot} busy={busy} onProject={onProject}/>
     {preview && <div className="animatic-box">
       {guideSelectionChanged&&<p className="hint">当前录音选择与下方预演回执不同；重新生成后才会应用。</p>}

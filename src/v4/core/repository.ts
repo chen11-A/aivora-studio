@@ -5,8 +5,9 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, detached } from "./json";
-import { schema, observationSchema, speechEvidenceSchema, generatedVoiceSchema, directorDraftSchema } from "./repository-schema";
+import { schema, observationSchema, speechEvidenceSchema, generatedVoiceSchema, directorDraftSchema, continuityReceiptSchema } from "./repository-schema";
 import { DirectorDraftStore } from "./director-draft";
+import {ContinuityReceiptStore} from "./continuity-receipts";
 import { initialFilm } from "./film-state";
 import { initialStage } from "./stage-state";
 import { applyJobCommand, initialProduction } from "./production-state";
@@ -112,6 +113,8 @@ export class ProjectRepository<Timeline> {
     private readonly database: DatabaseSync,
     private readonly validateTimeline?: TimelineValidator<Timeline>,
   ) {}
+
+  continuityReceipts():ContinuityReceiptStore{return new ContinuityReceiptStore(this.database);}
 
   directorDrafts(): DirectorDraftStore { return new DirectorDraftStore(this.database, body => transaction(this.database, body)); }
 
@@ -478,6 +481,7 @@ export function openProject<Timeline>(
     database.exec(speechEvidenceSchema);
     database.exec(generatedVoiceSchema);
     database.exec(directorDraftSchema);
+    database.exec(continuityReceiptSchema);
     return new ProjectRepository(root, database, validateTimeline);
   } catch (error) {
     database.close();

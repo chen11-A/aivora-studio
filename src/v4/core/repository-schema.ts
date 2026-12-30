@@ -34,6 +34,12 @@ export const directorDraftSchema = `
     PRIMARY KEY(draft_id,ordinal)
   ) STRICT;
 `;
+export const continuityReceiptSchema = `
+  CREATE TABLE IF NOT EXISTS continuity_receipts (
+    reference_id TEXT PRIMARY KEY NOT NULL,
+    digest TEXT NOT NULL CHECK(length(digest)=64)
+  ) STRICT;
+`;
 export const schema = `
   CREATE TABLE state (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -50,6 +56,7 @@ export const schema = `
   ${speechEvidenceSchema}
   ${generatedVoiceSchema}
   ${directorDraftSchema}
+  ${continuityReceiptSchema}
   CREATE TABLE receipts (
     operation_id TEXT PRIMARY KEY NOT NULL,
     fingerprint TEXT NOT NULL,

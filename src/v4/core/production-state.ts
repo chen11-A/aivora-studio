@@ -1,6 +1,7 @@
 import { currentAssetCandidates, currentDirectorProposal } from "../film";
 import { compileTimeline,type TimelineDocument } from "../timeline";
 import { stageGuideBasis } from "../stage-export";
+import { assertPlannedStageRangeCurrent } from "../stage/planning";
 import { prepareGuidedAdoption,prepareFixedWindowAdoption } from "../production/guided-adoption";
 import { byId } from "../film/validation";
 import { validateSubtitleDocument } from "../subtitles";
@@ -367,8 +368,12 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
       if (!take) throw new Error("镜头候选不存在。");
       requireCurrentBasis(content, take); validateTake(content, take);
       if(take.staleReason)throw Error("该回片已过期，不能直接采用。");
-      if(take.stageGuide&&stageGuideBasis(content.stage,compileTimeline(content.timeline as unknown as TimelineDocument),take.stageGuide.range,take.stageGuide.options)!==take.stageGuide.basisSha256)
-        throw Error("舞台指导依据已变化，不能直接采用旧回片。");
+      if(take.stageGuide){
+        const input=content as unknown as ProjectContent<TimelineDocument>,render=compileTimeline(input.timeline);
+        assertPlannedStageRangeCurrent(input,render,take.stageGuide.range);
+        if(stageGuideBasis(content.stage,render,take.stageGuide.range,take.stageGuide.options)!==take.stageGuide.basisSha256)
+          throw Error("舞台指导依据已变化，不能直接采用旧回片。");
+      }
       const selection = p.takeSelections.find((entry) => entry.shotId === take.shotId);
       if (selection?.locked && selection.takeId !== take.id) throw new Error("镜头已锁定。");
       if(command.fixedWindow!==undefined&&command.fixedWindow!==true)throw Error("固定窗口采用必须明确确认。");

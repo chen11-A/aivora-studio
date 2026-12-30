@@ -38,7 +38,7 @@ export type RevisionEdit =
   | { type: "adoptDirectorProposal"; proposalId: string }
   | { type: "addAssetCandidate"; entityId: string; assetId: string; variantId?:string; role?:ReferenceRole }
   | { type: "adoptAssetCandidate"; candidateId: string }
-  | { type: "setSceneStage"; stage: SceneStage; bindings?: StageBinding[] }
+  | { type: "setSceneStage"; stage: SceneStage; bindings?: StageBinding[]; planReviewed?: true }
   | { type: "setStageBinding"; binding: StageBinding }
   | { type: "split"; clipId: string; atFrame: number }
   | { type: "roll"; leftClipId: string; rightClipId: string; deltaFrames: number }

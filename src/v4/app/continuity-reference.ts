@@ -1,14 +1,24 @@
-import {copyFile,mkdtemp,mkdir,readFile,rm,writeFile} from "node:fs/promises";
+import {copyFile,mkdtemp,mkdir,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {basename,dirname,join} from "node:path";
+import {createHash} from "node:crypto";
 import {canonicalJson} from "../core/json";
 import {compileTimeline,sourceFrameAtTick} from "../timeline";
 import {previewFrame,probeMedia,type MediaTools} from "../media";
 import {checkAbort,fingerprint,runMedia,LOCAL_INPUT_OPTIONS} from "../media/process";
 import {continuityBasis,isCurrentContinuity,type ContinuityReceipt,type ContinuityStatus} from "./continuity-basis";
 import type {Snapshot} from "./contracts";
+import {withRegularContinuityFile,readContinuityChunks,verifiedContinuityFile} from "./continuity-files";
 
 type Entry={directory:string;receipt:ContinuityReceipt};
+export const continuityReceiptDigest=(receipt:unknown)=>createHash("sha256").update(canonicalJson(receipt)).digest("hex");
+async function readManifest(path:string,signal?:AbortSignal):Promise<unknown>{
+ return withRegularContinuityFile(path,128*1024,async(file,size)=>{
+  const bytes=Buffer.alloc(size);let offset=0;
+  await readContinuityChunks(file,size,chunk=>{chunk.copy(bytes,offset);offset+=chunk.length;},signal);
+  return JSON.parse(bytes.toString("utf8"));
+ },signal);
+}
 const sourceMatches=async(path:string,expected:{sha256:string;byteLength:number},signal?:AbortSignal)=>{
  const actual=await fingerprint(path,signal);
  return actual.sha256===expected.sha256&&actual.byteLength===expected.byteLength;
@@ -33,7 +43,7 @@ async function sourceDescriptor(path:string,sourceTick:number,tools:MediaTools,s
 }
 /** Persist a reviewable local picture and byte receipt, not a model input or a project asset. */
 export async function saveContinuityReference(snapshot:Snapshot,current:()=>Snapshot,shotId:string,
- resolveMedia:(id:string)=>string,directory:string,tools:MediaTools,signal?:AbortSignal):Promise<Entry>{
+ resolveMedia:(id:string)=>string,directory:string,tools:MediaTools,receiptId:string,signal?:AbortSignal):Promise<Entry>{
  const basis=continuityBasis(snapshot,shotId),source=resolveMedia(basis.previous.assetId);
  const temporary=await mkdtemp(join(tmpdir(),"aivora-continuity-"));
  let created=false;
@@ -50,7 +60,7 @@ export async function saveContinuityReference(snapshot:Snapshot,current:()=>Snap
   },path,tools,signal);
   const png={fileName:"tail.png" as const,...await fingerprint(path,signal)};
   if(!await sourceMatches(source,basis.previous,signal)||!isCurrentContinuity(current(),basis))throw Error("保存期间前镜实际关联已变化。");
-  const receipt:ContinuityReceipt={version:1,kind:"adopted-v1-tail-reference",revision:snapshot.revision,basis,source:descriptor,png};
+  const receipt:ContinuityReceipt={version:2,receiptId,kind:"adopted-v1-tail-reference",revision:snapshot.revision,basis,source:descriptor,png};
   await writeFile(join(directory,"manifest.json"),JSON.stringify(receipt,null,2)+"\n",{flag:"wx",signal});
   return {directory,receipt};
  }catch(error){if(created)await rm(directory,{recursive:true,force:true});throw error;}
@@ -65,8 +75,8 @@ export async function reviewContinuity(entry:Entry,current:()=>Snapshot,resolveM
  };
  checkAbort(signal);
  try{
-  const saved=JSON.parse(await readFile(join(directory,"manifest.json"),{signal,encoding:"utf8"}));
-  const matches=canonicalJson(saved)===canonicalJson(receipt)&&await sourceMatches(join(directory,"tail.png"),receipt.png,signal);
+  const saved=await readManifest(join(directory,"manifest.json"),signal);
+  const matches=canonicalJson(saved)===canonicalJson(receipt)&&await verifiedContinuityFile(join(directory,"tail.png"),receipt.png,signal);
   checkAbort(signal);
   if(!matches)return "damaged";
  }catch(error){return damaged(error);}
@@ -78,4 +88,32 @@ export async function reviewContinuity(entry:Entry,current:()=>Snapshot,resolveM
  }catch(error){return damaged(error);}
  checkAbort(signal);
  return isCurrentContinuity(current(),receipt.basis)?"current":"historical";
+}
+
+/** Open only the explicitly selected fixed manifest and sibling PNG. A hash
+ * written inside that directory is not proof; the same project must already
+ * own the digest recorded at the actual original export. No media decoder
+ * or persistence/registration path is accepted here. */
+export async function openContinuityReference(manifestPath:string,shotId:string,current:()=>Snapshot,
+ digestFor:(id:string)=>string|undefined,resolveMedia:(id:string)=>string,signal?:AbortSignal):Promise<
+ {status:"current"|"historical";referenceId:string;entry:Entry}|{status:"damaged"|"unverified";message:string}>{
+ const bad=(message:string)=>({status:"damaged" as const,message}),unknown=(message:string)=>({status:"unverified" as const,message});
+ if(basename(manifestPath)!=="manifest.json")return unknown("请选择原尾帧参照目录中的 manifest.json；未读取其他文件。");
+ let parsed:unknown;
+ try{parsed=await readManifest(manifestPath,signal);}catch(error){checkAbort(signal);if(error instanceof Error&&error.name==="AbortError")throw Error("媒体操作已取消");return bad("尾帧校验记录无法读取或已损坏。");}
+ const candidate=parsed as {version?:unknown;receiptId?:unknown}|null;
+ if(candidate?.version!==2||typeof candidate.receiptId!=="string"||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(candidate.receiptId))
+  return unknown("旧版或未知尾帧校验记录没有本工程可信凭据，无法恢复核对；原导出文件保留。");
+ const referenceId=candidate.receiptId;
+ let digest:string|undefined;
+ try{digest=digestFor(referenceId);}catch{return unknown("本工程的原始尾帧凭据目前无法读取，无法恢复核对。");}
+ if(!digest)return unknown("本工程没有此尾帧的原始登记凭据（旧记录、旧备份或其他工程），无法恢复核对。");
+ try{if(continuityReceiptDigest(parsed)!==digest)return bad("尾帧记录与本工程登记的原始凭据不一致，未接受修改后的摘要。");}
+ catch{return bad("尾帧校验记录内容无效。");}
+ // Only now is this exact trusted Worker-created receipt allowed into the UI.
+ const receipt=parsed as ContinuityReceipt;
+ if(receipt.basis.projectId!==current().project.id||receipt.basis.targetShotId!==shotId)return unknown("所选参照不属于当前工程的这个目标镜头，请在原目标镜头打开。");
+ const entry={directory:dirname(manifestPath),receipt};
+ const status=await reviewContinuity(entry,current,resolveMedia,signal);
+ return status==="damaged"?bad("尾帧图片、记录或前镜原片校验失败。"):{status,referenceId,entry};
 }
