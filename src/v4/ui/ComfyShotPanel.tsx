@@ -1,5 +1,5 @@
 import {useRef,useState} from "react";
-import {currentAssetCandidates,currentDirectorProposal} from "../film";
+import {currentAssetCandidates,currentDirectorProposal,referenceLabel} from "../film";
 import type {DesktopResponse,Snapshot} from "../app/contracts";
 import type {ComfyDesktopRequest,ComfyReview,WorkflowTicket,LocalJobView} from "../app/comfy-contract";
 import {ticksToSeconds} from "../timeline";
@@ -42,7 +42,7 @@ export function ComfyShotPanel({snapshot,shotId,busy,locked,onProject}:{snapshot
    <small>文件 SHA-256：{activeWorkflow.sha256}</small>
    {activeWorkflow.referenceNodes.map(node=><label className="field" key={node}>参考图节点 {node}
     <select aria-label={`参考图节点 ${node}`} disabled={busy||working} value={references[node]??""} onChange={e=>setReferences(old=>({...old,[node]:e.target.value}))}>
-     <option value="">选择已采用参考图</option>{selected.map(c=><option key={c.id} value={c.id}>{snapshot.film.outline?.entities.find(e=>e.id===c.entityId)?.name} · {snapshot.assets.find(a=>a.id===c.assetId)?.name}</option>)}
+     <option value="">选择已采用参考图</option>{selected.map(c=><option key={c.id} value={c.id}>{referenceLabel(snapshot.film,snapshot.assets,c)}</option>)}
     </select></label>)}
    <p>{activeWorkflow.controlNode?`动态控制节点 ${activeWorkflow.controlNode}：后端按本镜头已绑定舞台和完整帧区间实际渲染 MP4；不使用首帧替代。`:"此工作流没有动态控制视频输入。"}</p>
    <button disabled={busy||working||locked||!mapValid||!origin.trim()} onClick={()=>void execute({kind:"comfyPrepare",...at,ticket:activeWorkflow.ticket,origin:origin.trim(),shotId,

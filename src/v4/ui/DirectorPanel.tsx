@@ -1,18 +1,19 @@
 import {DirectorRequestPreview} from "./StoryReview";
 import { useState } from "react";
 import { compileAnimatic } from "../director";
-import type { Snapshot, RevisionEdit, AnimaticReceipt } from "../app/contracts";
+import { plannedReferenceIds,plannedReferencesCurrent } from "../film";
+import type { DesktopResponse, Snapshot, RevisionEdit, AnimaticReceipt } from "../app/contracts";
 import { audioSampleAtOrAfterTick,frameToTick, ticksToSeconds, TICKS_PER_SECOND } from "../timeline";
 import type {AnimaticVoiceSelection} from "../animatic";
 
 export type AnimaticPreview = { projectId: string; revision: number; url: string; receipt: AnimaticReceipt };
-type Props = { snapshot: Snapshot; busy: boolean; edit(command: RevisionEdit, description: string): void; preview?: AnimaticPreview; rendering: string; renderAnimatic(voices:AnimaticVoiceSelection[]): void; importGuideAudio():void; cancel(): void; onEditing(): void };
+type Props = { snapshot: Snapshot; busy: boolean; onProject(response:Extract<DesktopResponse,{kind:"project"}>):void; edit(command: RevisionEdit, description: string): void; preview?: AnimaticPreview; rendering: string; renderAnimatic(voices:AnimaticVoiceSelection[]): void; importGuideAudio():void; cancel(): void; onEditing(): void };
 
 type GuideDraft={assetId:string;sourceIn:string;sourceOut:string};
 const guideKey=(shotId:string,beatId:string)=>JSON.stringify([shotId,beatId]);
 const sampleTick=(seconds:string)=>seconds.trim()?Math.round(Number(seconds)*48000)*5:NaN;
 
-export function DirectorPanel({ snapshot, busy, edit, preview, rendering, renderAnimatic,importGuideAudio,cancel, onEditing }: Props) {
+export function DirectorPanel({ snapshot, busy, onProject, edit, preview, rendering, renderAnimatic,importGuideAudio,cancel, onEditing }: Props) {
   const outline = snapshot.film.outline;
   const active = outline?.scriptRevision === snapshot.film.scriptRevision;
   const current = snapshot.film.proposals.filter(item => item.scriptRevision === snapshot.film.scriptRevision && item.outlineId === outline?.id);
@@ -21,6 +22,7 @@ export function DirectorPanel({ snapshot, busy, edit, preview, rendering, render
   const episodeShots=latest?.shots.filter(shot=>snapshot.scenes.find(scene=>scene.id===shot.sceneId)?.episodeId===snapshot.production.activeEpisodeId)??[];
   const episodeTicks=episodeShots.reduce((sum,shot)=>sum+shot.durationTick,0);
   const adopted = snapshot.film.adoptedProposalId === latest?.id && latest !== undefined;
+  const staleReferences=!!latest&&!plannedReferencesCurrent(snapshot.film,latest);
   const [seconds, setSeconds] = useState<Record<string,string>>({});
   const [tick, setTick] = useState(0);
   const showing = preview?.receipt.shots.find(shot => tick >= shot.timelineStartTick && tick < shot.timelineEndTick);
@@ -66,7 +68,13 @@ export function DirectorPanel({ snapshot, busy, edit, preview, rendering, render
     <p className="hint">{!active ? "剧本或节拍未确认，旧计划不能用于当前稿。" : "根据已确认节拍估算时长并按节拍顺序编排。引用范围或节拍齐全不证明原文因果完整，也不代表 AI 导演或真实动作、对白表现。"}</p>
     {latest && active && <>
       <div className="row between"><strong data-testid="planned-time" data-frames={episodeTicks/frameToTick(1,snapshot.timeline.frameRate)}>{episodeShots.length} 镜 · {ticksToSeconds(episodeTicks).toFixed(2)} 秒（计划）</strong>
-        <button className="primary" disabled={busy || adopted} onClick={() => edit({ type: "adoptDirectorProposal", proposalId: latest.id }, "采用导演计划")}>{adopted ? "当前计划已采用" : "采用导演计划"}</button></div>
+        <button className="primary" disabled={busy || adopted || staleReferences} onClick={() => edit({ type: "adoptDirectorProposal", proposalId: latest.id }, "采用导演计划")}>{adopted ? "当前计划已采用" : "采用导演计划"}</button></div>
+      {latest.review&&<section data-testid="director-planned-review">
+        <p className="hint">{latest.review.sourceProposalId===latest.id?"结构化候选的计划参考与扩写。":"人工派生计划，沿用来源计划的参考与扩写，不是新的模型响应。"}这份计划不证明参考图上传、视频生成、实际使用或表演；故事卷每镜最多展示第一张计划参考静帧。</p>
+        {staleReferences&&<p role="alert">计划选中的参考版本已变化。{adopted?"旧采用计划、画面与音轨仍保留；新生成前需复核。":"请重新审查候选后再采用，不会自动替换参考。"}</p>}
+        {!!latest.review.proposedExpansions.length&&<details><summary>仅供计划审查的扩写建议（{latest.review.proposedExpansions.length}）</summary>
+          <p>建议不改变已确认原文事实、对白与结局，不代表已拍摄。</p>{latest.review.proposedExpansions.map((item,i)=><p key={i}>{outline?.beats.find(beat=>beat.id===item.beatId)?.text} · {item.description}</p>)}</details>}
+      </section>}
       {!!plan?.issues.length && <details><summary>人工复核提示（{plan.issues.length} 项）</summary>{plan.issues.map((issue,index) => <p className="hint" key={index}>{issue.message}</p>)}</details>}
       <div className="director-grid">
         {episodeShots.map((shot,index) => {
@@ -79,7 +87,13 @@ export function DirectorPanel({ snapshot, busy, edit, preview, rendering, render
             <small>{outline?.scenes.find(scene => scene.id === shot.sceneId)?.title}</small>
             {shot.beatIds.map(id => <p key={id}>{outline?.beats.find(beat => beat.id === id)?.text}</p>)}
             {shot.lines.map(line => <small key={line.beatId}>计划对白 · {entity(line.speakerId)}：{line.text}</small>)}
-            {!!shot.referenceEntityIds.length && <small>参考：{shot.referenceEntityIds.map(entity).join("、")}</small>}
+            {!!shot.referenceEntityIds.length && <small>{latest.review?"参考身份":"参考"}：{shot.referenceEntityIds.map(entity).join("、")}</small>}
+            {latest.review&&<small data-testid="director-shot-planned-references">计划参考：{(plannedReferenceIds(latest,shot.id)??[]).map(id=>{
+              const ref=latest.review!.references.find(item=>item.candidateId===id)!;
+              const version=ref.variantId?snapshot.film.variants.find(item=>item.id===ref.variantId)?.name??ref.variantId:"母资产";
+              const asset=snapshot.assets.find(item=>item.id===ref.assetId);
+              return `${entity(ref.entityId)} · ${version} · ${ref.role} · ${asset?.name??"素材"} (${ref.sha256.slice(0,8)})`;
+            }).join("；")||"无计划参考图片（故事卷占位）"}</small>}
             <label className="field">镜头计划秒数<input type="number" step="0.1" min="0.1" aria-label={`计划镜头 ${index+1} 秒数`} value={value} onChange={e => setSeconds(old => ({...old,[key]:e.target.value}))} /></label>
             <button disabled={busy || !Number.isSafeInteger(durationTick) || durationTick <= 0 || durationTick === shot.durationTick} onClick={() => edit({ type: "adjustProposal", proposalId: latest.id, shotId: shot.id, durationTick }, "修改导演计划")}>保存镜头时长为新计划</button>
           </article>;
@@ -103,7 +117,7 @@ export function DirectorPanel({ snapshot, busy, edit, preview, rendering, render
     </details>}
     {active && adopted && !!episodeShots.length && <div className="row wrap"><button className="primary" disabled={!!rendering || busy} onClick={()=>renderAnimatic([])}>生成故事卷预演</button>
       {rendering && <button onClick={cancel}>取消渲染</button>}<button onClick={onEditing}>进入剪辑</button></div>}
-    <DirectorRequestPreview snapshot={snapshot} busy={busy}/>
+    <DirectorRequestPreview snapshot={snapshot} busy={busy} onProject={onProject}/>
     {preview && <div className="animatic-box">
       {guideSelectionChanged&&<p className="hint">当前录音选择与下方预演回执不同；重新生成后才会应用。</p>}
       <div className="row between"><strong>故事卷粗预演 · 非正式成片</strong><span className="badge">{previewHasGuide?"本地临时录音 / 非正式":"计划对白 / 静音"}</span></div>

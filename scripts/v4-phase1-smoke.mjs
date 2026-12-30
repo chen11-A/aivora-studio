@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, readdir, copyFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, readdir, copyFile, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -15,6 +16,7 @@ const actionTail = "口袋是空的。她只好翻窗出去。";
 const actionText = actionExcerpt + actionTail;
 const script = `场次1：书店\n阿宁：你好。\n${actionText}\n场次2：街道\n阿宁：再见。\n她走了。`;
 const reference = join(root, "reference.png");
+const alternate = join(root, "alternate", "reference.png");
 const footage = join(root, "real-video.mp4");
 const guideWav=join(root,"local-guide.wav");
 const exportPath = join(evidence, `phase1-footage-${Date.now()}.mp4`);
@@ -27,6 +29,8 @@ const probe = path => JSON.parse(run(ffprobe, ["-v","error","-count_frames","-sh
 await mkdir(evidence, { recursive: true });
 try {
   run(ffmpeg, ["-v","error","-f","lavfi","-i","color=blue:s=320x180","-frames:v","1","-threads","1",reference]);
+  await mkdir(join(root,"alternate"));
+  run(ffmpeg, ["-v","error","-f","lavfi","-i","color=red:s=320x180","-frames:v","1","-threads","1",alternate]);
   run(ffmpeg, ["-v","error","-f","lavfi","-i","testsrc2=s=320x180:r=30:d=1.2","-f","lavfi","-i","sine=frequency=620:sample_rate=48000:duration=1.2","-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-c:a","aac","-shortest",footage]);
   // Local engineering diagnostic tone, not a claim of spoken dialogue.
   run(ffmpeg,["-v","error","-f","lavfi","-i","sine=frequency=870:sample_rate=48000:duration=0.1","-c:a","pcm_f32le",guideWav]);
@@ -45,6 +49,19 @@ try {
     await page.getByRole("button",{name:"保存剧本",exact:true}).click();
     await status("保存剧本完成");
     assert.equal(await page.locator(".beat-row").count(),6);
+    // Packaged Worker has no trustworthy remote authority: actual local story
+    // request review is available, but no generation control or mutation.
+    const beforeStory=(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+    const story=page.locator(".story-review").filter({has:page.getByText("长篇原文分块与模型请求审查",{exact:true})});
+    await story.locator("summary").click();
+    await story.getByRole("button",{name:"审查完整原文分块",exact:true}).click();
+    await story.getByRole("button",{name:"确认这些原文分块",exact:true}).click();
+    await story.getByRole("button",{name:"编译本地纲要请求",exact:true}).click();
+    const preview=story.getByTestId("compiled-story-request");await preview.waitFor();
+    assert.ok((await preview.textContent()).includes("不可派发"));
+    assert.equal(await story.getByRole("button",{name:"核对本次授权并生成分块候选",exact:true}).count(),0);
+    assert.deepEqual((await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot,beforeStory);
+    await story.locator("summary").first().click();
     const addEntity = async (kind,name) => {
       await page.getByRole("combobox",{name:"实体种类"}).selectOption(kind);
       await page.getByRole("textbox",{name:"实体名称"}).fill(name);
@@ -112,8 +129,53 @@ try {
     await actor.getByRole("button",{name:"查看图片"}).click();
     await page.waitForFunction(()=>{const img=document.querySelector('img[alt="阿宁 参考图片"]');return img?.complete&&img.naturalWidth===320;});
     await page.screenshot({path:join(evidence,"v4-phase1-references.png")});
+    // Additional manual purposes and separate versions use the same software
+    // entry, actual imported images and explicit independent adoption slots.
+    const thumbLabel=async path=>`reference.png (${createHash("sha256").update(await readFile(path)).digest("hex").slice(0,12)})`;
+    const blueLabel=await thumbLabel(reference),redLabel=await thumbLabel(alternate);
+    assert.notEqual(blueLabel,redLabel);
+    await choose([alternate]);await page.getByRole("button",{name:"导入参考图片"}).click();await status("导入参考图片完成");
+    const roleSelect=actor.getByRole("combobox",{name:"阿宁 参考用途"}),assetSelect=actor.getByRole("combobox",{name:"阿宁 参考素材"});
+    assert.equal(await roleSelect.inputValue(),"primary");
+    const candidate=(purpose,label)=>actor.locator(".candidate-row").filter({hasText:`${purpose} · ${label}`});
+    async function adoptPurpose(role,purpose,label){
+      await roleSelect.selectOption(role);await assetSelect.selectOption({label});
+      await actor.getByRole("button",{name:"添加参考候选"}).click();await status("添加参考候选完成");
+      await candidate(purpose,label).getByRole("button",{name:"采用参考",exact:true}).click();await status("采用参考完成");
+      await candidate(purpose,label).getByRole("button",{name:"已采用参考"}).waitFor();
+    }
+    await adoptPurpose("face","正脸",redLabel);await adoptPurpose("full-body","全身",blueLabel);
+    assert.equal(await actor.getByRole("button",{name:"已采用参考"}).count(),3);
+    await actor.getByText("母资产 / 版本",{exact:true}).click();
+    await actor.getByRole("textbox",{name:"阿宁 新版本名称"}).fill("雨夜");await actor.getByRole("button",{name:"新增资产版本"}).click();await status("新增资产版本完成");
+    const variantSelect=actor.getByRole("combobox",{name:"阿宁 参考版本"});await variantSelect.selectOption({label:"版本 雨夜"});
+    assert.equal(await actor.getByRole("button",{name:"已采用参考"}).count(),0);
+    await adoptPurpose("face","正脸",blueLabel);await adoptPurpose("side-view","侧面",redLabel);
+    await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");
+    await candidate("侧面",redLabel).getByRole("button",{name:"采用参考",exact:true}).waitFor();
+    await page.getByRole("button",{name:"重做",exact:true}).click();await status("重做完成");
+    await candidate("侧面",redLabel).getByRole("button",{name:"已采用参考"}).waitFor();
+    await variantSelect.selectOption("");assert.equal(await actor.getByRole("button",{name:"已采用参考"}).count(),3);
+    await candidate("主要参考",blueLabel).getByRole("button",{name:"已采用参考"}).waitFor();
+    await candidate("正脸",redLabel).getByRole("button",{name:"已采用参考"}).waitFor();
+    await page.getByText("已采用参考 · 真实像素检查",{exact:true}).click();
+    await page.getByRole("button",{name:"检查当前已采用参考"}).click();
+    const qc=page.getByTestId("reference-qc-results");await qc.getByText("5 个已采用参考 · 身份一致性未评估",{exact:true}).waitFor();
+    await qc.getByText(`阿宁 · 母资产 · 正脸 · ${redLabel} · 像素检查有效`,{exact:true}).waitFor();
+    await qc.getByText(`阿宁 · 版本 雨夜 · 正脸 · ${blueLabel} · 像素检查有效`,{exact:true}).waitFor();
+    assert.equal(await qc.locator("article").count(),5);
+    await qc.scrollIntoViewIfNeeded();await page.screenshot({path:join(evidence,"v4-phase1-reference-purpose.png")});
     await stage("分镜");
     await page.locator(".planning-panel").getByText("根据已确认节拍估算时长并按节拍顺序编排。引用范围或节拍齐全不证明原文因果完整，也不代表 AI 导演或真实动作、对白表现。",{exact:true}).waitFor();
+    const beforeDirector=(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+    const directorRequest=page.locator(".story-review").filter({has:page.getByText("导演模型结构化请求",{exact:true})});
+    await directorRequest.locator("summary").first().click();
+    await directorRequest.getByRole("button",{name:"编译当前导演请求",exact:true}).click();
+    const directorPreview=directorRequest.getByTestId("compiled-story-request");await directorPreview.waitFor();
+    assert.ok((await directorPreview.textContent()).includes("不可派发"));
+    assert.equal(await directorRequest.getByRole("button",{name:"核对本次授权并生成导演候选",exact:true}).count(),0);
+    assert.deepEqual((await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot,beforeDirector);
+    await directorRequest.locator("summary").first().click();
     await page.getByRole("button",{name:"生成本地导演计划"}).click();
     await status("生成本地导演计划完成");
     assert.equal(await page.getByRole("button",{name:"生成故事卷预演"}).count(),0,"不得预演未采用的计划");
@@ -204,6 +266,7 @@ try {
     await page.waitForFunction(()=>{const img=document.querySelector('img[alt="实际解码预览帧"]');return img?.complete&&img.naturalWidth>0;});
     await page.screenshot({path:join(evidence,"v4-phase1-actual-edit.png")});
     console.log(JSON.stringify({ok:true,animaticPath,guidedPath,plannedFrames:frames,exportPath,actualVideoFrames:36,
+      referencePurposes:{mother:3,variant:2,pixelChecked:5,sameNameDistinctBytes:true,undoRedo:true},
       actionTextReview:{omittedStart,omittedEnd,excerpt:actionTail,confirmedWithoutGate:true,paraphraseUncertain:true,restored:true,directorCreativeCompletionClaim:false}}));
   } catch(error) {
     const failedWindow=app.windows()[0];

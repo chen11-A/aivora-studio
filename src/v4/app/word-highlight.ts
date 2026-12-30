@@ -13,6 +13,7 @@ export const hasWordHighlights=(snapshot:Snapshot)=>!!activeSubtitleDocument(sna
 export function wordHighlightCandidate(record:StoredSpeechEvidence,doc:SubtitleDocument,compiled:SubtitlePlan,plan:RenderPlan):{cue:SubtitleCue;words:WordHighlight[]} {
   const {binding,result}=record,evidence=result.evidence;
   if(record.status!=="current"||result.kind!=="candidate"||binding.language!==doc.language)throw new Error("语音证据或语种已变化");
+  if(!plan.audioSpans.some(span=>span.clipId===binding.audioClipId&&span.gain>0))throw new Error("对应的实际配音已静音；保留普通字幕。");
   const variant=doc.lines.find(line=>line.id===binding.lineId)?.variants.find(item=>item.language===binding.language);
   if(!variant||!variant.manual||variant.text!==binding.variantText||evidence.transcript!==variant.text||evidence.comparison.status!=="exact")throw new Error("实际识别文字未与人工字幕完全一致");
   if(evidence.timingStatus!=="word-evidence"||evidence.timingCoverage!=="complete-text"||!evidence.words.length)throw new Error("词时间覆盖不完整");

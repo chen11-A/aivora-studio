@@ -1,4 +1,5 @@
 import {useState} from "react";
+import {referenceLabel} from "../film";
 import type {Snapshot} from "../app/contracts";
 import type {ExtraDesktopResponse} from "../app/extra-contracts";
 export function ReferenceQCPanel({snapshot,busy}:{snapshot:Snapshot;busy:boolean}){
@@ -25,7 +26,7 @@ export function ReferenceQCPanel({snapshot,busy}:{snapshot:Snapshot;busy:boolean
   <div className="row"><button disabled={busy||running} onClick={()=>void check()}>检查当前已采用参考</button>{running&&<button onClick={()=>void window.aivoraV4.request({kind:"cancelRender"})}>取消参考检查</button>}</div>
   {message&&<p role="status">{message}</p>}
   {current&&<section data-testid="reference-qc-results"><p>{current.length} 个已采用参考 · 身份一致性未评估</p>{current.map(item=><article className="candidate-row" key={item.candidateId}>
-   <div className="row"><input type="checkbox" aria-label={`选择 ${item.entityName} 参考检查`} disabled={item.status!=="valid"||(!selected.includes(item.inspectionDigest)&&selected.length>=12)} checked={selected.includes(item.inspectionDigest)} onChange={e=>setSelected(old=>e.target.checked?[...old,item.inspectionDigest]:old.filter(id=>id!==item.inspectionDigest))}/><strong>{item.entityName} · {item.role} · {item.status==="valid"?"像素检查有效":"检查无效"}</strong></div>
+   <div className="row"><input type="checkbox" aria-label={`选择 ${referenceLabel(snapshot.film,snapshot.assets,item)} 参考检查`} disabled={item.status!=="valid"||(!selected.includes(item.inspectionDigest)&&selected.length>=12)} checked={selected.includes(item.inspectionDigest)} onChange={e=>setSelected(old=>e.target.checked?[...old,item.inspectionDigest]:old.filter(id=>id!==item.inspectionDigest))}/><strong>{referenceLabel(snapshot.film,snapshot.assets,item)} · {item.status==="valid"?"像素检查有效":"检查无效"}</strong></div>
    <p>{item.format?.toUpperCase()} {item.width??"—"} × {item.height??"—"} · {item.alpha?.encoding??"无可验证 alpha"}{item.alpha?` · ${item.alpha.decodedBitDepth}-bit alpha`:""}</p>
    {item.alpha&&<p data-testid="alpha-pixels" data-transparent={item.alpha.transparent} data-semitransparent={item.alpha.semitransparent} data-opaque={item.alpha.opaque} data-total={item.alpha.total}>全透明 {item.alpha.transparent} · 半透明 {item.alpha.semitransparent} · 不透明 {item.alpha.opaque} · 共 {item.alpha.total} 像素</p>}
    {item.issues.map((issue,index)=><p role={item.status==="invalid"?"alert":undefined} key={index}>{issue}</p>)}<small>素材 SHA256 {item.sha256}</small>

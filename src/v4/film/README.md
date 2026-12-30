@@ -16,6 +16,12 @@
   outline ID. Asynchronous stale candidates may be kept in the inbox; adoption must match current
   basis and is explicit. `currentAssetCandidates` returns only currently adopted references. Old
   choices remain visible in `adoptions`; media bytes never disappear on undo.
+  The desktop manual entry offers primary reference, character face/full-body/side-view, scene
+  environment or prop appearance. Adoption is independent per entity + purpose + mother/variant;
+  the same image may be referenced in another purpose without copying it. These labels are not
+  a claim that any model supports or understands the indicated view. Unknown historical core roles
+  remain readable. ComfyUI slots still require explicit candidate selection; the animatic continues
+  using the mother primary reference only.
 - Commands go through `ProjectRepository.execute`, not direct SQLite patches, and are atomic with
   the existing history/receipt journal. Undo restores the affected film/scene/shot bundle, not the
   timeline or media. The new greenfield Phase 1 data shape assumes a newly created v4 project; no v3
@@ -32,3 +38,16 @@ describes the rough animatic evolving before finished footage;
 and [publishing](https://github.com/cgwire/kitsu-developer-documentation/blob/main/docs/guides/publishing.md)
 separate identity from reviewable versions. This module keeps the same concepts without importing a
 production-management server or assuming review previews are approved output.
+
+
+The optional structured director proposal review is planned guidance only. Its exact
+offered reference metadata/digest, shot reference IDs and expansion beat associations
+are validated against the original immutable candidate/asset archive, even after a
+selection changes. The original proposal ID and prepared request ID are source
+metadata, not a standalone billing receipt or proof of model output. Manual duration
+derivatives preserve the same guidance and are not described as fresh responses.
+New adoption checks actual planned reference versions still current; a later reference
+edit cannot delete or silently rewrite an already adopted plan, take or audio.
+Old proposals without structured review require no schema migration. Desktop edit
+and existing MCP film mutation commands do not accept caller-supplied rich review
+or provider receipt metadata.

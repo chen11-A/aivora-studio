@@ -18,6 +18,8 @@ import { playbackFrame, playbackStartSeconds } from "./playback-clock";
 import type { DesktopResponse, RevisionEdit, Snapshot, HandoffFormat } from "../app/contracts";
 
 type Clip = TimelineDocument["tracks"][number]["clips"][number];
+/** View-local intent, never serialized into a project or provider request. */
+export type ReorderFocus = { clipId:string; offsetFrame:number; refreshPreview:boolean };
 type Props = {
   snapshot: Snapshot; clips: readonly Clip[]; plan: RenderPlan;
   shotName(id: string): string; selectedClip: string; setSelectedClip(id: string): void;
@@ -25,7 +27,7 @@ type Props = {
   normalizeAudio:boolean;setNormalizeAudio(value:boolean):void;subtitleExport():void;
   frame: number; setFrame(frame: number): void; scrub(frame: number): void; seek(frame: number): Promise<void>;
   preview?: { url: string; frame?: number; startFrame?: number; autoplay?: boolean; session?: number }; rendering: string;
-  edit(edit: RevisionEdit, description: string): void;
+  edit(edit: RevisionEdit, description: string, reorderFocus?:ReorderFocus): void;
   render(kind: "preview" | "export" | "handoff", autoplay?: boolean, format?:HandoffFormat): Promise<void>; cancel(): void; busy: boolean; frameTick: number; quality?:Extract<DesktopResponse,{kind:"export"}>; importAudio():void; handoff?:Extract<DesktopResponse,{kind:"handoff"}>;
 };
 
@@ -44,6 +46,7 @@ export function Editor(props: Props) {
   const initialReady=useRef(false);
   const [playerReady,setPlayerReady]=useState(false);
   const [trimDraft, setTrimDraft] = useState<{ id: string; revision: number; start: string; end: string }>();
+  const [moveDraft,setMoveDraft]=useState<{id:string;revision:number;value:string}>();
   const mapping=mapVideoFrame(plan,frame);
   const selected = clips.find(clip=>clip.id===mapping?.span.clipId)??clips.find(clip => clip.id === props.selectedClip) ?? clips[0];
   const selectedSpan=plan.videoSpans.find(span=>span.clipId===selected?.id);
@@ -109,13 +112,23 @@ export function Editor(props: Props) {
       ? "当前剧本已修改，旧剪辑仍可预览和导出，但不是当前剧本的完整成片。" : undefined;
   const markers = useMemo(() => Array.from({ length: 6 }, (_, i) => duration * i / 5), [duration]);
   const adjacentTransition=(id:string)=>plan.transitions.some(item=>item.leftClipId===id||item.rightClipId===id);
-  function canMove(direction:-1|1){const target=selectedIndex+direction;if(selectedIndex<0||target<0||target>=clips.length)return false;const ids=clips.map(clip=>clip.id);[ids[target],ids[selectedIndex]]=[ids[selectedIndex]!,ids[target]!];return plan.transitions.every(item=>ids.indexOf(item.rightClipId)===ids.indexOf(item.leftClipId)+1);}
-  function move(direction: -1 | 1) {
-    const target = selectedIndex + direction;
-    if (!canMove(direction)) return;
-    const ids = clips.map(clip => clip.id);
-    [ids[target], ids[selectedIndex]] = [ids[selectedIndex]!, ids[target]!];
-    props.edit({ type: "reorder", clipIds: ids }, "调整镜头顺序");
+  // Moving a placement is an insertion at its final ordinal, not a swap of
+  // media identities or a change to the scene's authored performance.
+  function orderAt(target:number):string[]|undefined{
+    if(selectedIndex<0||!Number.isSafeInteger(target)||target<0||target>=clips.length||target===selectedIndex)return;
+    const ids=clips.map(clip=>clip.id);const [id]=ids.splice(selectedIndex,1);ids.splice(target,0,id!);
+    if(plan.transitions.every(item=>ids.indexOf(item.rightClipId)===ids.indexOf(item.leftClipId)+1))return ids;
+  }
+  const targetValue=moveDraft?.id===selected?.id&&moveDraft?.revision===snapshot.revision?moveDraft.value:String(selectedIndex+1);
+  const targetOrdinal=targetValue.trim()===""?NaN:Number(targetValue)-1;
+  function moveTo(target:number){
+    const ids=orderAt(target);if(!ids||!selectedSpan)return;
+    video.current?.pause();
+    props.edit({type:"reorder",clipIds:ids},"调整镜头顺序",{
+      clipId:selectedSpan.clipId,offsetFrame:Math.max(0,Math.min(frame-selectedSpan.outputStartFrame,selectedSpan.outputFrames-1)),
+      refreshPreview:mode==="video"&&!props.rendering,
+    });
+    setMoveDraft(undefined);
   }
   return <section className="editor stage-content">
     <div className="stage-head"><div><p className="eyebrow">04 / EDIT</p><h1>剪辑 <span className="subtle">· 整集</span></h1><p>精确帧预览、非破坏性裁切、单步撤销和实际 MP4。</p></div>
@@ -157,8 +170,10 @@ export function Editor(props: Props) {
           <button className="primary" disabled={props.busy || !validTrim} onClick={() => props.edit({
             type: "trim", clipId: selected.id, sourceInTick: Number(start) * frameTick, sourceOutTick: Number(end) * frameTick,
           }, "应用裁切")}>应用裁切</button>
-          <div className="row"><button disabled={props.busy || !canMove(-1)} onClick={() => move(-1)}>← 前移</button>
-            <button disabled={props.busy || !canMove(1)} onClick={() => move(1)}>后移 →</button></div>
+          <div className="row"><button disabled={props.busy||!orderAt(selectedIndex-1)} onClick={()=>moveTo(selectedIndex-1)}>← 前移</button>
+            <button disabled={props.busy||!orderAt(selectedIndex+1)} onClick={()=>moveTo(selectedIndex+1)}>后移 →</button></div>
+          {clips.length>1&&<div className="row wrap"><label className="row">移到第<input aria-label="片段目标序位" type="number" style={{width:68}} min="1" max={clips.length} step="1" value={targetValue} disabled={props.busy} onChange={e=>setMoveDraft({id:selected.id,revision:snapshot.revision,value:e.target.value})}/>位</label>
+            <button disabled={props.busy||!orderAt(targetOrdinal)} onClick={()=>moveTo(targetOrdinal)}>移动到序位</button></div>}
           {selectedSpan&&<RetimePanel clip={selected} span={selectedSpan} rate={plan.frameRate} busy={props.busy||!!props.rendering} blockedByTransition={adjacentTransition(selected.id)} edit={props.edit}/>}
           <DissolvePanel right={selected} left={plan.videoSpans[selectedIndex-1]} frameTick={frameTick} busy={props.busy||!!props.rendering} edit={props.edit}/>
           <details><summary>专业切点操作</summary>
@@ -166,7 +181,7 @@ export function Editor(props: Props) {
             <button disabled={props.busy||adjacentTransition(selected.id)||isRetimed(selected.retime)||!selectedSpan||frame*frameTick<=selectedSpan.timelineStartTick||frame*frameTick>=selectedSpan.timelineEndTick} onClick={()=>props.edit({type:"split",clipId:selected.id,atFrame:frame},"拆分镜头")}>在播放头拆分</button>
             {clips[selectedIndex+1]&&<><label className="field">与下一镜滚动切点（帧）<input type="number" aria-label="滚动切点帧数" value={rollDelta} onChange={e=>setRollDelta(e.target.value)}/></label><button disabled={props.busy||adjacentTransition(selected.id)||adjacentTransition(clips[selectedIndex+1]!.id)||isRetimed(selected.retime)||isRetimed(clips[selectedIndex+1]?.retime)||!Number.isSafeInteger(Number(rollDelta))||!Number(rollDelta)} onClick={()=>props.edit({type:"roll",leftClipId:selected.id,rightClipId:clips[selectedIndex+1]!.id,deltaFrames:Number(rollDelta)},"滚动切点")}>应用滚动切点</button></>}
           </details>
-          <p className="hint">裁切与重排将自动对齐后续镜头，撤销恢复同一份时间线。</p>
+          <p className="hint">重排仅改变成片顺序，原场次、参考与素材不变。源定位字幕及其已应用配音跟随镜头，普通独立音轨保持原时刻；已有叠化不自动拆除。请复核新接缝。裁切或重排均可单步撤销。</p>
         </> : <p className="hint">先在分镜页为镜头采用本地视频。</p>}
       </aside>
     </div>
@@ -187,8 +202,8 @@ export function Editor(props: Props) {
         {!clips.length && <p className="hint">镜头采用后自动生成主轨。</p>}
       </div></div>
       {overlayRecord&&<div className="track-row"><span className="track-title">V2{overlayStale?" !":""}</span><div className="track" data-testid="overlay-track">{overlayRecord.document.clips.filter(clip=>clip.timelineStartTick<plan.totalTicks).map(clip=><button key={clip.id} className={`clip overlay-clip ${selectedOverlay===clip.id?"selected":""}`} data-start-frame={clip.timelineStartTick/frameTick} data-end-frame={clip.timelineEndTick/frameTick} style={{position:"absolute",left:clip.timelineStartTick/plan.totalTicks*100+"%",width:Math.max(0,Math.min(clip.timelineEndTick,plan.totalTicks)-clip.timelineStartTick)/plan.totalTicks*100+"%"}} onClick={()=>{setSelectedOverlay(clip.id);if(!overlayStale&&!props.rendering)locate(clip.timelineStartTick/frameTick);}}><strong>{snapshot.assets.find(asset=>asset.id===clip.assetId)?.name}</strong></button>)}<i className="playhead" style={{left:cursorPct+"%"}}/></div></div>}
-      {snapshot.timeline.tracks.filter(track=>track.kind==="audio").map(track=><div className="track-row" key={track.id}><span className="track-title">A · {track.clips[0]?.audioRole??"audio"}</span><div className="track" data-testid="audio-track">
-        {track.clips.map(clip=><button key={clip.id} className="clip audio-clip" style={{position:"absolute",left:clip.timelineStartTick/plan.totalTicks*100+"%",width:(clip.sourceOutTick-clip.sourceInTick)/plan.totalTicks*100+"%"}} onClick={()=>locate(Math.floor(clip.timelineStartTick/frameTick))}><strong>{snapshot.assets.find(asset=>asset.id===clip.assetId)?.name}</strong></button>)}
+      {snapshot.timeline.tracks.filter(track=>track.kind==="audio").map(track=><div className="track-row" key={track.id}><span className="track-title">A · {track.clips[0]?.audioRole??"audio"}{track.muted&&<small>静音</small>}</span><div className="track" data-testid="audio-track">
+        {track.clips.map(clip=><button key={clip.id} className="clip audio-clip" style={{position:"absolute",left:clip.timelineStartTick/plan.totalTicks*100+"%",width:(clip.sourceOutTick-clip.sourceInTick)/plan.totalTicks*100+"%"}} onClick={()=>locate(Math.floor(clip.timelineStartTick/frameTick))}><strong>{snapshot.assets.find(asset=>asset.id===clip.assetId)?.name}</strong>{(track.muted||clip.muted)&&<small>静音</small>}</button>)}
         <i className="playhead" style={{left:cursorPct+"%"}}/>
       </div></div>)}
     </section>

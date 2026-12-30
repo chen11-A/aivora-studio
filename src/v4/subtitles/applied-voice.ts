@@ -17,12 +17,12 @@ function sameTracks(actual: readonly TimelineTrack[], expected: readonly Timelin
   if (actual.length !== expected.length) return false;
   return expected.every((track) => {
     const current = actual.find((item) => item.id === track.id);
-    if (!current || current.kind !== track.kind || current.clips.length !== track.clips.length) return false;
+    if (!current || current.kind !== track.kind || current.muted !== track.muted || current.clips.length !== track.clips.length) return false;
     return track.clips.every((clip, i) => {
       const a = current.clips[i]!;
       return a.id === clip.id && a.assetId === clip.assetId && a.sourceInTick === clip.sourceInTick &&
         a.sourceOutTick === clip.sourceOutTick && (!compareStart || a.timelineStartTick === clip.timelineStartTick) &&
-        a.audioRole === clip.audioRole && (a.gain ?? 1) === (clip.gain ?? 1) && (a.pan ?? 0) === (clip.pan ?? 0);
+        a.audioRole === clip.audioRole && a.muted === clip.muted && (a.gain ?? 1) === (clip.gain ?? 1) && (a.pan ?? 0) === (clip.pan ?? 0);
     });
   });
 }

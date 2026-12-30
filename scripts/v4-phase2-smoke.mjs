@@ -107,6 +107,38 @@ try{
    await sample.screenshot({path:join(evidence,`stage-${frame}.png`)});
    await assertVideo(frame,frame);evidenceFrames.push(frame);
   }
+  // Real timeline reorder follows the same placement at a nonzero offset.
+  // No new generation, source deletion, or changed director/3D identity.
+  const snap=async()=>(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+  const clipsOf=s=>s.timeline.tracks.find(track=>track.kind==="video").clips;
+  const beforeReorder=await snap(),baseOrder=clipsOf(beforeReorder).map(clip=>clip.id);
+  const [a,b,c,d,e,...rest]=baseOrder,offset=17,originalFrame=2*clipFrames+offset;
+  const stable=s=>clipsOf(s).map(({timelineStartTick,...clip})=>clip).sort((x,y)=>x.id.localeCompare(y.id));
+  await stageButton.click();await locate(originalFrame);await assertStage(originalFrame,offset*frameTick,originalFrame*frameTick);
+  await assertVideo(originalFrame,originalFrame);
+  let lastRevision=beforeReorder.revision;
+  const moveAndCheck=async(button,frame,order)=>{
+   const previous=new Set(await readdir(cache));
+   await page.getByRole("button",{name:button,exact:true}).click();await status("调整镜头顺序完成");
+   await page.waitForFunction(f=>{const image=document.querySelector('img[alt="实际解码预览帧"]');
+    return document.querySelector('[data-testid="current-frame"]')?.getAttribute("data-frame")===String(f)&&image?.complete&&image.naturalWidth===640&&image.getAttribute("data-frame")===String(f);},frame);
+   const next=await snap();assert.equal(next.revision,++lastRevision);assert.deepEqual(clipsOf(next).map(clip=>clip.id),order);
+   assert.deepEqual(stable(next),stable(beforeReorder));assert.deepEqual(next.stage,beforeReorder.stage);assert.deepEqual(next.assets,beforeReorder.assets);
+   assert.deepEqual(next.film,beforeReorder.film);assert.deepEqual(next.production.takeSelections,beforeReorder.production.takeSelections);
+   assert.equal(await page.getByTestId("timeline-clips").locator("button.selected").getAttribute("data-start-frame"),String(frame-offset));
+   const added=(await readdir(cache)).filter(name=>name.endsWith(".png")&&!previous.has(name));
+   assert.equal(added.length,1,"one actual newly settled decoded frame after reorder");
+   assert.equal(decodeMarker(join(cache,added[0])),originalFrame+1);
+  };
+  await moveAndCheck("← 前移",clipFrames+offset,[a,c,b,d,e,...rest]);
+  await moveAndCheck("← 前移",offset,[c,a,b,d,e,...rest]);
+  await page.getByRole("spinbutton",{name:"片段目标序位"}).fill("5");
+  await moveAndCheck("移动到序位",4*clipFrames+offset,[a,b,d,e,c,...rest]);
+  await stageButton.click();await assertStage(4*clipFrames+offset,offset*frameTick,originalFrame*frameTick);
+  await page.screenshot({path:join(evidence,"reorder-focus-stage.png")});
+  for(let i=0;i<3;i++){await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");}
+  const restoredOrder=await snap();assert.deepEqual(restoredOrder.timeline,beforeReorder.timeline);assert.deepEqual(restoredOrder.stage,beforeReorder.stage);
+
   // Editable persisted camera/object keyframes, exact same frame and Undo.
   await stageButton.click();await locate(112);
   await page.getByRole("spinbutton",{name:"3D 对象 X"}).fill("2");
@@ -199,6 +231,6 @@ try{
   await page.getByRole("button",{name:"播放",exact:true}).waitFor();
   const last=Number(await page.getByTestId("current-frame").getAttribute("data-frame"));
   await stageButton.click();await assertStage(last,last%clipFrames*frameTick,last*frameTick);
-  console.log(JSON.stringify({ok:true,frames:1800,evidenceFrames,output,qc:qc.technicalStatus,creative:qc.creativeStatus,lastPresentedFrame:last,rendererKind}));
+  console.log(JSON.stringify({ok:true,frames:1800,evidenceFrames,output,qc:qc.technicalStatus,creative:qc.creativeStatus,lastPresentedFrame:last,rendererKind,reorderFocus:{originalFrame,offsetFrame:offset,adjacentTwice:true,directOneRevision:true,stageBasisUnchanged:true,undoRestored:true}}));
  }finally{await app.close();}
 }finally{await rm(root,{recursive:true,force:true});}

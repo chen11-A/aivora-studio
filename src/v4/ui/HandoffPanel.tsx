@@ -13,7 +13,7 @@ function blocked(props:Props,format:HandoffFormat):string|undefined{
  if(props.blockedSubtitles)return "当前字幕或字幕时序需保留，不支持此可编辑交付。核对字幕后，可导出成片 MP4，或使用本页「多语言可移植交付（字幕与代表音轨分开）」，获取视频母版、各语种 SRT/ASS 和已有独立 WAV 音轨；这是文件交付，不是可编辑原剪辑工程。";
  if(props.blockedOverlay)return "V2 叠加需保留，不支持此可编辑交付。";
  if(plan.transitions.length||plan.videoSpans.some(span=>isRetimed(span.retime)))return "不支持叠化、变速或定格交接。";
- if(plan.dialogueDucking||plan.audioSpans.some(s=>s.gain!==1||(s.pan??0)!==0))return "不支持对白优先、非单位增益或声道平衡交接。";
+ if(plan.dialogueDucking||plan.audioSpans.some(s=>s.gain!==1||(s.pan??0)!==0))return "不支持音轨静音、对白优先、非单位增益或声道平衡的可编辑交接；可使用成片 MP4，或有字幕时使用本页多语言可移植交付。";
  if(plan.audioMode==="mixed"&&plan.videoSpans.some(span=>span.nativeAudio))return "当前画面有参与原声的混音，不支持交接；不会自动静音。";
  if(format==="kdenlive"){
   if(plan.audioMode==="native")return "兼容交付仅支持明确无参与原声的画面与独立声音。";

@@ -1,3 +1,4 @@
+import {copyContinuityPreview} from "./continuity-preview";
 import { finishLocalShutdown } from "./local-shutdown";
 import { bundledSubtitleFontPath } from "./linux-fontconfig";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
@@ -212,10 +213,10 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       response=await send({...request,format,outputPath:join(selected.filePaths[0],`AIVORA-${compatible?"KDENLIVE":"OTIO"}-${randomUUID()}`)});
       break;
     }
-    case "stageGuide":case "observe":case "portableDelivery":{
-      const selected=await dialog.showOpenDialog(win,{title:request.kind==="stageGuide"?"选择本地 3D 指导片的输出父目录":request.kind==="portableDelivery"?"选择多语言交付包的父目录":"选择实际观察证据的输出父目录",properties:["openDirectory"]});
+    case "stageGuide":case "observe":case "portableDelivery":case "continuityReference":{
+      const selected=await dialog.showOpenDialog(win,{title:request.kind==="stageGuide"?"选择本地 3D 指导片的输出父目录":request.kind==="portableDelivery"?"选择多语言交付包的父目录":request.kind==="continuityReference"?"选择前镜末帧参照输出父目录":"选择实际观察证据的输出父目录",properties:["openDirectory"]});
       if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
-      response=await send({...request,outputPath:join(selected.filePaths[0],`${request.kind==="stageGuide"?"AIVORA-3D-guide":request.kind==="portableDelivery"?"AIVORA-delivery":"AIVORA-observation"}-${randomUUID()}`)});
+      response=await send({...request,outputPath:join(selected.filePaths[0],`${request.kind==="stageGuide"?"AIVORA-3D-guide":request.kind==="portableDelivery"?"AIVORA-delivery":request.kind==="continuityReference"?"AIVORA-continuity":"AIVORA-observation"}-${randomUUID()}`)});
       break;
     }
     case "referenceSheet":{
@@ -223,13 +224,13 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       if(selected.canceled||!selected.filePath)return {kind:"cancelled"};
       response=await send({...request,outputPath:selected.filePath});break;
     }
-    case "referenceInspect":response=await send(request);break;
+    case "referenceInspect":case "continuityCheck":response=await send(request);break;
     case "inspectVfr":{
       const selected=await dialog.showOpenDialog(win,{title:"检查原始视频的时间戳（不导入、不修改）",properties:["openFile"],filters:[{name:"视频",extensions:["mp4","mov","mkv","webm","avi","m4v"]}]});
       if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
       response=await send({...request,sourcePath:selected.filePaths[0]});break;
     }
-    case "normalizeVfr":case "storySegments":case "approveStorySegments":case "previewOutlineRequest":case "previewDirectorRequest":case "recordHumanObservation":case "listObservations":case "listSpeechReview":case "suggestSpeechReview":
+    case "normalizeVfr":case "storySegments":case "approveStorySegments":case "previewOutlineRequest":case "dispatchOutlineChunk":case "cancelOutlineChunk":case "confirmOutlineCandidate":case "previewDirectorRequest":case "dispatchDirectorCandidate":case "cancelDirectorCandidate":case "recordHumanObservation":case "listObservations":case "listSpeechReview":case "suggestSpeechReview":
       response=await send(request);break;
     case "prepareBatch":case "authorizeBatch":
       response=await send(request);break;
@@ -250,6 +251,15 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   } else if (response.kind === "closed") {
     activeDirectory = undefined;activeProjectId=undefined;localComfyReview=undefined;
     invalidatePreviews();
+  } else if(response.kind==="continuityReference"){
+    const {path,...rest}=response,cache=join(previewRoot,randomUUID()+".png");
+    await copyContinuityPreview(path,cache,response.receipt.png);
+    return {...rest,url:publishPreview(cache,"image/png")};
+  } else if(response.kind==="continuityCheck"&&response.status==="current"){
+    const {path,png,...rest}=response,cache=join(previewRoot,randomUUID()+".png");
+    try{await copyContinuityPreview(path,cache,png);}
+    catch{return {...rest,status:"damaged"};}
+    return {...rest,url:publishPreview(cache,"image/png")};
   } else if(response.kind==="stageGuide"||response.kind==="observation"||response.kind==="referenceSheet"){
     const {path,...rest}=response;const cache=join(previewRoot,randomUUID()+(response.kind==="stageGuide"?".mp4":response.kind==="referenceSheet"?".png":".jpg"));
     await copyFile(path,cache);

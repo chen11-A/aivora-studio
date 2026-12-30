@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ProjectSnapshot } from "../core";
 import { canonicalJson } from "../core/json";
-import { currentDirectorProposal, currentAssetCandidates } from "../film";
+import { currentDirectorProposal, currentAssetCandidates, plannedReferenceIds } from "../film";
 import type { ProductionJob, ShotJobRequest } from "./types";
 
 export type BatchReview = { projectId: string; revision: number; digest: string; jobs: ShotJobRequest[]; funding: "unverified"; canDispatch: false };
@@ -18,8 +18,10 @@ export function prepareBatchReview<T>(snapshot: ProjectSnapshot<T>, shotIds: rea
   const jobs = proposal.shots.filter(shot => ids.has(shot.id)).map(shot => {
     if (snapshot.production.takeSelections.some(item => item.shotId === shot.id && item.locked)) throw new Error("批次包含已锁定镜头。");
     if (snapshot.scenes.find(scene => scene.id === shot.sceneId)?.episodeId !== snapshot.production.activeEpisodeId) throw new Error("批次包含其他分集镜头。");
+    const planned=plannedReferenceIds(proposal,shot.id);
+    if(planned?.some(id=>!references.some(candidate=>candidate.id===id)))throw Error("计划选中的参考版本已变化，请重新审查；不会自动替换参考。");
     const basis = { shotId: shot.id, scriptRevision: snapshot.film.scriptRevision, outlineId: outline.id,
-      proposalId: proposal.id, referenceCandidateIds: references.filter(candidate => shot.referenceEntityIds.includes(candidate.entityId)).map(candidate => candidate.id) };
+      proposalId: proposal.id, referenceCandidateIds: planned?[...planned]:references.filter(candidate => shot.referenceEntityIds.includes(candidate.entityId)).map(candidate => candidate.id) };
     const id = `review-${digest({ projectId: snapshot.project.id, revision: snapshot.revision, basis })}`;
     return { id, ...basis };
   });

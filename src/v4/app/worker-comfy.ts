@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile,stat } from "node:fs/promises";
 import { basename,isAbsolute } from "node:path";
 import type { ProjectRepository } from "../core";
-import { currentDirectorProposal } from "../film";
+import { currentDirectorProposal, referenceLabel } from "../film";
 import { compileTimeline } from "../timeline";
 import type { TimelineDocument } from "../timeline";
 import type { MediaTools } from "../media";
@@ -82,7 +82,12 @@ export class WorkerComfy {
    const review:ComfyReview={projectId:after.project.id,revision:after.revision,requestId:job.id,origin:instance.origin,shotId:shot.id,shotTitle:shot.title,
     durationTick:shot.durationTick,workflowName:selection.view.name,workflowJson:job.workflowJson,workflowSha256:sha256(job.workflowJson),status:"metadata-only",
     guide:preparedControlReview(job),
-    bindings:job.bindings.map(b=>({nodeId:b.nodeId,role:b.role,assetId:b.assetId,sha256:b.sha256,name:after.assets.find(a=>a.id===b.assetId)?.name??b.assetId}))};
+    bindings:job.bindings.map(b=>{
+      const candidateId=request.referenceSlots.find(s=>s.nodeId===b.nodeId)?.candidateId;
+      const candidate=after.film.candidates.find(c=>c.id===candidateId&&c.assetId===b.assetId);
+      if(b.role==="reference-image"&&!candidate)throw Error("已审查参考图槽位与候选不符。");
+      return {nodeId:b.nodeId,role:b.role,assetId:b.assetId,sha256:b.sha256,name:candidate?referenceLabel(after.film,after.assets,candidate):after.assets.find(a=>a.id===b.assetId)?.name??b.assetId};
+    })};
    this.prepared={review,job};this.selected=undefined;return {kind:"comfyPrepared",review};
   }
   const ledger=this.ledger();

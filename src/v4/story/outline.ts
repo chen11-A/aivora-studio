@@ -21,6 +21,9 @@ export interface OutlineRequestData {
   sourceText: string;
   episodes: ProjectEpisode[];
   knownEntities: FilmEntity[];
+  /** Sequential candidate context only, not a claim of final user confirmation. */
+  continuationScene?: ProjectScene;
+  provisionalCatalog?: boolean;
 }
 export interface OutlineRequest {
   requestId: string;
@@ -46,6 +49,8 @@ export interface DecodedOutlineChunk {
 export function compileOutlineRequest(approved: ApprovedSegmentation, chunkId: string, options: {
   episodes: readonly ProjectEpisode[];
   knownEntities?: readonly FilmEntity[];
+  continuationScene?: ProjectScene;
+  provisionalCatalog?: boolean;
   maxOutputTokens: number;
 }): OutlineRequest {
   assertApproved(approved);
@@ -54,17 +59,19 @@ export function compileOutlineRequest(approved: ApprovedSegmentation, chunkId: s
   if (!Number.isSafeInteger(options.maxOutputTokens) || options.maxOutputTokens <= 0 ||
       !options.episodes.length) throw new Error("需要明确的分集和模型输出预算。");
   const data = detached({ scope: approved.scope, chunk, sourceText: approved.text.slice(chunk.start, chunk.end),
-    episodes: [...options.episodes], knownEntities: [...(options.knownEntities ?? [])] });
+    episodes: [...options.episodes], knownEntities: [...(options.knownEntities ?? [])],
+    continuationScene: options.continuationScene, provisionalCatalog: options.provisionalCatalog });
   byId(data.episodes, "分集");
   byId(data.knownEntities, "已确认身份");
   const schema = transportSchema(outlineResponseSchema);
   const requestId = storyDigest([data, schema, options.maxOutputTokens, STORY_RULES]);
   const prompt = [
     ...STORY_RULES,
+    ...(data.provisionalCatalog ? ["knownEntities 是前序已校验的暂定身份目录，尚未人工确认；沿用精确 ID。若同一场次延续，依据 continuationScene 沿用其 ID 和属性，勿猜测换场或合并不同身份。"] : []),
     "输出 schema 中的 JSON，对 scope 精确回显，不要添加其他字段。来源是下方 JSON 的 sourceText 字符串，不是其转义后的表示。",
     canonicalJson({ requestId, scriptRevision: data.scope.scriptRevision, sourceHash: data.scope.sourceHash,
       chunkId: chunk.id, sourceStart: chunk.start, sourceEnd: chunk.end, headingHint: chunk.headingHint,
-      episodes: data.episodes, knownEntities: data.knownEntities, sourceText: data.sourceText }),
+      episodes: data.episodes, knownEntities: data.knownEntities, continuationScene: data.continuationScene, provisionalCatalog: data.provisionalCatalog, sourceText: data.sourceText }),
   ].join("\n");
   return { requestId, data, job: { task: "director", prompt, schema, maxOutputTokens: options.maxOutputTokens } };
 }

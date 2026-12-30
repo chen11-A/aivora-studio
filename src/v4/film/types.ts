@@ -52,11 +52,32 @@ export interface DirectorShot {
   referenceEntityIds: string[];
 }
 
+/** Immutable offered reference metadata, not uploaded or consumed image evidence. */
+export interface DirectorReferenceEvidence {
+  candidateId: string;
+  entityId: string;
+  assetId: string;
+  sha256: string;
+  role: string;
+  variantId?: string;
+}
+export interface DirectorPlanReview {
+  /** Original structured candidate; human duration edits preserve its guidance, not its exact plan. */
+  sourceProposalId: string;
+  preparedRequestId: string;
+  referenceDigest: string;
+  references: DirectorReferenceEvidence[];
+  shotReferences: { shotId: string; referenceCandidateIds: string[] }[];
+  proposedExpansions: { beatId: string; kind: "establish-space" | "reaction" | "camera" | "performance"; description: string }[];
+}
+
 export interface DirectorProposal {
   id: string;
   scriptRevision: string;
   outlineId: string;
   shots: DirectorShot[];
+  /** Optional planned guidance only; old/manual plans have no structured review. */
+  review?: DirectorPlanReview;
 }
 
 export interface FilmVariant {

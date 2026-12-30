@@ -101,6 +101,30 @@ try{
  const selects=page.getByRole("combobox",{name:/采用视频/});assert.equal(await selects.count(),2);
  await selects.nth(0).selectOption({label:"silent-a.mp4"});await status("采用镜头完成");
  await selects.nth(1).selectOption({label:"silent-b.mp4"});await status("采用镜头完成");
+ // F06 native entry: the actual adopted preceding shot ends at marker
+ // frame 39. Save and explicitly verify its current base-picture reference.
+ const priorSnapshot=await snap(),tailParent=join(root,"tail-reference");await mkdir(tailParent);
+ const targetCard=page.locator(".shot-groups .shot-card").nth(1);
+ await targetCard.locator("details.take-panel").first().locator("summary").first().click();
+ await choose([tailParent]);await targetCard.getByRole("button",{name:"保存已采用前镜的实际末帧参照"}).click();
+ const tailView=targetCard.getByTestId("continuity-reference");
+ await tailView.getByText("当前参照 · 已核对文件",{exact:true}).waitFor();
+ await page.waitForFunction(()=>{const img=document.querySelector('img[alt="实际采用前镜末帧参照"]');return img?.complete&&img.naturalWidth===640;});
+ const tailDir=join(tailParent,(await readdir(tailParent))[0]);
+ const tail=JSON.parse(await readFile(join(tailDir,"manifest.json"),"utf8"));
+ assert.equal(tail.source.index,39);assert.equal(tail.basis.displayFrame,39);
+ assert.equal(tail.basis.previous.takeId,priorSnapshot.timeline.tracks.find(t=>t.kind==="video").clips[0].takeId);
+ assert.equal(tail.png.sha256,await fileSha(join(tailDir,"tail.png")));
+ assert.deepEqual(frameIds(join(tailDir,"tail.png")),[39]);
+ const priorPreview=await tailView.getByRole("img",{name:"实际采用前镜末帧参照"}).getAttribute("src");
+ await tailView.getByRole("button",{name:"重新核对已保存参照"}).click();
+ await page.waitForFunction(()=>[...document.querySelectorAll("[data-testid=continuity-reference] button")].some(button=>button.textContent==="重新核对已保存参照"&&!button.disabled));
+ assert.equal(await tailView.getByText("当前参照 · 已核对文件",{exact:true}).count(),1);
+ assert.equal(await tailView.locator("..").getByRole("alert").count(),0);
+ const refreshedPreview=await tailView.getByRole("img",{name:"实际采用前镜末帧参照"}).getAttribute("src");
+ assert.ok(refreshedPreview&&refreshedPreview!==priorPreview,"重核必须发布新校验的私有预览复制件");
+ assert.deepEqual(await snap(),priorSnapshot);
+ await page.screenshot({path:join(evidence,"v4-continuity-reference.png")});
  await stage("剪辑");assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),2);
  const locate=async frame=>{const code=page.getByRole("textbox",{name:"主时间码（非丢帧）"});await code.fill(tc(frame));await code.press("Enter");await page.waitForFunction(f=>document.querySelector('[data-testid="current-frame"]')?.getAttribute("data-frame")===String(f),frame);};
  const trim=async frame=>{await locate(frame);await page.getByRole("spinbutton",{name:"源起点帧"}).fill("4");await page.getByRole("spinbutton",{name:"源终点帧"}).fill("36");
@@ -125,6 +149,42 @@ try{
   await page.getByRole("spinbutton",{name:"音频音量倍率"}).fill("1");
   await page.getByRole("button",{name:"添加到当前播放头"}).click();await status("添加独立音频完成");};
  await addAudio("voice-24k.wav","dialogue",4);await addAudio("amb-48k.wav","ambience",10);
+ // Exercise actual ordinary mix controls and PCM consequence before the
+ // handoff tests. No production UI/IPC is mocked; only the save chooser.
+ const mixStart=await snap(),voiceTrack=mixStart.timeline.tracks.find(t=>t.kind==="audio"&&t.clips[0].audioRole==="dialogue");
+ const ambTrack=mixStart.timeline.tracks.find(t=>t.kind==="audio"&&t.clips[0].audioRole==="ambience");
+ assert.ok(voiceTrack&&ambTrack);const voiceClip=voiceTrack.clips[0];
+ const mixTrack=()=>page.locator(`[data-track-id="${voiceTrack.id}"]`),mixClip=()=>mixTrack().locator(`[data-clip-id="${voiceClip.id}"]`);
+ const gainInput=()=>mixClip().getByRole("spinbutton",{name:`片段音量倍率 ${voiceClip.id}`});
+ const clipMute=()=>mixClip().getByRole("button",{name:`片段静音 ${voiceClip.id}`});
+ const trackMute=()=>mixTrack().getByRole("button",{name:`整轨静音 ${voiceTrack.id}`});
+ const savedTrack=async()=>(await snap()).timeline.tracks.find(t=>t.id===voiceTrack.id);
+ const setGain=async value=>{await gainInput().fill(String(value));await mixClip().getByRole("button",{name:"应用音量",exact:true}).click();await status("修改独立音频音量完成");assert.equal((await savedTrack()).clips[0].gain,value);};
+ await setGain(.375);assert.equal(await send.isEnabled(),false);assert.match(await blocked.textContent(),/音轨静音.*非单位增益/);
+ await clipMute().click();await status("静音独立音频片段完成");
+ await trackMute().click();await status("静音整条独立音轨完成");
+ const mutedSnapshot=await snap(),mutedTrack=await savedTrack();assert.equal(mutedTrack.muted,true);assert.equal(mutedTrack.clips[0].muted,true);assert.equal(mutedTrack.clips[0].gain,.375);
+ assert.deepEqual(mutedSnapshot.timeline.tracks.find(t=>t.id===ambTrack.id),ambTrack);
+ const mutedMovie=join(root,"actual-muted-mix.mp4");
+ await app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath});},mutedMovie);
+ await page.getByRole("button",{name:"导出 MP4",exact:true}).click();await status("MP4 已导出");
+ const mutedPcm=decode(mutedMovie),peak=(lo,hi)=>{let p=0;for(let i=lo*8;i<hi*8;i+=4)p=Math.max(p,Math.abs(mutedPcm.readFloatLE(i)));return p;};
+ // Voice-only window is silent; independent ambience still plays exactly
+ // on its original later placement. AAC only has a tolerance check here.
+ const mutedVoicePeak=peak(8000,12000),audibleAmbiencePeak=peak(65000,70000);
+ assert.ok(mutedVoicePeak<.001&&audibleAmbiencePeak>.02);
+ assert.deepEqual(await snap(),mutedSnapshot);
+ await page.getByRole("button",{name:"关闭工程",exact:true}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
+ await page.getByRole("button",{name:"重新打开",exact:true}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();await stage("剪辑");
+ assert.deepEqual(await snap(),mutedSnapshot);
+ await audioPanel.click();await panel.locator("summary").click();
+ assert.equal(await trackMute().getAttribute("aria-pressed"),"true");assert.equal(await clipMute().getAttribute("aria-pressed"),"true");assert.equal(await gainInput().inputValue(),"0.375");
+ await trackMute().click();await status("恢复独立音轨完成");
+ assert.equal((await savedTrack()).muted,undefined);assert.equal((await savedTrack()).clips[0].muted,true);
+ await clipMute().click();await status("恢复独立音频片段完成");assert.equal((await savedTrack()).clips[0].muted,undefined);assert.equal((await savedTrack()).clips[0].gain,.375);
+ await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");assert.equal((await savedTrack()).clips[0].muted,true);
+ await page.getByRole("button",{name:"重做",exact:true}).click();await status("重做完成");assert.equal((await savedTrack()).clips[0].muted,undefined);
+ await setGain(1);assert.deepEqual((await snap()).timeline,mixStart.timeline);assert.equal(await blocked.count(),0);
  const before=await snap();assert.equal(before.timeline.audioMode,"mixed");
  assert.deepEqual(before.timeline.tracks.find(t=>t.kind==="video").clips.map(c=>c.audio.participation),["mute","replace"]);
  const audioTracks=before.timeline.tracks.filter(t=>t.kind==="audio");assert.equal(audioTracks.length,2);
@@ -232,9 +292,9 @@ try{
  assert.deepEqual(await Promise.all(senderPaths.map(fileSha)),senderHashes);
  await receipt.scrollIntoViewIfNeeded();await page.screenshot({path:join(evidence,"handoff-historical-and-subtitle-block.png")});
  await writeFile(join(evidence,"result.json"),JSON.stringify({ok:true,nativeWindow:true,ordinary,compat,originalPackageIdentical:true,actualIds,samples,
-  audioPlacements,stemHashes:[...stems].map(([trackId,b])=>({trackId,sha256:sha(b)})),portableMasterSha256:sha(decode(master)),actualStemMixEquality:true,
+  audioPlacements,stemHashes:[...stems].map(([trackId,b])=>({trackId,sha256:sha(b)})),portableMasterSha256:sha(decode(master)),actualStemMixEquality:true,ordinaryAudioMixControls:{mutedVoicePeak,audibleAmbiencePeak,undoReopen:true},
   cancellation:{firstStemBytes:witness.firstStemBytes,clean:true},unsupportedSourceRejected:true,subtitleBlock:true,historicalReceipt:true,sourceUnchanged:true,providerGeneration:false},null,2));
- console.log(JSON.stringify({ok:true,nativeWindow:true,actualFrames:actualIds.length,samples,actualStemMixEquality:true,cancelled:true,history:true,providerGeneration:false}));
+ console.log(JSON.stringify({ok:true,nativeWindow:true,actualFrames:actualIds.length,samples,actualStemMixEquality:true,ordinaryAudioMixControls:true,cancelled:true,history:true,providerGeneration:false}));
 } catch(error){
  if(page)await page.screenshot({path:join(evidence,"handoff-failure.png"),timeout:5000}).catch(()=>undefined);
  throw error;

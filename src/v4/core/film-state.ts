@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AssetCandidate, FilmCommand, FilmOutline, FilmState, FilmVariant, ScriptSource } from "../film/types";
-import { byId, currentOutline, validateDirectorProposal, validateFilmOutline } from "../film/validation";
+import type { AssetCandidate, DirectorProposal, FilmCommand, FilmOutline, FilmState, FilmVariant, ScriptSource } from "../film/types";
+import { byId, currentOutline, plannedReferencesCurrent, validateDirectorProposal, validateFilmOutline } from "../film/validation";
 import { canonicalJson, detached } from "./json";
 import type { ProjectContent, ProjectScene, ProjectShot } from "./types";
 
@@ -83,6 +83,24 @@ export function validateFilmState<T>(content: ProjectContent<T>): void {
   for (const variant of byId(film.variants, "资产变体").values()) validateVariant(film, variant);
   const candidates = byId(film.candidates, "参考候选");
   for (const candidate of candidates.values()) validateCandidate(content, candidate);
+  for (const proposal of proposals.values()) {
+    const review=proposal.review;
+    if(!review)continue;
+    if(digest(canonicalJson(review.references))!==review.referenceDigest)throw Error("导演审查参考目录摘要不一致。");
+    for(const ref of review.references){
+      const candidate=candidates.get(ref.candidateId),asset=content.assets.find(item=>item.id===ref.assetId);
+      if(!candidate||candidate.entityId!==ref.entityId||candidate.assetId!==ref.assetId||candidate.role!==ref.role||
+        candidate.variantId!==ref.variantId||candidate.outlineId!==proposal.outlineId||candidate.scriptRevision!==proposal.scriptRevision||
+        !asset||asset.kind!=="image"||asset.sha256!==ref.sha256)throw Error("导演审查参考与原始候选或素材摘要不一致。");
+    }
+    if(review.sourceProposalId!==proposal.id){
+      const source=proposals.get(review.sourceProposalId);
+      const unchanged=(entry:DirectorProposal)=>entry.shots.map(({durationTick:_duration,...shot})=>shot);
+      if(!source?.review||source.review.sourceProposalId!==source.id||source.outlineId!==proposal.outlineId||
+        source.scriptRevision!==proposal.scriptRevision||canonicalJson(source.review)!==canonicalJson(review)||
+        canonicalJson(unchanged(source))!==canonicalJson(unchanged(proposal)))throw Error("人工调整计划的审查来源不一致。");
+    }
+  }
   if (!Array.isArray(film.adoptions)) throw new Error("参考采用记录无效。");
   const slots = new Set<string>();
   for (const adoption of film.adoptions) {
@@ -176,6 +194,7 @@ export function applyFilmCommand<T>(content: ProjectContent<T>, command: FilmCom
       if (!proposal) throw new Error("导演提案不存在。");
       validateDirectorProposal(currentOutline(film), proposal);
       if (film.adoptedProposalId === proposal.id) return false;
+      if(!plannedReferencesCurrent(film,proposal))throw Error("计划选中的参考版本已变化，请重新审查候选；不会自动替换参考。");
       for (const shot of proposal.shots) mergeShot(content.shots, shot);
       film.adoptedProposalId = proposal.id;
       // The proposal defines order. Old shots and media remain addressable, timeline is not rewritten.

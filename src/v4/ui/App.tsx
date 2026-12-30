@@ -7,7 +7,7 @@ import {StoryReview} from "./StoryReview";
 import {ProviderSettings} from "./ProviderSettings";
 import {TakePanel,BatchPanel} from "./TakePanel";
 import {ShotGroupPanel} from "./ShotGroupPanel";
-import { Editor } from "./Editor";
+import { Editor, type ReorderFocus } from "./Editor";
 import { OutlinePanel } from "./OutlinePanel";
 import { FilmAssets } from "./FilmAssets";
 import { DirectorPanel, type AnimaticPreview } from "./DirectorPanel";
@@ -16,6 +16,7 @@ import { acceptsFrame, acceptsRender } from "./render-identity";
 
 const stages = ["剧本", "角色场景", "分镜", "剪辑"] as const;
 type Project = { directory: string; snapshot: Snapshot };
+type PendingReorderFocus=ReorderFocus&{ticket:number};
 type Preview = { url: string; revision: number; frame?: number; startFrame?: number; autoplay?: boolean; session?: number; subtitleNotes?:string[]; };
 const subtitleNote=(notes?:readonly string[])=>notes?.length?" · "+notes.join("；"):"";
 const describeError = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -63,7 +64,7 @@ export function App() {
   const videoClips = timeline?.tracks.find((item) => item.kind === "video")?.clips ?? [];
   const shotName = (id: string) => snapshot?.shots.find((shot) => shot.id === (videoClips.find(clip=>clip.id===id)?.shotId??id))?.title ?? id;
 
-  function applyProject(response: Extract<DesktopResponse, { kind: "project" }>, submitted?: DesktopRequest) {
+  function applyProject(response: Extract<DesktopResponse, { kind: "project" }>, submitted?: DesktopRequest, focus?:PendingReorderFocus) {
     const next = { directory: response.directory, snapshot: response.snapshot };
     const previous = latest.current;
     if (previous?.directory === next.directory && previous.snapshot.revision > next.snapshot.revision) return;
@@ -89,16 +90,26 @@ export function App() {
       setStage(0);
     }
     if (!previous || previous.directory !== next.directory || previous.snapshot.revision !== next.snapshot.revision) {
+      const nextPlan = compileTimeline(next.snapshot.timeline);
+      // Only an explicit successful UI reorder may follow the moved placement.
+      // A more recent user seek/scrub owns the playhead, even if IPC was delayed.
+      const moved=focus&&submitted?.kind==="edit"&&submitted.edit.type==="reorder"&&!switched&&!episodeSwitched&&
+        previous?.snapshot.revision===submitted.revision&&focus.ticket===frameRequest.current
+        ?nextPlan.videoSpans.find(span=>span.clipId===focus.clipId):undefined;
       frameRequest.current += 1;
       movieCache.current = undefined;
       setPreview(undefined);
       setAnimatic(undefined);
-      const nextPlan = compileTimeline(next.snapshot.timeline);
+      if(moved&&focus){
+        const nextFrame=moved.outputStartFrame+Math.min(focus.offsetFrame,moved.outputFrames-1);
+        setSelectedClip(moved.clipId);setFrame(nextFrame);
+        return focus.refreshPreview?nextFrame:undefined;
+      }
       setFrame((frame) => Math.max(0, Math.min(frame, nextPlan.totalFrames - 1)));
     }
   }
 
-  async function act(message: DesktopRequest, description: string) {
+  async function act(message: DesktopRequest, description: string, focus?:PendingReorderFocus) {
     if (actionLock.current) return;
     actionLock.current = true;
     setActivity(description);
@@ -106,8 +117,9 @@ export function App() {
     try {
       const response = await window.aivoraV4.request(message);
       if (response.kind === "project") {
-        applyProject(response, message);
+        const movedFrame=applyProject(response,message,focus);
         setStatus(`${description}完成 · 修订 ${response.snapshot.revision}${response.lastProjectWarning?" · "+response.lastProjectWarning:""}`);
+        if(movedFrame!==undefined)void seek(movedFrame,true);
       } else if (response.kind === "closed") {
         latest.current = undefined;
         ++frameRequest.current;
@@ -136,10 +148,11 @@ export function App() {
     }
   }
 
-  function edit(command: RevisionEdit, description: string) {
+  function edit(command: RevisionEdit, description: string, focus?:ReorderFocus) {
     if (!latest.current) return;
     void act({ kind: "edit", projectId: latest.current.snapshot.project.id, revision: latest.current.snapshot.revision,
-      operationId: crypto.randomUUID(), edit: command }, description);
+      operationId: crypto.randomUUID(), edit: command }, description,
+      command.type==="reorder"&&focus?{...focus,ticket:frameRequest.current}:undefined);
   }
 
   function openOrClose(kind: "open" | "close" | "reopen", description: string) {
@@ -148,7 +161,7 @@ export function App() {
     void act({ kind }, description);
   }
 
-  async function seek(nextFrame: number) {
+  async function seek(nextFrame: number, retainEditStatus=false) {
     const at = latest.current;
     if (!at || !plan?.totalFrames) return;
     const clamped = Math.max(0, Math.min(nextFrame, plan.totalFrames - 1));
@@ -160,11 +173,13 @@ export function App() {
       const result = await window.aivoraV4.request({ kind: "frame", projectId: at.snapshot.project.id, revision: at.snapshot.revision, frame: clamped });
       if (result.kind !== "frame" || !acceptsFrame(latest.current?.snapshot, result, ticket, frameRequest.current)) return;
       setPreview({ url: result.url, revision: result.revision, frame: result.frame });
-      setStatus(`实际解码帧 ${result.frame + 1} · 修订 ${result.revision}${subtitleNote(result.subtitleNotes)}`);
+      const notes=subtitleNote(result.subtitleNotes);
+      if(retainEditStatus){if(notes)setStatus(current=>current+notes);}
+      else setStatus(`实际解码帧 ${result.frame + 1} · 修订 ${result.revision}${notes}`);
     } catch (error) {
       if (ticket !== frameRequest.current) return;
       setFailed(true);
-      setStatus(describeError(error));
+      setStatus(retainEditStatus?`镜头顺序已保存，但实际帧预览未完成：${describeError(error)}`:describeError(error));
     }
   }
 
@@ -280,7 +295,7 @@ export function App() {
             <div className="row between wrap"><button disabled={!!activity} onClick={() => { if (script === snapshot.project.scriptText || window.confirm("未保存的剧本将由导入文本替换，继续？")) void act({ kind: "importScript", projectId: snapshot.project.id, revision: snapshot.revision }, "导入剧本"); }}>导入 TXT / MD</button><small>{script.length} 字 · {script === snapshot.project.scriptText ? "已保存" : "未应用"}</small>
               <button className="primary" disabled={!!activity || script === snapshot.project.scriptText} onClick={() => edit({ type: "editScript", scriptText: script }, "保存剧本")}>保存剧本</button></div>
           </div>
-          <StoryReview snapshot={snapshot} busy={!!activity||script!==snapshot.project.scriptText}/>
+          <StoryReview snapshot={snapshot} busy={!!activity||script!==snapshot.project.scriptText} onProject={response=>{if(latest.current?.snapshot.project.id===response.snapshot.project.id)applyProject(response);}}/>
           {!!snapshot.project.scriptText.trim() && <OutlinePanel key={snapshot.project.id + ":" + snapshot.film.scriptRevision + ":" + (snapshot.film.outline?.id ?? "")} snapshot={snapshot} busy={!!activity || script !== snapshot.project.scriptText} edit={edit} />}
         </section> : stage === 1 ? <section className="stage-content">
           <div className="stage-head"><div><p className="eyebrow">02 / ASSETS</p><h1>角色场景</h1><p>采用角色、场景及道具参考，再导入真实视频。原始素材保持不变。</p></div>
@@ -305,7 +320,7 @@ export function App() {
         </section> : stage === 2 ? <section className="stage-content">
           <div className="stage-head"><div><p className="eyebrow">03 / SHOTS</p><h1>分镜</h1><p>为每个镜头选择一个已导入的视频，形成连续主画面轨。</p></div>
             <button className="primary" onClick={() => setStage(3)}>剪辑 →</button></div>
-          <DirectorPanel snapshot={snapshot} busy={!!activity} edit={edit} preview={animatic?.revision === snapshot.revision ? animatic : undefined} rendering={rendering} renderAnimatic={voices => void makeAnimatic(voices)} importGuideAudio={()=>void act({kind:"import",projectId:snapshot.project.id,revision:snapshot.revision,mediaKind:"audio"},"导入临时对白音频")} cancel={() => void window.aivoraV4.request({kind:"cancelRender"})} onEditing={() => setStage(3)} />
+          <DirectorPanel snapshot={snapshot} busy={!!activity} onProject={response=>{if(latest.current?.snapshot.project.id===response.snapshot.project.id&&latest.current.snapshot.revision<=response.snapshot.revision)applyProject(response);}} edit={edit} preview={animatic?.revision === snapshot.revision ? animatic : undefined} rendering={rendering} renderAnimatic={voices => void makeAnimatic(voices)} importGuideAudio={()=>void act({kind:"import",projectId:snapshot.project.id,revision:snapshot.revision,mediaKind:"audio"},"导入临时对白音频")} cancel={() => void window.aivoraV4.request({kind:"cancelRender"})} onEditing={() => setStage(3)} />
           {adoptedProposal && videoClips.some(clip => !visibleShots.some(shot => shot.id === clip.id)) && <p className="hint" role="alert">剪辑仍保留以前采用的视频，当前导演计划不会自动删除或替换已有素材。请在剪辑页核对实际成片。</p>}
           <ShotGroupPanel key={`${snapshot.project.id}:${snapshot.revision}`} snapshot={snapshot} busy={!!activity} edit={edit}/>
           <BatchPanel snapshot={snapshot} shotIds={visibleShots.map(shot=>shot.id)} busy={!!activity}/>

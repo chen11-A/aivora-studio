@@ -5,7 +5,7 @@ import {
   type ProjectRepository, type ProjectAsset, type ProjectCommand,
 } from "../core";
 import {
-  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setAudioPan, setDialogueDucking, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
+  compileTimeline, reorderVideoClips, trimClip, splitVideoClip, rollVideoCut, appendAudioClip, moveAudioClip, setDialogueDucking, setVideoAudio, setVideoRetime, setVideoTransition, isRetimed, type TimelineDocument,
 } from "../timeline";
 import { ExactFramePreviewCache, exportMp4, probeMedia, type MediaTools } from "../media";
 import { prepareBatchReview } from "../production/batch-review";
@@ -16,7 +16,7 @@ import {WorkerExtras,isExtraRequest} from "./worker-extras";
 import {WorkerComfy,isComfyRequest} from "./worker-comfy";
 import type {ExtraWorkerRequest} from "./extra-contracts";
 import {validateShotGroup} from "./shot-group";
-import { adoptedTimeline,asMixed,localTake,checkGuidedAudio } from "./worker-edits";
+import { adoptedTimeline,asMixed,localTake,checkGuidedAudio,manualReferenceCandidate,editIndependentAudioMix } from "./worker-edits";
 import { compileSubtitles, compileVoiceTracks, editPictureWithSubtitleVoices, withoutAppliedSubtitleVoices, exportSrt, isSubtitleVoiceTrack } from "../subtitles";
 import { exportHandoff } from "./handoff";
 import { inspectOutput } from "../qc";
@@ -148,13 +148,9 @@ async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): P
       command = { type: "addDirectorProposal", proposal };
       break;
     }
-    case "addAssetCandidate": {
-      const outline = snapshot.film.outline;
-      if (!outline || outline.scriptRevision !== snapshot.film.scriptRevision) throw new Error("请确认当前剧本的故事节拍。");
-      if (!snapshot.assets.some(asset => asset.id === edit.assetId && asset.kind === "image")) throw new Error("请选择导入的参考图片。");
-      command = { type: "addAssetCandidate", candidate: { id: randomUUID(), entityId: edit.entityId, assetId: edit.assetId, scriptRevision: snapshot.film.scriptRevision, outlineId: outline.id, role: "primary",variantId:edit.variantId } };
+    case "addAssetCandidate":
+      command = { type: "addAssetCandidate", candidate: manualReferenceCandidate(snapshot,edit) };
       break;
-    }
     case "clearAppliedSubtitleVoiceTracks":
       command={type:"replaceTimeline",timeline:withoutAppliedSubtitleVoices(snapshot.timeline)};
       break;
@@ -266,9 +262,8 @@ async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): P
       }) };
       break;
     }
-    case "setAudioPan":
-      if(isSubtitleVoiceTrack(edit.trackId))throw new Error("字幕派生配音暂保持居中；不可直接修改声道平衡。");
-      command = { type: "replaceTimeline", timeline: setAudioPan(snapshot.timeline,edit.trackId,edit.clipId,edit.pan) };
+    case "setAudioGain": case "setAudioPan": case "setAudioClipMuted": case "setAudioTrackMuted":
+      command = { type: "replaceTimeline", timeline: editIndependentAudioMix(snapshot.timeline,edit) };
       break;
     case "moveAudio":
       if(isSubtitleVoiceTrack(edit.trackId))throw new Error("字幕配音轨随原镜头时间自动对齐，请修改字幕依据后重新应用，不直接移动。");
@@ -460,7 +455,7 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
 async function runExtra(request:ExtraWorkerRequest):Promise<WorkerResponse>{
   const snapshot=snapshotAt(request.projectId,request.revision);
   const context={repo:current(),directory,snapshot,tools};
-  if(!["stageGuide","observe","inspectVfr","normalizeVfr","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind))return extras.execute(request,context);
+  if(!["stageGuide","observe","continuityReference","continuityCheck","inspectVfr","normalizeVfr","portableDelivery","referenceInspect","referenceSheet","dispatchOutlineChunk","dispatchDirectorCandidate"].includes(request.kind))return extras.execute(request,context);
   if(activeRender){
     if(activeRender.kind==="frame")activeRender.controller.abort();
     else throw new Error("正在渲染或处理媒体，请先完成或取消。");
@@ -479,7 +474,8 @@ port.on("message", ({ data }: { data: WorkerEnvelope }) => {
   if (request.kind === "cancelRender") {
     stopRender();
     result = Promise.resolve({ kind: "cancelled" });
-  } else if(request.kind==="stageGuide"||request.kind==="observe"||request.kind==="portableDelivery"||request.kind==="referenceInspect"||request.kind==="referenceSheet"){result=queue.catch(()=>{}).then(()=>runExtra(request));
+  } else if(request.kind==="cancelOutlineChunk"||request.kind==="cancelDirectorCandidate"){result=runExtra(request); // Do not queue behind the request being cancelled.
+  } else if(request.kind==="stageGuide"||request.kind==="observe"||request.kind==="continuityReference"||request.kind==="continuityCheck"||request.kind==="portableDelivery"||request.kind==="referenceInspect"||request.kind==="referenceSheet"){result=queue.catch(()=>{}).then(()=>runExtra(request));
   } else if (request.kind === "animatic") {
     result = animatic(request);
   } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export" || request.kind === "handoff") {

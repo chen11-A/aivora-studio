@@ -108,7 +108,7 @@ function checkSpan(span: RenderSpan): void {
       ![span.clipId, span.assetId, span.trackId].every(visibleId) ||
       (extended.gain !== undefined && extended.gain !== 1) ||
       (extended.nativeAudio?.gain !== undefined && extended.nativeAudio.gain !== 1)) {
-    throw new Error("OTIO 当前不支持增益、速度或非等长源区间");
+    throw new Error("OTIO 当前不支持静音、增益、速度或非等长源区间");
   }
 }
 function frames(tick: number, rate: FrameRate): number {

@@ -6,7 +6,7 @@ import type { ProviderSettingsRequest,ProviderSettingsView } from "./provider-se
 import type {OverlayDocument} from "../overlay/domain";
 import type {VideoTransitionEdit} from "../timeline";
 import type { ProjectSnapshot } from "../core";
-import type { FilmOutline } from "../film";
+import type { FilmOutline, ReferenceRole } from "../film";
 import type { AnimaticResult, AnimaticVoiceSelection } from "../animatic";
 import type { SceneStage, StageBinding } from "../stage";
 import type { OtioPackageResult } from "../delivery";
@@ -36,7 +36,7 @@ export type RevisionEdit =
   | { type: "proposeDirector" }
   | { type: "adjustProposal"; proposalId: string; shotId: string; durationTick: number }
   | { type: "adoptDirectorProposal"; proposalId: string }
-  | { type: "addAssetCandidate"; entityId: string; assetId: string; variantId?:string }
+  | { type: "addAssetCandidate"; entityId: string; assetId: string; variantId?:string; role?:ReferenceRole }
   | { type: "adoptAssetCandidate"; candidateId: string }
   | { type: "setSceneStage"; stage: SceneStage; bindings?: StageBinding[] }
   | { type: "setStageBinding"; binding: StageBinding }
@@ -47,6 +47,9 @@ export type RevisionEdit =
   | { type: "addAudio"; assetId: string; timelineStartTick: number; audioRole: NonNullable<TimelineClip["audioRole"]>; gain: number }
   | { type: "moveAudio"; trackId: string; clipId: string; timelineStartTick: number }
   | { type: "setAudioPan"; trackId: string; clipId: string; pan: number }
+  | { type: "setAudioGain"; trackId: string; clipId: string; gain: number }
+  | { type: "setAudioClipMuted"; trackId: string; clipId: string; muted: boolean }
+  | { type: "setAudioTrackMuted"; trackId: string; muted: boolean }
   | { type:"addEpisode";title:string }
   | { type:"selectEpisode";episodeId:string }
   | { type:"addShotTake";shotId:string;assetId:string }

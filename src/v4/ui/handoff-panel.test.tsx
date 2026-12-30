@@ -33,6 +33,9 @@ it("defaults to ordinary, rejects known incompatible plans without fallback, ret
   await render(mixed);expect(select().value).toBe("kdenlive");expect(button().disabled).toBe(false);expect(reason()).toBeUndefined();
   await React.act(async()=>button().click());expect(onExport).toHaveBeenLastCalledWith("kdenlive");
   expect(container.textContent).toContain("26.12.0 重开项目后混音器可能误显示为未静音");
+  await render({...mixed,tracks:[mixed.tracks[0]!,{...mixed.tracks[1]!,muted:true}]});
+  expect(button().disabled).toBe(true);expect(reason()).toContain("音轨静音");expect(reason()).toContain("成片 MP4");
+  await React.act(async()=>button().click());expect(onExport).toHaveBeenCalledTimes(2);
   await render(mixed,true);expect(button().disabled).toBe(true);expect(select().value).toBe("kdenlive");
   const subtitleReason=reason();
   expect(subtitleReason).toContain("多语言可移植交付（字幕与代表音轨分开）");

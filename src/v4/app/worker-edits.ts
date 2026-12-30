@@ -1,8 +1,21 @@
 import {randomUUID} from "node:crypto";
-import {compileTimeline,frameToTick,videoDurationTick,type TimelineDocument} from "../timeline";
-import {currentDirectorProposal} from "../film";
-import type {Snapshot} from "./contracts";
+import {compileTimeline,frameToTick,videoDurationTick,setAudioGain,setAudioPan,setAudioClipMuted,setAudioTrackMuted,type TimelineDocument} from "../timeline";
+import {currentDirectorProposal,referenceRoles} from "../film";
+import {isSubtitleVoiceTrack} from "../subtitles";
+import type {Snapshot,RevisionEdit} from "./contracts";
 import type {ShotTake} from "../production/types";
+
+/** The desktop offers known manual purposes without rewriting historical custom roles. */
+export function manualReferenceCandidate(snapshot: Snapshot, edit: Extract<RevisionEdit,{type:"addAssetCandidate"}>) {
+  const outline = snapshot.film.outline;
+  if (!outline || outline.scriptRevision !== snapshot.film.scriptRevision) throw new Error("请确认当前剧本的故事节拍。");
+  if (!snapshot.assets.some(asset => asset.id === edit.assetId && asset.kind === "image")) throw new Error("请选择导入的参考图片。");
+  const entity = outline.entities.find(item => item.id === edit.entityId), role = edit.role === undefined ? "primary" : edit.role;
+  if (!entity || !referenceRoles(entity.kind).includes(role)) throw new Error("参考用途或实体类型无效。");
+  if (snapshot.film.candidates.some(candidate => candidate.outlineId === outline.id && candidate.scriptRevision === snapshot.film.scriptRevision &&
+    candidate.entityId === entity.id && candidate.role === role && candidate.variantId === edit.variantId && candidate.assetId === edit.assetId)) throw new Error("该参考用途和版本已加入此素材。");
+  return { id: randomUUID(), entityId: edit.entityId, assetId: edit.assetId, scriptRevision: snapshot.film.scriptRevision, outlineId: outline.id, role, variantId: edit.variantId };
+}
 
 export function adoptedTimeline(snapshot: Snapshot, shotId: string, assetId: string, take?:Pick<ShotTake,"id"|"sourceInTick"|"sourceOutTick">): TimelineDocument {
   if (!snapshot.shots.some((shot) => shot.id === shotId)) throw new Error("镜头不存在。");
@@ -60,4 +73,16 @@ export function localTake(snapshot:Snapshot,shotId:string,assetId:string){
  if(!proposal?.shots.some(shot=>shot.id===shotId)||!outline||!asset?.durationTick)throw new Error("请采用当前导演计划，并导入真实视频。");
  const frameTick=frameToTick(1,snapshot.timeline.frameRate);
  return {id:randomUUID(),shotId,assetId,scriptRevision:snapshot.film.scriptRevision,outlineId:outline.id,proposalId:proposal.id,referenceCandidateIds:[],sourceInTick:0,sourceOutTick:Math.floor(asset.durationTick/frameTick)*frameTick};
+}
+
+/** Ordinary authored audio only; subtitle-owned voices keep their strict
+ * source placement and unit-gain contract. One replacement = one Undo. */
+export function editIndependentAudioMix(timeline:TimelineDocument,edit:Extract<RevisionEdit,{type:"setAudioGain"|"setAudioPan"|"setAudioClipMuted"|"setAudioTrackMuted"}>):TimelineDocument {
+  if(isSubtitleVoiceTrack(edit.trackId))throw new Error("字幕派生配音保持原绑定与音量；请在字幕面板移除或重新应用配音。");
+  switch(edit.type){
+    case "setAudioGain": return setAudioGain(timeline,edit.trackId,edit.clipId,edit.gain);
+    case "setAudioPan": return setAudioPan(timeline,edit.trackId,edit.clipId,edit.pan);
+    case "setAudioClipMuted": return setAudioClipMuted(timeline,edit.trackId,edit.clipId,edit.muted);
+    case "setAudioTrackMuted": return setAudioTrackMuted(timeline,edit.trackId,edit.muted);
+  }
 }

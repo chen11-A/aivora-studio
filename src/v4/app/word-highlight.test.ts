@@ -7,7 +7,7 @@ import {spawnSync} from "node:child_process";
 import {createProject,prepareSpeechEvidenceBinding,type ProjectCommand,type StoredSpeechEvidence} from "../core";
 import {importMedia,previewFrame,exportMp4} from "../media";
 import {runMedia} from "../media/process";
-import {compileTimeline,trimClip,setVideoRetime,type TimelineDocument} from "../timeline";
+import {compileTimeline,trimClip,setVideoRetime,setAudioClipMuted,type TimelineDocument} from "../timeline";
 import {parseSpeechEvidence,TRANSCRIBE_MODEL,type TranscriptionResult} from "../speech-align";
 import {compileSubtitles,exportAss,exportSrt,parseSrt,parseAss} from "../subtitles";
 import {wordHighlightCandidate,updateWordHighlightApproval,prepareWordHighlights,activeSubtitleDocument} from "./word-highlight";
@@ -60,6 +60,10 @@ describe("actual word-highlight composition from explicitly approved speech evid
    const resolver=(id:string)=>repo.resolveAssetPath(id),output=join(root,"highlight.mp4");await exportMp4(c.plan,resolver,output,tools,undefined,c.options);
    const first=colors(output,6),second=colors(output,20),gap=colors(output,13),before=colors(output,2);expect(first.yellow).toBeGreaterThan(12);expect(second.yellow).toBeGreaterThan(12);expect(first.centroid!).toBeLessThan(second.centroid!);expect(gap.yellow).toBe(0);expect(before.yellow).toBe(0);expect(gap.white).toBeGreaterThan(30);
    const png=join(root,"highlight.png");await previewFrame(c.plan,6,resolver,png,tools,undefined,c.options);expect(colors(png).yellow).toBeGreaterThan(12);
+   run({type:"replaceTimeline",timeline:setAudioClipMuted(repo.snapshot().timeline,"voice","voice-clip",true)});
+   const silent=composition();expect(silent.subtitleNotes[0]).toContain("配音已静音");expect(silent.subtitles?.cues[0]?.wordHighlights).toBeUndefined();
+   const muted=join(root,"muted.png");await previewFrame(silent.plan,6,resolver,muted,tools,undefined,silent.options);expect(colors(muted).yellow).toBe(0);expect(colors(muted).white).toBeGreaterThan(30);
+   repo.undo(repo.snapshot().revision,"undo-mute");expect(composition().subtitles?.cues[0]?.wordHighlights?.length).toBe(2);
    // Trim or retime invalidates binding; plain text remains and fallback reason returned.
    run({type:"replaceTimeline",timeline:trimClip(repo.snapshot().timeline,"v","picture",8000,480000)});const stale=composition();expect(stale.subtitleNotes[0]).toContain("回退普通字幕");expect(stale.subtitles?.cues[0]?.text).toBe(lineText);expect(stale.subtitles?.cues[0]?.wordHighlights).toBeUndefined();expect(parseAss(exportAss(stale.subtitles!,{width,height}))[0]?.text).toBe(lineText);const fallback=join(root,"fallback.png");await previewFrame(stale.plan,6,resolver,fallback,tools,undefined,stale.options);expect(colors(fallback).yellow).toBe(0);expect(colors(fallback).white).toBeGreaterThan(30);
    repo.undo(repo.snapshot().revision,"undo-trim");expect(composition().subtitles?.cues[0]?.wordHighlights?.length).toBe(2);
