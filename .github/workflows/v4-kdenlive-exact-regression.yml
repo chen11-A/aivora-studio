@@ -1,10 +1,6 @@
 name: F11 candidate baseline regression — identical host A/B
 on:
-  push:
-    branches: [v4-f11-kdenlive-exact-video]
-    paths:
-      - '.github/workflows/v4-kdenlive-exact-regression.yml'
-      - 'src/v4/delivery/**'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

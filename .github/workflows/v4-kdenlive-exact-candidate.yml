@@ -1,9 +1,5 @@
 name: F11 explicit exact-video candidate — regression and native receiver
 on:
-  push:
-    branches: [v4-f11-kdenlive-exact-video]
-    paths:
-      - 'scripts/v4-kdenlive-exact-candidate.py'
   workflow_dispatch:
 permissions:
   contents: read

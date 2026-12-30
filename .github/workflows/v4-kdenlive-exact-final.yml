@@ -1,0 +1,275 @@
+name: F11 lossless MP4 candidate — P3N code and editable native receiver
+on:
+  push:
+    branches: [v4-f11-kdenlive-exact-video]
+    paths:
+      - '.github/workflows/v4-kdenlive-exact-final.yml'
+      - 'scripts/v4-kdenlive-exact-candidate.py'
+      - 'src/v4/delivery/**'
+permissions:
+  contents: read
+jobs:
+  native_receiver_24:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record environment and prepare evidence
+        run: |
+          mkdir -p "$RUNNER_TEMP/kdenlive-evidence"
+          cat /etc/os-release > "$RUNNER_TEMP/kdenlive-evidence/os-release.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/kdenlive-evidence/revision.txt"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.25.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install hosted display and media diagnostics
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0 libegl1 mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils
+          # Real OpenGL and a local SDL audio consumer are required by
+          # Kdenlive v26.12.0 src/monitor/{videowidget,openglvideowidget}.cpp.
+          # The previous run 52797489093 reached its two genuine preview-error
+          # dialogs with SDL PulseAudio initialization failing.
+          dpkg-query -W mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils | tee "$RUNNER_TEMP/kdenlive-evidence/preview-runtime-packages.txt"
+          # Run 52796959150 confirmed libOpenGL was resolved; the next actual
+          # loader error was libEGL.so.1. Ubuntu Noble's libegl1 supplies it:
+          # https://packages.ubuntu.com/noble/amd64/libegl1/filelist
+          test -e /usr/lib/x86_64-linux-gnu/libEGL.so.1
+          dpkg-query -W libegl1 | tee "$RUNNER_TEMP/kdenlive-evidence/libegl1-package.txt"
+          dpkg-query -L libegl1 | grep -E '/libEGL\.so\.1$' | tee -a "$RUNNER_TEMP/kdenlive-evidence/libegl1-package.txt"
+          # Ubuntu Noble's libopengl0 provides the exact SONAME missing in
+          # run 52787573420 (https://packages.ubuntu.com/noble/amd64/libopengl0/filelist).
+          # Record the actual installed version instead of guessing the runner's patch level.
+          test -e /usr/lib/x86_64-linux-gnu/libOpenGL.so.0
+          dpkg-query -W libopengl0 | tee "$RUNNER_TEMP/kdenlive-evidence/libopengl0-package.txt"
+          dpkg-query -L libopengl0 | grep -E '/libOpenGL\.so\.0$' | tee -a "$RUNNER_TEMP/kdenlive-evidence/libopengl0-package.txt"
+      - name: Type check and delivery lint
+        run: |
+          pnpm v4:typecheck
+          pnpm exec eslint src/v4/delivery
+      - name: Actual generic and exact-video package media tests
+        run: |
+          set -euo pipefail
+          AIVORA_KDENLIVE_EXACT_FIXTURE="$RUNNER_TEMP/kdenlive-evidence/relocated # 中文" pnpm exec vitest run src/v4/delivery 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/aivora-export.log"
+          test -f "$RUNNER_TEMP/kdenlive-evidence/relocated # 中文/timeline.otio"
+          /usr/bin/python3 - <<'PY'
+          import ast
+          from pathlib import Path
+          ast.parse(Path("scripts/v4-kdenlive-exact-candidate.py").read_text())
+          PY
+      - name: Download and verify exact official portable receiver
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 2 --max-time 180 \
+            'https://download.kde.org/stable/kdenlive/26.12/linux/kdenlive-26.12.0-x86_64.AppImage' -o kdenlive.AppImage 2>&1 | tee "kdenlive-evidence/download.log"
+          echo 'a0efae4698e10fff8dbbeba62c233ef0a401274ead6f66d09a205a014d32ae94  kdenlive.AppImage' | sha256sum -c | tee "kdenlive-evidence/appimage-sha256.txt"
+          chmod 700 kdenlive.AppImage
+          ./kdenlive.AppImage --appimage-extract > "kdenlive-evidence/appimage-extract.log" 2>&1
+          test -x squashfs-root/AppRun
+      - name: Diagnose executable and actual native receiver dependencies
+        run: |
+          # The symlink AppRun.wrapped gives ldd a wrong $ORIGIN. Use its real
+          # ELF path and run in the exact environment from the verified AppRun
+          # hooks. Do not inject a different LD_LIBRARY_PATH into actual launch.
+          cd "$RUNNER_TEMP"
+          (
+            set +u
+            this_dir="$(readlink -f squashfs-root)"
+            source "$this_dir/apprun-hooks/craft-runenv-hook.sh"
+            source "$this_dir/apprun-hooks/linuxdeploy-plugin-qt-hook.sh"
+            printf 'Hook LD_LIBRARY_PATH: %s\n' "${LD_LIBRARY_PATH:-<unset>}"
+            for target in "$this_dir/AppRun.wrapped" \
+                          "$this_dir/usr/plugins/platforms/libqxcb.so" \
+                          "$this_dir/usr/bin/kdenlive_render" \
+                          "$this_dir/usr/bin/melt-7"; do
+              real="$(readlink -f "$target")"
+              echo "=== $real ==="
+              if [ -f "$real" ]; then
+                /usr/bin/readelf -d "$real" | grep -E 'RPATH|RUNPATH' || true
+                /usr/bin/ldd "$real" || true
+              else
+                echo "Diagnostic target does not exist: $real"
+              fi
+            done
+          ) > kdenlive-evidence/linker-preflight.txt 2>&1
+          awk '/=> not found/{print $1}' kdenlive-evidence/linker-preflight.txt | sort -u > kdenlive-evidence/linker-missing-sonames.txt
+          if [ -s kdenlive-evidence/linker-missing-sonames.txt ]; then
+            echo 'Unresolved SONAMEs in real ELF dependency checks:'
+            cat kdenlive-evidence/linker-missing-sonames.txt
+          else
+            echo 'No missing SONAME reported by these ldd probes; actual AppRun remains authoritative.'
+          fi
+      - name: Native GUI import/save/reopen/render and real trim boundary
+        run: |
+          set -euo pipefail
+          export QT_QPA_PLATFORM=xcb QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1 LIBGL_ALWAYS_SOFTWARE=1 QSG_INFO=1
+          # Qt Quick raster adaptation does not expose the OpenGLContextResource
+          # used by Kdenlive. Mesa software GL still supplies a real GL context.
+          unset QT_QUICK_BACKEND
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8
+          export HOME="$RUNNER_TEMP/kdenlive-home" XDG_CONFIG_HOME="$RUNNER_TEMP/kdenlive-config" XDG_CACHE_HOME="$RUNNER_TEMP/kdenlive-cache" XDG_DATA_HOME="$RUNNER_TEMP/kdenlive-data" XDG_RUNTIME_DIR="$RUNNER_TEMP/kdenlive-runtime"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse-receiver-native"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24 +extension GLX' bash -c '
+            set -euo pipefail
+            openbox --sm-disable > "$RUNNER_TEMP/kdenlive-evidence/window-manager.log" 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true" EXIT
+            # glxinfo creates an actual GLX context. Do not continue with a
+            # raster-only Qt UI, an absent GLX extension, or an unknown renderer.
+            glxinfo -B 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/glxinfo.txt"
+            grep -E "direct rendering: Yes" "$RUNNER_TEMP/kdenlive-evidence/glxinfo.txt"
+            grep -Ei "OpenGL renderer string:.*(llvmpipe|softpipe)" "$RUNNER_TEMP/kdenlive-evidence/glxinfo.txt"
+            # Only this isolated user/session socket; no TCP or system service
+            # is exposed. A real SDL PulseAudio connection is required even
+            # for the video-only fixture. The actual native audio consumer
+            # must still start; we do not fake success or dismiss errors.
+            pulseaudio --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disable-shm=yes --log-target=stderr -n \
+              -L "module-native-protocol-unix socket=$XDG_RUNTIME_DIR/pulse-receiver-native" \
+              -L "module-null-sink sink_name=aivora_receiver_test" \
+              > "$RUNNER_TEMP/kdenlive-evidence/pulseaudio.log" 2>&1 &
+            pa=$!
+            trap "kill $pa $wm 2>/dev/null || true" EXIT
+            for attempt in $(seq 1 40); do
+              if pactl info > "$RUNNER_TEMP/kdenlive-evidence/pulse-info.txt" 2>&1; then break; fi
+              kill -0 "$pa"
+              sleep 0.25
+            done
+            pactl set-default-sink aivora_receiver_test
+            pactl info | tee "$RUNNER_TEMP/kdenlive-evidence/pulse-info.txt"
+            pactl list short sinks | tee "$RUNNER_TEMP/kdenlive-evidence/pulse-sinks.txt"
+            grep -E "Default Sink: aivora_receiver_test" "$RUNNER_TEMP/kdenlive-evidence/pulse-info.txt"
+            grep -E "[[:space:]]aivora_receiver_test[[:space:]]" "$RUNNER_TEMP/kdenlive-evidence/pulse-sinks.txt"
+            # Write exactly 0.25 s of synthetic zero PCM to the test sink to
+            # prove the local native-protocol audio stream can actually play.
+            head -c 48000 /dev/zero | timeout 10 pacat --playback --raw --format=s16le --rate=48000 --channels=2 --device=aivora_receiver_test
+            echo "PulseAudio test sink accepted 0.25 s PCM."
+            /usr/bin/python3 scripts/v4-kdenlive-exact-candidate.py "$RUNNER_TEMP/squashfs-root/AppRun" "$RUNNER_TEMP/kdenlive-evidence"
+          ' 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/receiver-console.log"
+      - name: Show actual receiver stderr/stdout on failure
+        if: failure()
+        run: |
+          cd "$RUNNER_TEMP/kdenlive-evidence"
+          for name in glxinfo.txt pulse-info.txt pulse-sinks.txt pulseaudio.log version.log gui.log reopen.log native-render.log result.json; do
+            if [ -f "$name" ]; then
+              echo "=== $name ==="
+              tail -n 100 "$name"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kdenlive-lossless-mp4-native-edit-evidence
+          path: ${{ runner.temp }}/kdenlive-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  regression_26:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+      - uses: actions/checkout@v4
+        with:
+          ref: 94513fd34dec243fe699ede63151d2c74925f168
+          path: p3n-baseline
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.25.0"
+          package_json_file: candidate/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: pnpm
+          cache-dependency-path: candidate/pnpm-lock.yaml
+      - name: Exact receiver and P3N regression host metadata
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/f11-regression-evidence"
+          sudo apt-get update
+          sudo apt-get install -y xvfb ffmpeg
+          (
+            cat /etc/os-release
+            command -v ffmpeg ffprobe
+            ffmpeg -version
+            ffprobe -version
+            dpkg-query -W ffmpeg
+            git -C candidate rev-parse HEAD
+            git -C p3n-baseline rev-parse HEAD
+          ) > "$RUNNER_TEMP/f11-regression-evidence/environment.txt"
+          cat "$RUNNER_TEMP/f11-regression-evidence/environment.txt"
+          diff -qr p3n-baseline/src/v4/observations candidate/src/v4/observations
+          sha256sum p3n-baseline/src/v4/observations/observations.test.ts candidate/src/v4/observations/observations.test.ts
+      - name: Both checkouts use the same Node, pnpm and media tools
+        run: |
+          (cd p3n-baseline && pnpm install --frozen-lockfile)
+          (cd candidate && pnpm install --frozen-lockfile)
+      - name: Candidate type and lint gate
+        run: |
+          cd candidate
+          pnpm v4:typecheck
+          pnpm exec eslint src/v4/delivery
+      - name: Record original observation fixture's actual decoded pixels and timestamps
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/f11-regression-evidence"
+          # Unchanged fixture construction from observations.test.ts.
+          ffmpeg -hide_banner -loglevel error \
+            -f lavfi -i 'color=c=red:s=160x90:r=10:d=0.3' \
+            -f lavfi -i 'color=c=green:s=160x90:r=10:d=0.3' \
+            -f lavfi -i 'color=c=blue:s=160x90:r=10:d=0.3' \
+            -f lavfi -i 'sine=frequency=700:sample_rate=48000:duration=0.8999999999999999' \
+            -filter_complex '[0:v][1:v][2:v]concat=n=3:v=1:a=0,setsar=1,setpts=PTS+0.2/TB[v]' \
+            -map '[v]' -map '3:a' -c:v libx264 -threads 1 -pix_fmt yuv420p -c:a aac "$evidence/observation-fixture.mp4"
+          ffprobe -v error -select_streams v:0 -show_frames -show_entries frame=best_effort_timestamp,best_effort_timestamp_time -of json "$evidence/observation-fixture.mp4" > "$evidence/fixture-pts.json"
+          ffmpeg -v error -i "$evidence/observation-fixture.mp4" -map 0:v:0 -vf 'scale=1:1,format=rgb24' -fps_mode passthrough -f rawvideo -threads 1 "$evidence/fixture.rgb"
+          python3 - "$evidence" <<'PY'
+          from pathlib import Path
+          import json, sys
+          p=Path(sys.argv[1])
+          raw=(p/"fixture.rgb").read_bytes()
+          assert len(raw)%3==0
+          ids=[list(raw[i:i+3]) for i in range(0,len(raw),3)]
+          (p/"fixture-rgb.json").write_text(json.dumps(ids,indent=2))
+          print("Actual original fixture frame RGB:",ids)
+          PY
+      - name: Same-host targeted P3N versus candidate and genuine full candidate gate
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/f11-regression-evidence"
+          # Collect all four outcomes, preserving the real command status
+          # instead of accidentally accepting tee's exit code.
+          set +e
+          (cd p3n-baseline && pnpm exec vitest run src/v4/observations/observations.test.ts) 2>&1 | tee "$evidence/p3n-observations.log"
+          base=("${PIPESTATUS[@]}")
+          (cd candidate && pnpm exec vitest run src/v4/observations/observations.test.ts) 2>&1 | tee "$evidence/candidate-observations.log"
+          targeted=("${PIPESTATUS[@]}")
+          (cd candidate && pnpm exec vitest run src/v4/delivery) 2>&1 | tee "$evidence/candidate-delivery.log"
+          delivery=("${PIPESTATUS[@]}")
+          (cd candidate && pnpm test) 2>&1 | tee "$evidence/candidate-full.log"
+          full=("${PIPESTATUS[@]}")
+          set -e
+          printf 'baseline_test=%s baseline_tee=%s candidate_targeted=%s candidate_tee=%s delivery=%s delivery_tee=%s candidate_full=%s full_tee=%s\n' "${base[0]}" "${base[1]}" "${targeted[0]}" "${targeted[1]}" "${delivery[0]}" "${delivery[1]}" "${full[0]}" "${full[1]}" | tee "$evidence/actual-exits.txt"
+          test "${base[0]}" -eq 0
+          test "${base[1]}" -eq 0
+          test "${targeted[0]}" -eq 0
+          test "${targeted[1]}" -eq 0
+          test "${delivery[0]}" -eq 0
+          test "${delivery[1]}" -eq 0
+          test "${full[0]}" -eq 0
+          test "${full[1]}" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: f11-final-P3N-regression-ubuntu26
+          path: ${{ runner.temp }}/f11-regression-evidence/
+          if-no-files-found: warn
+          retention-days: 7

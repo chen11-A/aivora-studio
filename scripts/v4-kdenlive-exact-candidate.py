@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -128,12 +129,12 @@ def preview_gl_ready(log_path):
                for line in lines)
 
 
-def click(node):
+def click(node, button=1):
     # Actual accessible component geometry, not assumed screen coordinates.
     rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     require(rect.width > 0 and rect.height > 0 and rect.x >= 0 and rect.y >= 0, "Accessible control is not on screen")
     x, y = rect.x + rect.width // 2, rect.y + rect.height // 2
-    command("xdotool", "mousemove", x, y, "click", 1)
+    command("xdotool", "mousemove", x, y, "click", button)
 
 
 def diagnostics():
@@ -197,13 +198,13 @@ def frame(value, fps=30):
     return round((int(h) * 3600 + int(m) * 60 + float(s)) * fps)
 
 
-def check_project(manifest):
-    root = ET.parse(project).getroot()
+def check_project(manifest, native_path=project, evidence_name="native-playlists.json", last_length=30):
+    root = ET.parse(native_path).getroot()
     profile = root.find("profile")
     require(profile is not None, "Native document has no MLT profile")
     expected = {(package / m["path"]).resolve(): m["assetId"] for m in manifest["media"]}
     media = {}
-    base = Path(root.get("root", project.parent))
+    base = Path(root.get("root", native_path.parent))
     for node in root:
         if node.tag not in ("producer", "chain"):
             continue
@@ -231,13 +232,14 @@ def check_project(manifest):
                 cursor += length
         if entries:
             rows.append({"id": playlist.attrib.get("id"), "entries": entries})
-    (evidence / "native-playlists.json").write_text(json.dumps({"profile": profile.attrib, "resources": media, "playlists": rows}, indent=2), encoding="utf-8")
+    (evidence / evidence_name).write_text(json.dumps({"profile": profile.attrib, "resources": media, "playlists": rows}, indent=2), encoding="utf-8")
     require(int(profile.attrib["frame_rate_num"]) == 30 * int(profile.attrib["frame_rate_den"]), "Native profile changed project frame rate")
     require(int(profile.attrib["width"]) == 1280 and int(profile.attrib["height"]) == 720, "Native profile changed fixture dimensions")
     require(set(media.values()) == {"proxy1", "proxy2", "proxy3"}, "Native project did not reference each relocated exact proxy")
-    video = [{"asset": asset, "at": index * 30, "in": source, "length": 30}
+    video = [{"asset": asset, "at": index * 30, "in": source, "length": last_length if index == 2 else 30}
              for index, (asset, source) in enumerate([("proxy1", 0), ("proxy2", 0), ("proxy3", 0)])]
-    require(any(row["entries"] == video for row in rows), "Native timeline video cuts/ranges differ; see native-playlists.json")
+    require(any(row["entries"] == video for row in rows), "Native timeline video cuts/ranges differ; see " + evidence_name)
+    return True
 
 
 def decode_ids(path):
@@ -280,14 +282,14 @@ def source_check(manifest):
         require(ids == expected[asset["assetId"]] and not bad, "Exact proxy source is not independently decodable")
 
 
-def check_render():
-    raw = probe(rendered)
+def check_render(output=rendered, prefix="render", last_length=30):
+    raw = probe(output)
     video = next(s for s in raw["streams"] if s["codec_type"] == "video")
-    ids, bad = decode_ids(rendered)
-    expected = list(range(15, 45)) + list(range(143, 173)) + list(range(30, 60))
-    (evidence / "render-probe.json").write_text(json.dumps(raw, indent=2), encoding="utf-8")
-    (evidence / "render-frame-ids.json").write_text(json.dumps({"expected": expected, "actual": ids, "malformed_cells": bad}, indent=2), encoding="utf-8")
-    require(video["avg_frame_rate"] == "30/1" and int(video["nb_read_frames"]) == 90, "Rendered output is not 90 decoded frames at 30 fps")
+    ids, bad = decode_ids(output)
+    expected = list(range(15, 45)) + list(range(143, 173)) + list(range(30, 30+last_length))
+    (evidence / (prefix+"-probe.json")).write_text(json.dumps(raw, indent=2), encoding="utf-8")
+    (evidence / (prefix+"-frame-ids.json")).write_text(json.dumps({"expected": expected, "actual": ids, "malformed_cells": bad}, indent=2), encoding="utf-8")
+    require(video["avg_frame_rate"] == "30/1" and int(video["nb_read_frames"]) == 60+last_length, "Rendered output frame count/rate does not match the requested project edit")
     require(video["width"] == 1280 and video["height"] == 720, "Rendered output dimensions changed")
     require(not bad and ids == expected, "Native render frame IDs differ from the exact source ranges")
 
@@ -312,6 +314,131 @@ def diagnostic_errors(errors, name, check):
     except Exception as err:
         errors.append({"check": name, "error": str(err)})
         print(name, "FAIL", err, flush=True)
+
+
+def text_value(node):
+    return node.queryText().getText(0, -1).strip()
+
+
+def parse_duration(text):
+    # Kdenlive TimecodeDisplay supports frame display or HH:MM:SS:FF.
+    if re.fullmatch(r"\d+", text):
+        return int(text)
+    m = re.fullmatch(r"(\d+):(\d+):(\d+):(\d+)", text)
+    require(m is not None, "Unrecognized timecode display: " + repr(text))
+    h, minute, sec, f = map(int, m.groups())
+    return (h*3600+minute*60+sec)*30+f
+
+
+def field_for(dialog, name):
+    # Match the actual visual form label and the editable control in its row.
+    # No hardcoded screen coordinate; assert an unambiguous live field.
+    label_node = unique(dialog, lambda n: n.getRoleName() == "label" and label(n).rstrip(":") == name)
+    require(label_node is not None, "Duration form label not found: " + name)
+    lr = label_node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    fields = []
+    for n in visible(dialog, lambda n: n.getRoleName() in ("text", "entry", "spin button") and state(n, pyatspi.STATE_EDITABLE)):
+        r = n.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        if r.width <= 0 or r.height <= 0 or r.x < lr.x+lr.width or r.y+r.height <= lr.y or r.y >= lr.y+lr.height:
+            continue
+        try:
+            parse_duration(text_value(n))
+            fields.append(n)
+        except (RuntimeError, NotImplementedError, TypeError, AttributeError):
+            continue
+    text_fields=[f for f in fields if f.getRoleName() in ("text", "entry")]
+    chosen=text_fields or fields
+    require(len(chosen)==1, "Duration form control ambiguous: " + name)
+    return chosen[0]
+
+
+def assert_field(dialog, name, expected):
+    actual = parse_duration(text_value(field_for(dialog, name)))
+    require(actual == expected, f"Expected {name}={expected}, found {actual}")
+
+
+def open_duration_dialog():
+    # Kdenlive v26.12 exact source Clip.qml on right-press selects that item
+    # and opens its context menu; Edit Duration opens ClipDurationDialog.
+    # Fit Zoom was observed as an enabled accessible push button in 18261610571.
+    zoom=wait("visible Fit Zoom to Project", lambda: unique(app(), lambda n: label(n)=="fit zoom to project" and n.getRoleName()=="push button"))
+    click(zoom)
+    last=wait("last timeline proxy label (not project-bin cell)", lambda: unique(app(), lambda n:
+              label(n)=="000003.mp4" and n.getRoleName()=="label"))
+    screenshot("edit-fit-timeline")
+    click(last, 3)
+    edit=wait("visible Edit Duration clip context action", lambda: unique(app(), lambda n: label(n)=="edit duration" and
+              n.getRoleName()=="menu item" and state(n,pyatspi.STATE_ENABLED)))
+    click(edit)
+    return wait("native Duration edit dialog", lambda: unique(app(), lambda n:
+                n.getRoleName()=="dialog" and label(n) in ("duration","duration — kdenlive")))
+
+
+def edit_duration(expected_before, requested, expected_after, tag):
+    dialog=open_duration_dialog()
+    screenshot(tag+"-dialog-before")
+    assert_field(dialog,"position",60)
+    assert_field(dialog,"crop start",0)
+    assert_field(dialog,"duration",expected_before)
+    assert_field(dialog,"crop end",30-expected_before)
+    target=field_for(dialog,"duration")
+    previous=text_value(target)
+    typed=(f"0000{requested//30:02d}{requested%30:02d}" if ":" in previous else str(requested))
+    click(target)
+    command("xdotool","key","ctrl+a")
+    command("xdotool","type","--clearmodifiers",typed)
+    entered=parse_duration(text_value(field_for(dialog,"duration")))
+    # For a synthetic overextend attempt the already-proved same editable
+    # control may refuse input immediately, clamp on focus loss, or clamp
+    # when the native dialog accepts it. Record which actual path occurred;
+    # the saved XML + rendered frame IDs still must not exceed 30.
+    over=requested>30
+    require(entered==requested or (over and entered==expected_before), f"Unexpected actual Duration after typing: {entered}")
+    screenshot(tag+"-requested")
+    command("xdotool","key","Tab")  # actual TimecodeDisplay editingFinished
+    wait("duration after native validation", lambda: parse_duration(text_value(field_for(dialog,"duration"))) in
+         ([expected_after, requested] if over else [expected_after]))
+    after_focus=parse_duration(text_value(field_for(dialog,"duration")))
+    assert_field(dialog,"crop start",0)
+    if after_focus==expected_after:
+        assert_field(dialog,"crop end",30-expected_after)
+    screenshot(tag+"-validated")
+    ok=unique(dialog,lambda n: label(n)=="ok" and n.getRoleName()=="push button" and state(n,pyatspi.STATE_ENABLED))
+    require(ok is not None,"Native Duration OK button unavailable")
+    click(ok)
+    wait("Duration dialog closed",lambda: not visible(app(),lambda n: n.getRoleName()=="dialog" and label(n) in ("duration","duration — kdenlive")))
+    (evidence/(tag+"-duration-result.json")).write_text(json.dumps({"position":60,"crop_start":0,"before":expected_before,
+                        "requested":requested,"entered":entered,"after_focus":after_focus,"required_saved_duration":expected_after},indent=2))
+    command("xdotool","key","ctrl+s")
+
+
+def edit_and_render_copy(manifest):
+    global process, stage
+    edit_project=evidence/"edited.kdenlive"
+    original_project_sha=hashlib.sha256(project.read_bytes()).hexdigest()
+    original_render_sha=hashlib.sha256(rendered.read_bytes()).hexdigest()
+    shutil.copy2(project,edit_project)
+    for tag,before,requested,after in [("trim-inward",30,28,28),("restore",28,30,30),("reject-overextend",30,32,30)]:
+        stage="native editable boundary: "+tag
+        with (evidence/(tag+"-gui.log")).open("wb") as log:
+            process=subprocess.Popen([str(appimage),"--no-welcome","--config","receiver-kdenliverc",str(edit_project)],stdout=log,stderr=subprocess.STDOUT)
+            wait("edited project AT-SPI registration",app,timeout=70)
+            wait("edited saved project window",lambda: unique(app(),lambda n:n.getRoleName()=="frame" and "edited" in label(n)),timeout=60)
+            wait("edited real monitor renderer",lambda: preview_gl_ready(evidence/(tag+"-gui.log")),timeout=60)
+            edit_duration(before,requested,after,tag)
+            wait("actual saved edit XML",lambda:check_project(manifest,edit_project,tag+"-playlists.json",after),timeout=40)
+            screenshot(tag+"-saved")
+            close_editor()
+        output=evidence/(tag+".mp4")
+        with (evidence/(tag+"-render.log")).open("wb") as log:
+            render=subprocess.run([str(appimage),"--no-welcome","--config","receiver-kdenliverc","--render",str(edit_project),str(output)],stdout=log,stderr=subprocess.STDOUT,timeout=180)
+        require(render.returncode==0 and output.is_file(),"Native render of edited copy failed")
+        check_render(output,tag+"-render",after)
+        progress[tag.replace("-","_")+"_verified"]=True
+        checkpoint()
+    require(hashlib.sha256(project.read_bytes()).hexdigest()==original_project_sha and
+            hashlib.sha256(rendered.read_bytes()).hexdigest()==original_render_sha,
+            "Editable-copy experiment changed original native project or render")
 
 
 progress = {"status": "started", "native_gui_preview_ready": False, "native_gui_import": False, "native_gui_save": False,
@@ -414,6 +541,8 @@ try:
     progress["checks"] = errors
     checkpoint()
     require(not errors, "One or more deterministic native client assertions failed")
+    edit_and_render_copy(manifest)
+    require(hashes() == original_hashes, "Editable-copy experiment changed original exported package")
     progress["status"] = "passed"
     checkpoint()
 except BaseException as err:
