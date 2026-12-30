@@ -1,0 +1,105 @@
+name: F11 FFmpeg 8 precise proxy metadata experiment
+on:
+  push:
+    branches: [v4-f11-kdenlive-exact-video]
+    paths:
+      - '.github/workflows/v4-kdenlive-color-probe.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - name: Install exact-host FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Reproduce the actual candidate's marker/FFV1 path and compare decoded evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/f11-color-evidence"
+          ffmpeg -version > "$RUNNER_TEMP/f11-color-evidence/ffmpeg-version.txt"
+          cat "$RUNNER_TEMP/f11-color-evidence/ffmpeg-version.txt"
+          python3 - "$RUNNER_TEMP/f11-color-evidence" <<'PY'
+          import json, hashlib, subprocess, sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          def run(args,data=None):
+              r=subprocess.run(args,input=data,capture_output=True,timeout=60)
+              if r.returncode: raise RuntimeError(f"{args[0]} exit {r.returncode}: {r.stderr.decode(errors='replace')}")
+              return r.stdout
+          def ff(args,data=None):
+              return run(["ffmpeg","-v","error","-nostdin",*args],data)
+          source=root/"source.mp4"
+          w,h=160,90
+          raw=bytearray(w*h*90)
+          for n in range(90):
+              for y in range(h):
+                  for x in range(w):
+                      bit=(n>>(x*8//w))&1
+                      raw[n*w*h+y*w+x]=240 if bit^(y>=h//2) else 16
+          ff(["-f","rawvideo","-pixel_format","gray","-video_size","160x90","-framerate","30","-i","pipe:0","-an",
+              "-vf","scale=1280:720:flags=neighbor","-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-preset","ultrafast","-crf","14",str(source)],bytes(raw))
+          original_args=["-protocol_whitelist","file","-format_whitelist","mov,matroska,webm,avi,wav,mp3,flac,ogg,mpegts,aac,png_pipe,jpeg_pipe","-noautorotate","-i",str(source)]
+          trim=["-vf","trim=start_frame=15:end_frame=45,setpts=PTS-STARTPTS"]
+          def encode(path,extra):
+              ff(["-n",*original_args,"-map","0:0",*trim,"-fps_mode","passthrough","-c:v","ffv1","-level","3","-pix_fmt","yuv420p",
+                  "-threads","2","-an",*extra,str(path)])
+          keys=["pix_fmt","field_order","sample_aspect_ratio","color_range","color_space","color_primaries","color_transfer","chroma_location",
+                "width","height","r_frame_rate","avg_frame_rate","start_time","nb_read_frames"]
+          def probe(path):
+              p=json.loads(run(["ffprobe","-v","error","-count_frames","-show_streams","-show_format","-of","json",str(path)]))
+              (root/(path.stem+"-probe.json")).write_text(json.dumps(p,indent=2))
+              f=json.loads(run(["ffprobe","-v","error","-select_streams","v:0","-show_frames","-show_entries","frame=best_effort_timestamp,best_effort_timestamp_time","-of","json",str(path)]))
+              (root/(path.stem+"-pts.json")).write_text(json.dumps(f,indent=2))
+              v=next(s for s in p["streams"] if s["codec_type"]=="video")
+              return {k:v.get(k) for k in keys}
+          def framemd5(path,filter_args):
+              o=ff(["-noautorotate","-i",str(path),"-map","0:v:0",*filter_args,"-c:v","rawvideo","-pix_fmt","yuv420p","-threads","1","-f","framemd5","-"])
+              (root/(path.stem+"-framemd5.txt")).write_bytes(o)
+              return [[x.strip() for x in l.split(",")[-2:]] for l in o.decode().splitlines() if l and not l.startswith("#")]
+          metadata_keys=["color_range","color_space","color_primaries","color_transfer","chroma_location"]
+          orig=probe(source)
+          source_md5=framemd5(source,trim)
+          default=root/"proxy-default.mkv"
+          encode(default,[])
+          d=probe(default)
+          d_md5=framemd5(default,[])
+          print("Source probe:",json.dumps(orig))
+          print("Default proxy probe:",json.dumps(d))
+          print("Default exact frames:",len(source_md5),len(d_md5),source_md5==d_md5)
+          # Try carrying only actually known values. Do not infer unspecified
+          # fields or weaken the candidate's equality gate.
+          option_for={"color_range":"-color_range","color_space":"-colorspace","color_primaries":"-color_primaries",
+                      "color_transfer":"-color_trc","chroma_location":"-chroma_sample_location"}
+          changes={k:[orig[k],d[k]] for k in metadata_keys if orig[k]!=d[k]}
+          args=[]
+          for key,opt in option_for.items():
+              if orig[key] not in (None,"unknown","unspecified","N/A"):
+                  args.extend([opt,orig[key]])
+          explicit=root/"proxy-source-metadata.mkv"
+          explicit_error=None
+          e=None
+          e_md5=[]
+          try:
+              encode(explicit,args)
+              e=probe(explicit)
+              e_md5=framemd5(explicit,[])
+          except Exception as err:
+              explicit_error=str(err)
+          summary={"source":orig,"default":d,"source_trim_frames":len(source_md5),
+                   "default_decoded_exact":source_md5==d_md5,"default_metadata_differences":changes,
+                   "known_source_metadata_options":args,"explicit":e,"explicit_decoded_exact":source_md5==e_md5,
+                   "explicit_error":explicit_error}
+          (root/"result.json").write_text(json.dumps(summary,indent=2))
+          print(json.dumps(summary,indent=2))
+          assert len(source_md5)==30
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: f11-ffmpeg8-proxy-color-evidence
+          path: ${{ runner.temp }}/f11-color-evidence/
+          if-no-files-found: warn
+          retention-days: 7
