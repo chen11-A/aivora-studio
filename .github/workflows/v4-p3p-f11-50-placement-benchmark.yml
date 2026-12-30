@@ -1,0 +1,87 @@
+name: P3P exact video 50-placement benchmark (isolated)
+on:
+  push:
+    branches: [v4-p3p-f11-50-placement-benchmark]
+    paths:
+      - 'scripts/v4-p3p-kdenlive-50-placement-benchmark.mjs'
+      - '.github/workflows/v4-p3p-f11-50-placement-benchmark.yml'
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.25.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: pnpm
+      - name: Verify exact reviewed P3P production code and diagnostic-only additions
+        run: |
+          git rev-parse HEAD
+          test "$(git hash-object src/v4/delivery/kdenlive-exact.ts)" = 54553303b941aaa38610047928bec6646548ef24
+          test "$(git hash-object src/v4/delivery/kdenlive-exact.test.ts)" = fad024385e79293364fa3b54cad4a93afddb5e7e
+          test "$(git hash-object src/v4/delivery/README.md)" = a0607383d91a25f29a5920a0deba261fdd419235
+          test "$(git diff --name-only 90de54a6596d71f36794dc6476e0eab7465b7dc8 HEAD | sort)" = "$(printf '%s\n' .github/workflows/v4-p3p-f11-50-placement-benchmark.yml scripts/v4-p3p-kdenlive-50-placement-benchmark.mjs)"
+          test -z "$(git ls-files -- benchmark-media)"
+      - run: pnpm install --frozen-lockfile
+      - name: Minimal actual media tools and resource inventory
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+          df -h .
+          nproc
+          free -h
+      - name: Final full code preflight (no duplicate builds or installers)
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            pnpm v4:typecheck &&
+            pnpm exec eslint src/v4 &&
+            pnpm exec vitest run src/v4
+          } 2>&1 | tee P3P-hosted-full-code-preflight.log
+      - name: Actual 2.4-second late-range pilot (includes independent decoding)
+        shell: bash
+        run: |
+          set -o pipefail
+          { time -p nice -n 8 node scripts/v4-p3p-kdenlive-50-placement-benchmark.mjs --pilot; } 2>&1 | tee P3P-performance-pilot.log
+      - name: Actual 50 placements 120 seconds and midpoint cancellation, bounded diagnostic only
+        shell: bash
+        run: |
+          set -o pipefail
+          { time -p nice -n 8 node scripts/v4-p3p-kdenlive-50-placement-benchmark.mjs --full; } 2>&1 | tee P3P-performance-full.log
+      - name: Remove only test-generated synthetic media and report cleanup
+        if: always()
+        run: |
+          test -z "$(git ls-files -- benchmark-media)"
+          if test -d benchmark-media; then
+            du -sh benchmark-media
+            rm -rf -- benchmark-media
+          fi
+          test ! -e benchmark-media
+          echo "synthetic_benchmark_media_removed=true" | tee P3P-cleanup.txt
+          df -h .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p3p-f11-benchmark-small-evidence
+          path: |
+            P3P-hosted-full-code-preflight.log
+            P3P-performance-pilot.json
+            P3P-performance-pilot.log
+            P3P-performance-full.json
+            P3P-performance-full.log
+            P3P-pilot-progress.json
+            P3P-full-progress.json
+            P3P-cleanup.txt
+          if-no-files-found: warn
