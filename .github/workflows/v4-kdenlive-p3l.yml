@@ -30,7 +30,13 @@ jobs:
       - name: Install hosted display and media diagnostics
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0
+          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0 libegl1
+          # Run 52796959150 confirmed libOpenGL was resolved; the next actual
+          # loader error was libEGL.so.1. Ubuntu Noble's libegl1 supplies it:
+          # https://packages.ubuntu.com/noble/amd64/libegl1/filelist
+          test -e /usr/lib/x86_64-linux-gnu/libEGL.so.1
+          dpkg-query -W libegl1 | tee "$RUNNER_TEMP/kdenlive-evidence/libegl1-package.txt"
+          dpkg-query -L libegl1 | grep -E '/libEGL\.so\.1$' | tee -a "$RUNNER_TEMP/kdenlive-evidence/libegl1-package.txt"
           # Ubuntu Noble's libopengl0 provides the exact SONAME missing in
           # run 52787573420 (https://packages.ubuntu.com/noble/amd64/libopengl0/filelist).
           # Record the actual installed version instead of guessing the runner's patch level.
@@ -57,21 +63,39 @@ jobs:
           chmod 700 kdenlive.AppImage
           ./kdenlive.AppImage --appimage-extract > "kdenlive-evidence/appimage-extract.log" 2>&1
           test -x squashfs-root/AppRun
-      - name: Diagnose executable and xcb plugin dynamic dependencies
+      - name: Diagnose executable and actual native receiver dependencies
         run: |
-          # These diagnostics log runtime linker evidence. The actual AppRun
-          # version and GUI launch in the next step remain the acceptance gate.
+          # The symlink AppRun.wrapped gives ldd a wrong $ORIGIN. Use its real
+          # ELF path and run in the exact environment from the verified AppRun
+          # hooks. Do not inject a different LD_LIBRARY_PATH into actual launch.
           cd "$RUNNER_TEMP"
           (
-            echo '=== Kdenlive executable ==='
-            ldd squashfs-root/AppRun.wrapped || true
-            echo '=== Qt xcb platform plugin(s) ==='
-            while IFS= read -r plugin; do
-              echo "$plugin"
-              ldd "$plugin" || true
-            done < <(find squashfs-root -type f -name libqxcb.so)
+            set +u
+            this_dir="$(readlink -f squashfs-root)"
+            source "$this_dir/apprun-hooks/craft-runenv-hook.sh"
+            source "$this_dir/apprun-hooks/linuxdeploy-plugin-qt-hook.sh"
+            printf 'Hook LD_LIBRARY_PATH: %s\n' "${LD_LIBRARY_PATH:-<unset>}"
+            for target in "$this_dir/AppRun.wrapped" \
+                          "$this_dir/usr/plugins/platforms/libqxcb.so" \
+                          "$this_dir/usr/bin/kdenlive_render" \
+                          "$this_dir/usr/bin/melt-7"; do
+              real="$(readlink -f "$target")"
+              echo "=== $real ==="
+              if [ -f "$real" ]; then
+                /usr/bin/readelf -d "$real" | grep -E 'RPATH|RUNPATH' || true
+                /usr/bin/ldd "$real" || true
+              else
+                echo "Diagnostic target does not exist: $real"
+              fi
+            done
           ) > kdenlive-evidence/linker-preflight.txt 2>&1
-          grep -E 'not found|cannot open' kdenlive-evidence/linker-preflight.txt || true
+          awk '/=> not found/{print $1}' kdenlive-evidence/linker-preflight.txt | sort -u > kdenlive-evidence/linker-missing-sonames.txt
+          if [ -s kdenlive-evidence/linker-missing-sonames.txt ]; then
+            echo 'Unresolved SONAMEs in real ELF dependency checks:'
+            cat kdenlive-evidence/linker-missing-sonames.txt
+          else
+            echo 'No missing SONAME reported by these ldd probes; actual AppRun remains authoritative.'
+          fi
       - name: Native GUI import, save, reopen and exact frame-ID render
         run: |
           set -euo pipefail
@@ -87,6 +111,16 @@ jobs:
             trap "kill $wm 2>/dev/null || true" EXIT
             /usr/bin/python3 scripts/v4-kdenlive-p3l.py "$RUNNER_TEMP/squashfs-root/AppRun" "$RUNNER_TEMP/kdenlive-evidence"
           ' 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/receiver-console.log"
+      - name: Show actual receiver stderr/stdout on failure
+        if: failure()
+        run: |
+          cd "$RUNNER_TEMP/kdenlive-evidence"
+          for name in version.log gui.log reopen.log native-render.log result.json; do
+            if [ -f "$name" ]; then
+              echo "=== $name ==="
+              tail -n 100 "$name"
+            fi
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
