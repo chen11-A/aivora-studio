@@ -1,3 +1,4 @@
+import {SpeechAuditionPreviewSession} from "./speech-audition-preview";
 import {copyContinuityPreview} from "./continuity-preview";
 import { finishLocalShutdown } from "./local-shutdown";
 import { bundledSubtitleFontPath } from "./linux-fontconfig";
@@ -15,7 +16,7 @@ import {checkMediaTools,loadMediaSettings,storeMediaSettings,resetMediaSettings}
 import type {MediaToolPaths} from "./media-settings-contract";
 import {readLastProject,persistLastProject,type LastProject} from "./last-project";
 import { WorkerClient } from "./worker-client";
-import { installPreviewProtocol, invalidatePreviews, publishPreview } from "./preview-protocol";
+import { installPreviewProtocol, invalidatePreviews, publishPreview, revokePreview } from "./preview-protocol";
 
 // Explicitly separate v4 state and output from v3. Ordinary launches cannot read old project DBs.
 app.setName("AIVORA Studio v4");
@@ -27,7 +28,8 @@ let mainWindow: BrowserWindow | undefined;
 let worker: WorkerClient | undefined;
 let activeDirectory: string | undefined;
 let lastProject:LastProject|undefined;
-let activeProjectId:string|undefined;
+let activeProjectId:string|undefined,activeRevision:number|undefined;
+const speechAudition=new SpeechAuditionPreviewSession({send,cancel:request=>worker?.connected?worker.request(request):undefined,publish:path=>publishPreview(path,"audio/wav"),revoke:revokePreview});
 const lastProjectFile=join(app.getPath("userData"),"last-v4-project.json");
 let previewRoot: string;
 let quitting = false;
@@ -65,6 +67,7 @@ async function send(request: WorkerRequest): Promise<WorkerResponse> {
 async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (!request || typeof request !== "object") throw new Error("无效操作。");
   const win = mainWindow!;
+  if(["new","open","reopen","close"].includes(request.kind))speechAudition.release();
   let response: WorkerResponse;
   switch (request.kind) {
     case "checkMediaTools":{
@@ -175,6 +178,10 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       response = await send({ ...request, path: selected.filePaths[0] });
       break;
     }
+    case "speechAudition":
+      if(request.projectId!==activeProjectId||request.revision!==activeRevision)throw Error("工程已发生变化，请刷新后重试。");
+      return speechAudition.prepare(request,previewRoot);
+    case "releaseSpeechAudition":speechAudition.release(request);return {kind:"cancelled"};
     case "reference":
       response = await send({ ...request, outputPath: join(previewRoot, randomUUID()) });
       break;
@@ -248,14 +255,15 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   }
   if (response.kind === "project") {
     if (activeDirectory !== response.directory) { invalidatePreviews();localComfyReview=undefined; }
+    if(activeProjectId!==response.snapshot.project.id||activeRevision!==response.snapshot.revision)speechAudition.release();
     activeDirectory = response.directory;
-    activeProjectId=response.snapshot.project.id;
+    activeProjectId=response.snapshot.project.id;activeRevision=response.snapshot.revision;
     if(lastProject?.directory!==activeDirectory||lastProject.projectId!==activeProjectId){
       const next={directory:activeDirectory,projectId:activeProjectId};
       try{await persistLastProject(lastProjectFile,next);lastProject=next;}catch{lastProject=next;return {...response,lastProjectWarning:"工程仍已保存，但最近项目记录未能写入；重新启动后请手动打开。"};}
     }
   } else if (response.kind === "closed") {
-    activeDirectory = undefined;activeProjectId=undefined;localComfyReview=undefined;
+    activeDirectory = undefined;activeProjectId=undefined;activeRevision=undefined;localComfyReview=undefined;speechAudition.release();
     invalidatePreviews();
   } else if(response.kind==="continuityReference"){
     const {path,...rest}=response,cache=join(previewRoot,randomUUID()+".png");
@@ -285,6 +293,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
     const { path, ...rest } = response;
     return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4", response.kind === "preview") };
   }
+  if(response.kind==="speechAudition")throw Error("试听回执缺少当前预览会话。");
   return response;
 }
 
@@ -313,7 +322,7 @@ app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
   if (quitting) return;
   event.preventDefault();
-  quitting = true;
+  quitting = true;speechAudition.release();
   void finishLocalShutdown(
     () => worker?.shutdown(),
     () => previewRoot ? rm(previewRoot, { recursive: true, force: true }) : undefined,

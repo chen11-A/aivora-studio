@@ -41,6 +41,8 @@ export function Editor(props: Props) {
   const [rollDelta,setRollDelta]=useState("1");
   const video=useRef<HTMLVideoElement>(null);
   const [playing,setPlaying]=useState(false);
+  const [programmePlayback,setProgrammePlayback]=useState(0);
+  const pauseForAudition=()=>{video.current?.pause();setPlaying(false);};
   const [playError,setPlayError]=useState("");
   const pendingFrame=useRef<number | null>(null);
   const initialReady=useRef(false);
@@ -53,6 +55,7 @@ export function Editor(props: Props) {
   const locate=(next:number)=>{ video.current?.pause(); if(mode==="stage")props.scrub(next);else void props.seek(next); };
   const movie=mode==="video"&&props.preview?.frame===undefined?props.preview:undefined;
   function startPlayer(element:HTMLVideoElement){
+    setProgrammePlayback(current=>current+1);
     void element.play().catch(error=>{if(video.current===element)setPlayError(`无法播放：${String(error)}`);});
   }
   useLayoutEffect(()=>{
@@ -212,7 +215,7 @@ export function Editor(props: Props) {
     {selected?.takeId&&!isRetimed(selected.retime)&&!isRetimed(clips[selectedIndex+1]?.retime)&&!clips[selectedIndex+1]?.transitionIn&&clips[selectedIndex+1]?.takeId&&(selected.shotId??selected.id)!==(clips[selectedIndex+1]!.shotId??clips[selectedIndex+1]!.id)&&<section className="panel"><ObservationPanel snapshot={snapshot} busy={props.busy||!!props.rendering} choices={[{label:"观察当前镜头至下一镜接缝",selection:{purpose:"seam",previousClipId:selected.id,nextClipId:clips[selectedIndex+1]!.id}}]}/></section>}
     <PortableDelivery snapshot={snapshot} plan={plan} busy={props.busy||!!props.rendering}/>
     <ObservationHistory snapshot={snapshot}/>
-    <SubtitlePanel snapshot={snapshot} plan={plan} clip={selected} frameTick={frameTick} busy={props.busy} edit={props.edit} exportSrt={props.subtitleExport}/>
+    <SubtitlePanel snapshot={snapshot} plan={plan} clip={selected} frameTick={frameTick} busy={props.busy} edit={props.edit} exportSrt={props.subtitleExport} programmePlayback={programmePlayback} onAuditionStart={pauseForAudition}/>
     <AudioInspector snapshot={snapshot} clip={selected} frameTick={frameTick} frame={frame} busy={props.busy} edit={props.edit} importAudio={props.importAudio}/>
   </section>;
 }

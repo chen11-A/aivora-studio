@@ -1,26 +1,36 @@
+import {VoiceAudition} from "./VoiceAudition";
+import type {SpeechAuditionSelection,SpeechAuditionRequest} from "../app/speech-audition-contract";
 import {SpeechReview} from "./SpeechReview";
-import {useState} from "react";
+import {useEffect,useState} from "react";
 import {currentDirectorProposal} from "../film";
 import {compileSubtitles,isSubtitleVoiceTrack,selectSubtitleLanguage,setSubtitleVariant,type SubtitleDocument} from "../subtitles";
 import {ticksToSeconds,secondsToTicks,type TimelineClip,type RenderPlan} from "../timeline";
 import type {Snapshot,RevisionEdit} from "../app/contracts";
 
-export function SubtitlePanel({snapshot,plan,clip,frameTick,busy,edit,exportSrt}:{snapshot:Snapshot;plan:RenderPlan;clip?:TimelineClip;frameTick:number;busy:boolean;edit(command:RevisionEdit,description:string):void;exportSrt():void}){
+export function SubtitlePanel({snapshot,plan,clip,frameTick,busy,edit,exportSrt,programmePlayback,onAuditionStart}:{snapshot:Snapshot;plan:RenderPlan;clip?:TimelineClip;frameTick:number;busy:boolean;edit(command:RevisionEdit,description:string):void;exportSrt():void;programmePlayback?:number;onAuditionStart?():void}){
  const episodeId=snapshot.production.activeEpisodeId;
  const document:SubtitleDocument=snapshot.production.subtitleDocuments.find(item=>item.episodeId===episodeId)?.document??{version:1,language:"zh-CN",lines:[]};
  const compiled=compileSubtitles(document,plan);
  const proposal=currentDirectorProposal(snapshot.film);
  const shot=proposal?.shots.find(item=>item.id===(clip?.shotId??clip?.id));
  const [beatId,setBeatId]=useState("");const [start,setStart]=useState("");const [end,setEnd]=useState("");const [lang,setLang]=useState("en-US");const [translation,setTranslation]=useState("");const [lineId,setLineId]=useState("");const [error,setError]=useState("");const [voiceAsset,setVoiceAsset]=useState("");const [voiceEnd,setVoiceEnd]=useState("");
+ const [audition,setAudition]=useState<{scope:string;request:SpeechAuditionRequest}>();
+ const scope=JSON.stringify([snapshot.project.id,snapshot.revision,episodeId,lineId,lang,voiceAsset,voiceEnd,clip?.id,programmePlayback]);
+ useEffect(()=>setAudition(old=>old?.scope===scope?old:undefined),[scope]);
+ const chooseAudition=(selection:SpeechAuditionSelection)=>{onAuditionStart?.();setAudition({scope,request:{kind:"speechAudition",projectId:snapshot.project.id,revision:snapshot.revision,requestId:crypto.randomUUID(),selection}});};
  const line=shot?.lines.find(item=>item.beatId===beatId);
  const currentLine=document.lines.find(item=>item.id===lineId);
+ const variant=currentLine?.variants.find(v=>v.language===lang.trim());
+ const candidate=snapshot.assets.find(a=>a.id===voiceAsset&&a.kind==="audio");
+ let candidateEnd=0;try{candidateEnd=voiceEnd.trim()?secondsToTicks(Number(voiceEnd)):candidate?.durationTick??0;}catch{/* invalid edit input */}
+ const selectedScope=episodeId&&currentLine?{episodeId,lineId:currentLine.id,language:lang.trim()}:undefined;
  const sourceStart=start===""?(clip?.sourceInTick??0)/frameTick:Number(start);
  const sourceEnd=end===""?(clip?.sourceOutTick??0)/frameTick:Number(end);
  const apply=(next:SubtitleDocument,description:string)=>{if(episodeId)edit({type:"setEpisodeSubtitles",episodeId,document:next},description);};
  const add=()=>{if(!clip||!shot||!line)return;apply({...document,lines:[...document.lines,{id:crypto.randomUUID(),beatId:line.beatId,shotId:shot.id,takeId:clip.takeId,originClipId:clip.originClipId??clip.id,videoAssetId:clip.assetId,sourceInTick:sourceStart*frameTick,sourceOutTick:sourceEnd*frameTick,sourceText:line.text,variants:[{language:"zh-CN",text:line.text,revision:0,manual:true}]}]},"保存源定位字幕");setStart("");setEnd("");setBeatId("");};
  const saveVoice=()=>{if(!currentLine)return;setError("");const existing=currentLine.variants.find(item=>item.language===lang.trim());const asset=snapshot.assets.find(item=>item.id===voiceAsset&&item.kind==="audio");if(!existing||!asset?.durationTick){setError("请先保存该语种文本并导入实际配音文件。");return;}try{const endTick=voiceEnd.trim()?secondsToTicks(Number(voiceEnd)):asset.durationTick;if(endTick<=0||endTick>asset.durationTick)throw new Error("配音源范围超出实测时长。");apply(setSubtitleVariant(document,currentLine.id,{...existing,revision:existing.revision+1,manual:true,voice:{assetId:asset.id,sourceInTick:0,sourceOutTick:endTick}},existing.revision),"绑定实测配音");}catch(e){setError(e instanceof Error?e.message:String(e));}};
  const saveVariant=()=>{if(!currentLine)return;setError("");const old=currentLine.variants.find(item=>item.language===lang.trim());try{apply(setSubtitleVariant(document,currentLine.id,{language:lang.trim(),text:translation,revision:old?old.revision+1:0,manual:true,voice:old?.text===translation?old.voice:undefined},old?.revision),"保存字幕语言版本");}catch(e){setError(e instanceof Error?e.message:String(e));}};
- return <details className="panel subtitle-panel"><summary>字幕 · {compiled.cues.length} 个当前语言时间段</summary>
+ return <details className="panel subtitle-panel" onToggle={e=>{if(!e.currentTarget.open)setAudition(undefined);}}><summary>字幕 · {compiled.cues.length} 个当前语言时间段</summary>
   <p className="hint">人工字幕锚定当前采用视频的源帧，裁切和拆分时自动重新映射。文字是计划对白或人工录入，并非已证实的实际发声/口型。当前语言字幕会烧录到视频预览和 MP4。</p>
   {!!shot?.lines.length&&clip?<div className="row wrap">
    <label className="field">原文对白<select aria-label="字幕原文对白" value={beatId} onChange={e=>setBeatId(e.target.value)}><option value="">选择原文对白</option>{shot.lines.map(item=><option value={item.beatId} key={item.beatId}>{item.text}</option>)}</select></label>
@@ -32,7 +42,9 @@ export function SubtitlePanel({snapshot,plan,clip,frameTick,busy,edit,exportSrt}
    <label className="field">编辑语言版本<select aria-label="选择字幕条目" value={lineId} onChange={e=>{setLineId(e.target.value);setTranslation("");}}><option value="">选择字幕</option>{document.lines.map(item=><option key={item.id} value={item.id}>{item.sourceText}</option>)}</select></label>
    {currentLine&&<div className="row wrap"><label className="field">语言代码<input aria-label="字幕语言代码" value={lang} onChange={e=>setLang(e.target.value)}/></label><label className="field">该语言人工文本<input aria-label="字幕人工译文" value={translation} onChange={e=>setTranslation(e.target.value)}/></label><button disabled={busy||!lang.trim()||!translation.trim()} onClick={saveVariant}>保存人工语言版本</button><button disabled={busy} onClick={()=>{if(window.confirm("移除此条字幕及其语言版本？可撤销。"))apply({...document,lines:document.lines.filter(item=>item.id!==currentLine.id)},"移除字幕");}}>移除此条字幕</button></div>}
    {currentLine?.variants.some(v=>v.language===lang.trim()&&v.voice)&&<small>改动这段文字后，旧录音会保留在素材库，不会自动作为新版配音；请听过后重新绑定。</small>}
-   {currentLine&&<div className="row wrap"><label className="field">导入的配音文件<select aria-label="字幕配音素材" value={voiceAsset} onChange={e=>setVoiceAsset(e.target.value)}><option value="">选择已导入音频</option>{snapshot.assets.filter(item=>item.kind==="audio").map(item=><option value={item.id} key={item.id}>{item.name}</option>)}</select></label><label className="field">源结束（秒）<input aria-label="配音源结束秒数" type="number" min="0" step=".01" placeholder="默认完整音频" value={voiceEnd} onChange={e=>setVoiceEnd(e.target.value)}/></label><button disabled={busy||!voiceAsset} onClick={saveVoice}>绑定实际配音</button></div>}
+   {currentLine&&<div className="row wrap"><label className="field">导入的配音文件<select aria-label="字幕配音素材" value={voiceAsset} onChange={e=>setVoiceAsset(e.target.value)}><option value="">选择已导入音频</option>{snapshot.assets.filter(item=>item.kind==="audio").map(item=><option value={item.id} key={item.id}>{item.name}</option>)}</select></label><label className="field">源结束（秒）<input aria-label="配音源结束秒数" type="number" min="0" step=".01" placeholder="默认完整音频" value={voiceEnd} onChange={e=>setVoiceEnd(e.target.value)}/></label><button disabled={busy||!voiceAsset} onClick={saveVoice}>绑定实际配音</button>
+   <button disabled={busy||!variant||!selectedScope||!candidate||candidateEnd<=0||candidateEnd>(candidate.durationTick??0)} onClick={()=>{if(selectedScope&&candidate)chooseAudition({...selectedScope,mode:"candidate",assetId:candidate.id,sourceOutTick:candidateEnd});}}>试听待绑定音频</button>
+   {variant?.voice&&selectedScope&&<button disabled={busy} onClick={()=>chooseAudition({...selectedScope,mode:"bound"})}>试听当前绑定音频</button>}<small className="hint">独立试听当前支持可精确核验的短 PCM WAV；其它导入格式仍可按原流程绑定。</small></div>}
    <label className="field">当前烧录语言<select aria-label="字幕烧录语言" value={document.language} onChange={e=>apply(selectSubtitleLanguage(document,e.target.value),"切换字幕语言")}>{[...new Set([document.language,...document.lines.flatMap(item=>item.variants.map(variant=>variant.language))])].map(language=><option key={language}>{language}</option>)}</select></label>
    {compiled.cues.map(cue=><div className="candidate-row" key={cue.lineId+":"+cue.clipId+":"+cue.startTick}><small>{ticksToSeconds(cue.startTick).toFixed(3)}–{ticksToSeconds(cue.endTick).toFixed(3)}s · {cue.language}</small><p>{cue.text}</p></div>)}
    {compiled.issues.map((issue,index)=><p className="hint" role={issue.severity==="error"?"alert":undefined} key={index}>{issue.message}</p>)}
@@ -41,7 +53,8 @@ export function SubtitlePanel({snapshot,plan,clip,frameTick,busy,edit,exportSrt}
   </>}
   {snapshot.timeline.tracks.some(t=>t.kind==="audio"&&isSubtitleVoiceTrack(t.id))&&<button disabled={busy} onClick={()=>{if(window.confirm("移除当前分集所有已应用的字幕配音轨？保留素材、字幕配音绑定及其它音轨，可撤销。"))edit({type:"clearAppliedSubtitleVoiceTracks"},"移除已应用的字幕配音轨");}}>移除已应用的字幕配音轨</button>}
   {!!document.wordHighlightApprovals?.length&&<p className="hint">{document.wordHighlightApprovals.length} 条人工逐词高亮审批；预览及导出重新核实实际语音和字幕依据，失效时保留普通文字。SRT 为普通字幕。</p>}
-  <SpeechReview key={`${snapshot.project.id}:${snapshot.revision}:${episodeId}:${currentLine?.id??"all"}`} snapshot={snapshot} lineId={currentLine?.id} busy={busy} edit={edit}/>
+  <SpeechReview key={`${snapshot.project.id}:${snapshot.revision}:${episodeId}:${currentLine?.id??"all"}`} snapshot={snapshot} lineId={currentLine?.id} busy={busy} edit={edit} onAudition={record=>{if(episodeId)chooseAudition({episodeId,lineId:record.lineId,language:record.language,mode:"evidence",recordId:record.recordId});}} onAuditionSelectionChanged={()=>setAudition(old=>old?.request.selection.mode==="evidence"?undefined:old)}/>
+  {audition?.scope===scope&&<VoiceAudition key={audition.request.requestId} request={audition.request} onClose={()=>setAudition(undefined)} onPlay={onAuditionStart}/>}
   {error&&<p role="alert">{error}</p>}
  </details>;
 }

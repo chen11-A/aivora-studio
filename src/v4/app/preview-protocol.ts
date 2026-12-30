@@ -29,6 +29,12 @@ export function publishPreview(path: string, contentType: string, reusableMovie 
   return `aivora-preview://local/${token}`;
 }
 
+/** Only revoke a private URL minted by publishPreview. */
+export function revokePreview(url:string):void {
+  const key=url.slice("aivora-preview://local/".length),file=files.get(key);
+  if(url===`aivora-preview://local/${key}`&&file){files.delete(key);void unlink(file.path).catch(()=>{});}
+}
+
 export function invalidatePreviews(): void {
   for (const file of files.values()) void unlink(file.path).catch(() => {});
   files.clear();

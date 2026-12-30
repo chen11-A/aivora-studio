@@ -8,7 +8,7 @@ const timingLabel={"word-evidence":"有词级时间证据",partial:"部分时间
 const comparisonLabel={exact:"文字相同","format-only":"仅书写格式差异",different:"识别与原计划不同","no-source":"无计划原文","no-speech":"未识别出文字"};
 const time=(tick:number|null)=>tick===null?"未返回":`${ticksToSeconds(tick).toFixed(3)} s`;
 
-export function SpeechReview({snapshot,lineId,busy,edit}:{snapshot:Snapshot;lineId?:string;busy:boolean;edit(command:RevisionEdit,description:string):void}){
+export function SpeechReview({snapshot,lineId,busy,edit,onAudition,onAuditionSelectionChanged}:{snapshot:Snapshot;lineId?:string;busy:boolean;edit(command:RevisionEdit,description:string):void;onAudition?(record:SpeechReviewRecord):void;onAuditionSelectionChanged?():void}){
  const [records,setRecords]=useState<SpeechReviewRecord[]>();
  const [running,setRunning]=useState(false);const [error,setError]=useState("");
  const [recordId,setRecordId]=useState("");const [wordIndexes,setWordIndexes]=useState<number[]>([]);
@@ -19,7 +19,7 @@ export function SpeechReview({snapshot,lineId,busy,edit}:{snapshot:Snapshot;line
  const validWords=wordIndexes.length>0&&firstSegment!=null&&wordIndexes.every((index,i)=>(i===0||index===wordIndexes[i-1]!+1)&&selected?.words[index]?.segmentIndex===firstSegment);
  const identity={projectId:snapshot.project.id,revision:snapshot.revision};
  function reset(){setWordIndexes([]);setCharacterId("");setSuggestion(undefined);}
- async function refresh(){setRunning(true);setError("");setRecordId("");reset();setRecords(undefined);
+ async function refresh(){onAuditionSelectionChanged?.();setRunning(true);setError("");setRecordId("");reset();setRecords(undefined);
   try{const response=await window.aivoraV4.request({kind:"listSpeechReview",...identity,lineId});
    if(response.kind==="speechReview"&&response.projectId===identity.projectId&&response.revision===identity.revision)setRecords(response.records);
   }catch(e){setError(e instanceof Error?e.message:String(e));}finally{setRunning(false);}
@@ -29,16 +29,17 @@ export function SpeechReview({snapshot,lineId,busy,edit}:{snapshot:Snapshot;line
    if(response.kind==="speechSuggestion"&&response.projectId===identity.projectId&&response.revision===identity.revision)setSuggestion(response.suggestion);
   }catch(e){setError(e instanceof Error?e.message:String(e));}finally{setRunning(false);}
  }
- return <details className="speech-review"><summary>语音识别证据 / 人工字幕卡点</summary>
+ return <details className="speech-review" onToggle={e=>{if(!e.currentTarget.open)onAuditionSelectionChanged?.();}}><summary>语音识别证据 / 人工字幕卡点</summary>
   <p className="hint">{lineId?"只查看选中的字幕条目。":"查看当前分集（包括历史条目）。"}仅显示工程中已保存的实际语音识别记录；本入口不会上传音频、生成新识别或自动修改已采用字幕。说话人编号不等于角色身份。</p>
   <button disabled={busy||running} onClick={()=>void refresh()}>查看已保存语音证据</button>
   {records&&<div data-testid="speech-review-list">{records.length?`${records.length} 条语音证据`:"无已保存的语音识别证据；不代表已经审核。"}
-   {!!records.length&&<label className="field">选择证据<select aria-label="语音证据记录" value={recordId} disabled={running} onChange={e=>{setRecordId(e.target.value);reset();}}><option value="">请选择</option>{records.map(record=><option key={record.recordId} value={record.recordId}>{record.status==="current"?"当前依据":"历史依据（不可套用）"} · {record.language} · {record.variantText.slice(0,35)} · {record.createdAt}</option>)}</select></label>}
+   {!!records.length&&<label className="field">选择证据<select aria-label="语音证据记录" value={recordId} disabled={running} onChange={e=>{onAuditionSelectionChanged?.();setRecordId(e.target.value);reset();}}><option value="">请选择</option>{records.map(record=><option key={record.recordId} value={record.recordId}>{record.status==="current"?"当前依据":"历史依据（不可套用）"} · {record.language} · {record.variantText.slice(0,35)} · {record.createdAt}</option>)}</select></label>}
   </div>}
   {selected&&<article className="candidate-row" data-testid="speech-evidence" data-status={selected.status}>
    <strong>{selected.status==="current"?"当前依据 · 尚未人工复核":"历史依据 · 已失效，不可输出新建议"}</strong>
    <p>计划文本：{selected.variantText}</p><p>实际识别文本：{selected.transcript||"未返回文字"}</p>
    <small>{timingLabel[selected.timingStatus]} · {comparisonLabel[selected.comparison]} · {selected.model} · 原声音频 {snapshot.assets.find(asset=>asset.id===selected.voiceAssetId)?.name??"历史素材"} · SHA256 {selected.voiceSha256.slice(0,12)}</small>
+   {onAudition&&selected.status==="current"&&<button disabled={busy||running} onClick={()=>onAudition(selected)}>试听当前证据原声</button>}
    {selected.uncertainty.map((item,index)=><p className="hint" key={index}>{item}</p>)}
    <p className="hint">下列时间是成片主时间轴上的识别词边界（不是视频源帧）；未返回的词没有自行估计时间。</p>
    <ul aria-label="实际识别词区间">{selected.words.map((word,index)=><li key={index}><label><input type="checkbox" aria-label={`选择识别词 ${index+1} ${word.text}`} checked={wordIndexes.includes(index)} disabled={busy||running||selected.status!=="current"||word.startTick===null||word.endTick===null} onChange={e=>{setSuggestion(undefined);setWordIndexes(old=>(e.target.checked?[...old,index]:old.filter(item=>item!==index)).sort((a,b)=>a-b));}}/> {word.text} · {time(word.startTick)} – {time(word.endTick)} · {word.speakerLabel??"说话人未返回"}</label></li>)}</ul>

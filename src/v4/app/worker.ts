@@ -1,3 +1,4 @@
+import {SpeechAuditionSession} from "./speech-audition";
 import { randomUUID } from "node:crypto";
 import { unlink, readFile, copyFile, open, writeFile } from "node:fs/promises";
 import {
@@ -38,7 +39,7 @@ const emptyTimeline = (size?: "1080" | "360"): TimelineDocument => ({
 let repository: Repo | undefined;
 let directory = "";
 let queue: Promise<unknown> = Promise.resolve();
-const extras=new WorkerExtras();
+const extras=new WorkerExtras(),speechAudition=new SpeechAuditionSession();
 const frameCache=new ExactFramePreviewCache();
 const comfy=new WorkerComfy(process.env.AIVORA_V4_COMFY_LEDGER??"");
 let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff" | "extra"; controller: AbortController } | undefined;
@@ -69,7 +70,7 @@ function snapshotAt(projectId: string, revision: number): Snapshot {
 }
 function projectResponse(): WorkerResponse {
   const snapshot=current().snapshot();
-  frameCache.setScope(snapshot.project.id,snapshot.revision);
+  frameCache.setScope(snapshot.project.id,snapshot.revision);speechAudition.invalidate(snapshot);
   return { kind: "project", directory, snapshot };
 }
 function stopRender(): void { activeRender?.controller.abort(); }
@@ -77,7 +78,7 @@ function stopRender(): void { activeRender?.controller.abort(); }
 function replaceRepository(next: Repo, nextDirectory: string): void {
   stopRender();
   frameCache.clear();
-  extras.reset();
+  extras.reset();speechAudition.cancel();
   comfy.reset();
   repository?.close();
   repository = next;
@@ -309,7 +310,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return projectResponse();
     }
     case "close":
-      stopRender();frameCache.clear();extras.reset();comfy.reset();
+      stopRender();frameCache.clear();extras.reset();comfy.reset();speechAudition.cancel();
       repository?.close();
       repository = undefined;
       directory = "";
@@ -476,6 +477,8 @@ port.on("message", ({ data }: { data: WorkerEnvelope }) => {
   if (request.kind === "cancelRender") {
     stopRender();
     result = Promise.resolve({ kind: "cancelled" });
+  } else if(request.kind==="releaseSpeechAudition"){speechAudition.cancel(request);result=Promise.resolve({kind:"cancelled"});
+  } else if(request.kind==="speechAudition"){result=(async()=>speechAudition.run(current(),request,tools))();
   } else if(request.kind==="cancelOutlineChunk"||request.kind==="cancelDirectorCandidate"){result=runExtra(request); // Do not queue behind the request being cancelled.
   } else if(request.kind==="stageGuide"||request.kind==="observe"||request.kind==="continuityReference"||request.kind==="continuityCheck"||request.kind==="continuityOpen"||request.kind==="portableDelivery"||request.kind==="referenceInspect"||request.kind==="referenceSheet"){result=queue.catch(()=>{}).then(()=>runExtra(request));
   } else if (request.kind === "animatic") {
