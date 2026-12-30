@@ -41,7 +41,14 @@ try{
   await entity.getByText("母资产 / 版本",{exact:true}).click();
   await entity.getByRole("textbox",{name:"阿宁 新版本名称"}).fill("雨夜服装");
   await entity.getByRole("button",{name:"新增资产版本"}).click();await status("新增资产版本完成");
-  await entity.getByRole("combobox",{name:"阿宁 参考版本"}).selectOption({label:"雨夜服装"});
+  const variantState=(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot.film;
+  const actors=variantState.outline.entities.filter(item=>item.kind==="character"&&item.name==="阿宁");
+  assert.equal(actors.length,1,"本用例必须有唯一阿宁身份");
+  const variants=variantState.variants.filter(item=>item.entityId===actors[0].id&&item.outlineId===variantState.outline.id&&item.scriptRevision===variantState.scriptRevision&&item.name==="雨夜服装");
+  assert.equal(variants.length,1,"刚保存的雨夜服装必须具有唯一版本身份");
+  const version=entity.getByRole("combobox",{name:"阿宁 参考版本"});
+  await version.selectOption({value:variants[0].id});
+  assert.equal(await version.locator("option:checked").innerText(),"版本 雨夜服装");
   await choose(paths);await page.getByRole("button",{name:"导入视频",exact:true}).click();await status("导入视频完成");
   await stage("分镜");await page.getByRole("button",{name:"生成本地导演计划"}).click();await status("生成本地导演计划完成");
   await page.getByRole("button",{name:"采用导演计划",exact:true}).click();await status("采用导演计划完成");
