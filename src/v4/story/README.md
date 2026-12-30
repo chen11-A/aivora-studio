@@ -17,7 +17,12 @@
    references and explicit recognized speaker-name line labels. Ambiguous prose attribution is
    a review item, even when the character's name appears somewhere in the source.
    assembleFilmOutline requires every approved chunk in order and uses the existing FilmOutline
-   validator. confirmOutlineSpeakers requires every ambiguous beat explicitly reviewed and permits
+   validator. Contextual evidence range coverage does not prove all action text was extracted.
+   The assembled candidate includes a derived actionTextReview, shared with the existing outline
+   confirmation UI: uniquely located literal excerpts may cover a shared wide quote; uncovered
+   nonblank source ranges and ambiguous/paraphrased actions are nonblocking review advice, not
+   a claim of missing events or narrative completeness. No dialogue-prefix check is replaced.
+   confirmOutlineSpeakers requires every ambiguous beat explicitly reviewed and permits
    a correction to another known character. The caller must present the candidate for reviewer
    approval before issuing the existing setFilmOutline command; creative expansions are separate.
 4. compileDirectorRequest binds the exact approved outline, selected reference asset digests and

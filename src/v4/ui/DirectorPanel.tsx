@@ -63,7 +63,7 @@ export function DirectorPanel({ snapshot, busy, edit, preview, rendering, render
 
   return <section className="panel planning-panel">
     <div className="row between"><h2>导演计划</h2><button className="primary" disabled={busy || !active} onClick={() => edit({ type: "proposeDirector" }, "生成本地导演计划")}>{latest ? "重新拟定计划" : "生成本地导演计划"}</button></div>
-    <p className="hint">{!active ? "剧本或节拍未确认，旧计划不能用于当前稿。" : "根据已确认节拍估算时长、保持原文事件顺序。规则预估不代表 AI 导演或真实动作、对白表现。"}</p>
+    <p className="hint">{!active ? "剧本或节拍未确认，旧计划不能用于当前稿。" : "根据已确认节拍估算时长并按节拍顺序编排。引用范围或节拍齐全不证明原文因果完整，也不代表 AI 导演或真实动作、对白表现。"}</p>
     {latest && active && <>
       <div className="row between"><strong data-testid="planned-time" data-frames={episodeTicks/frameToTick(1,snapshot.timeline.frameRate)}>{episodeShots.length} 镜 · {ticksToSeconds(episodeTicks).toFixed(2)} 秒（计划）</strong>
         <button className="primary" disabled={busy || adopted} onClick={() => edit({ type: "adoptDirectorProposal", proposalId: latest.id }, "采用导演计划")}>{adopted ? "当前计划已采用" : "采用导演计划"}</button></div>

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "../core/json";
 import { probeMedia, type MediaProbe, type MediaTools, type ResolveMedia } from "../media";
 import { checkAbort, fingerprint, flushFile } from "../media/process";
-import { isRetimed, TICKS_PER_SECOND, ticksPerFrame, type FrameRate, type RenderPlan, type RenderSpan } from "../timeline";
+import { isRetimed, TICKS_PER_SECOND, ticksPerFrame, validateAudioOwnership, type FrameRate, type RenderPlan, type RenderSpan } from "../timeline";
 
 export interface OtioOptions {
   name: string;
@@ -86,8 +86,14 @@ function baseCheck(plan: RenderPlan): void {
   if(plan.dialogueDucking)throw new Error("OTIO 本轮不支持对白优先包络，不能静默丢失混音效果。");
   if(plan.transitions.length)throw new Error("OTIO 本轮不支持叠化交接，不能静默降级为硬切。");
   if(plan.videoSpans.some(span=>isRetimed(span.retime)))throw new Error("OTIO 本轮不支持变速或定格交接，不能静默恢复为原速。");
+  // The desktop's explicit mute/replace workflow is mixed even when no
+  // picture participates in audio. Preserve that exact plan, never convert it.
+  if (plan.audioMode === "mixed") {
+    if (plan.videoSpans.some(span => span.nativeAudio)) throw new Error("OTIO 不支持有参与原声的混音交接；不会自动静音画面。");
+    validateAudioOwnership(plan);
+  }
   if (plan.version !== 1 || plan.ticksPerSecond !== TICKS_PER_SECOND ||
-      (plan.audioMode !== "native" && plan.audioMode !== "tracks") || !Number.isSafeInteger(plan.totalTicks) ||
+      (plan.audioMode !== "native" && plan.audioMode !== "tracks" && plan.audioMode !== "mixed") || !Number.isSafeInteger(plan.totalTicks) ||
       plan.totalTicks <= 0 || plan.totalFrames * ticksPerFrame(plan.frameRate) !== plan.totalTicks ||
       !Number.isSafeInteger(plan.width) || !Number.isSafeInteger(plan.height) || plan.width < 1 || plan.height < 1 ||
       plan.videoSpans.length < 1 || (plan.audioMode === "native" && plan.audioSpans.length > 0)) {
@@ -137,6 +143,7 @@ function buildTimeline(plan: RenderPlan, inventory: Inventory[], options: Pick<O
     const video = source.probe.video;
     const native = (span as RenderSpan & { nativeAudio?: { participation: string } }).nativeAudio;
     if (native && (plan.audioMode !== "native" || native.participation !== "native-mix")) throw new Error("OTIO 不支持当前画面原声混音归属");
+    if (plan.audioMode === "mixed" && source.probe.audio) throw new Error("OTIO 该独立音轨组合要求画面素材实际无音轨；不自动丢弃或转换原声。");
     if (!video || source.probe.kind !== "video" || video.startTick !== 0 ||
         span.sourceOutTick > source.probe.durationTick || span.timelineStartTick !== end || span.trackId !== videoTrackId ||
         span.outputStartFrame !== frames(span.timelineStartTick, plan.frameRate) ||

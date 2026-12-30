@@ -18,7 +18,7 @@ import type {ExtraWorkerRequest} from "./extra-contracts";
 import {validateShotGroup} from "./shot-group";
 import { adoptedTimeline,asMixed,localTake,checkGuidedAudio } from "./worker-edits";
 import { compileSubtitles, compileVoiceTracks, editPictureWithSubtitleVoices, withoutAppliedSubtitleVoices, exportSrt, isSubtitleVoiceTrack } from "../subtitles";
-import { exportOtioPackage } from "../delivery";
+import { exportHandoff } from "./handoff";
 import { inspectOutput } from "../qc";
 import { currentDirectorProposal } from "../film";
 import { proposeDirector, compileAnimatic } from "../director";
@@ -405,8 +405,8 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     const issues = await target.verifyAssets();
     if (issues.some(issue => paths.has(issue.assetId))) throw new Error("工程素材校验发现问题，请检查原始素材是否完整。");
     if(request.kind==="handoff"){
-      const result=await exportOtioPackage(plan,resolve,request.outputPath,tools,{name:snapshot.project.title,revision:snapshot.revision,purpose:"production",unsupportedFeatures:[...(subtitles?.cues.length?["烧录字幕"]:[]),...(plan.videoSpans.some(span=>isRetimed(span.retime))?["变速/定格"]:[]),...(plan.transitions.length?["叠化"]:[]),...(overlay?.clips.length?["V2 画中画"]:[])]},controller.signal);
-      return {kind:"handoff",projectId:snapshot.project.id,revision:snapshot.revision,result};
+      const receipt=await exportHandoff({format:request.format===undefined?"otio":request.format,plan,resolveMedia:resolve,outputPath:request.outputPath,tools,assets:snapshot.assets,signal:controller.signal,options:{name:snapshot.project.title,revision:snapshot.revision,purpose:"production",unsupportedFeatures:[...(subtitles?.cues.length?["烧录字幕"]:[]),...(plan.videoSpans.some(span=>isRetimed(span.retime))?["变速/定格"]:[]),...(plan.transitions.length?["叠化"]:[]),...(overlay?.clips.length?["V2 画中画"]:[])]}});
+      return receipt?{kind:"handoff",projectId:snapshot.project.id,revision:snapshot.revision,episodeId:snapshot.production.activeEpisodeId,...receipt}:{kind:"cancelled"};
     }
     const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal,options);
     if (request.kind === "preview") {

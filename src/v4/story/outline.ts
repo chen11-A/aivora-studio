@@ -1,6 +1,6 @@
 import type { ProjectEpisode, ProjectScene } from "../core/types";
 import { canonicalJson, detached } from "../core/json";
-import { validateFilmOutline, type FilmBeat, type FilmEntity, type FilmOutline } from "../film";
+import { reviewActionText, validateFilmOutline, type ActionTextReview, type FilmBeat, type FilmEntity, type FilmOutline } from "../film";
 import { byId } from "../film/validation";
 import type { JobInput } from "../providers/contracts";
 import { assertApproved, storyDigest, sourceHash, validBoundary, type ApprovedSegmentation, type SegmentationScope, type SourceChunk } from "./source";
@@ -151,6 +151,8 @@ export interface OutlineCandidate {
   speakerReviews: SpeakerReview[];
   /** Human approval must explicitly resolve ambiguous attributions before adoption. */
   requiresSpeakerReview: boolean;
+  /** Derived literal-offset advice for the existing review; not a transport or saved outline field. */
+  actionTextReview: ActionTextReview;
 }
 
 /** Whitespace-only chunks are accounted for locally, never require model calls. */
@@ -186,7 +188,7 @@ export function assembleFilmOutline(source: ApprovedSegmentation, chunks: readon
   }
   const outline = { id: outlineId, scriptRevision: source.scriptRevision, entities: [...entities.values()], scenes: [...scenes.values()], beats };
   validateFilmOutline(outline, source.text);
-  return detached({ outline, proposedExpansions: expansions, speakerReviews, requiresSpeakerReview: speakerReviews.length > 0 });
+  return detached({ outline, proposedExpansions: expansions, speakerReviews, requiresSpeakerReview: speakerReviews.length > 0, actionTextReview: reviewActionText(outline,source.text) });
 }
 
 /** Explicit reviewer confirmation, not an upload authorization and not proof of recorded speech. */

@@ -10,6 +10,7 @@ import type { FilmOutline } from "../film";
 import type { AnimaticResult, AnimaticVoiceSelection } from "../animatic";
 import type { SceneStage, StageBinding } from "../stage";
 import type { OtioPackageResult } from "../delivery";
+import type {KdenliveExactVideoPackageResult,KdenliveExactAvStemPackageResult} from "../delivery/kdenlive-exact";
 import type { QualityReport } from "../qc";
 import type { BatchReview } from "../production/batch-review";
 export type { BatchReview } from "../production/batch-review";
@@ -19,6 +20,10 @@ import type { TimelineDocument, TimelineClip, VideoRetime } from "../timeline";
 
 // Only data crosses the isolated process boundary, never a repository or media bytes.
 export type Snapshot = ProjectSnapshot<TimelineDocument>;
+export type HandoffFormat = "otio" | "kdenlive";
+export type HandoffPayload =
+  | {format:"otio";result:OtioPackageResult}
+  | {format:"kdenlive";result:KdenliveExactVideoPackageResult|KdenliveExactAvStemPackageResult};
 export type RevisionEdit =
   | { type: "editScript"; scriptText: string }
   | { type: "renameProject"; title: string }
@@ -76,7 +81,7 @@ export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest | Med
   | { kind: "preview"; projectId: string; revision: number; normalizeAudio?:boolean }
   | { kind: "export"; projectId: string; revision: number; normalizeAudio?:boolean }
   | { kind:"subtitleExport";projectId:string;revision:number }
-  | { kind: "handoff"; projectId: string; revision: number }
+  | { kind: "handoff"; projectId: string; revision: number; format?:HandoffFormat }
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
   | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
   | { kind: "cancelRender" };
@@ -94,7 +99,7 @@ export type DesktopResponse = ExtraDesktopResponse | ComfyWorkerData
   | { kind: "animatic"; projectId: string; revision: number; url: string; receipt: AnimaticReceipt }
   | { kind: "frame"; projectId: string; revision: number; frame: number; url: string; subtitleNotes?:string[] }
   | { kind: "preview"; projectId: string; revision: number; url: string; durationTick: number; subtitleNotes?:string[] }
-  | { kind: "handoff"; projectId: string; revision: number; result: OtioPackageResult }
+  | ({ kind: "handoff"; projectId: string; revision: number; episodeId?:string } & HandoffPayload)
   | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport; subtitleNotes?:string[] }
   | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
   | {kind:"batchReview";review:BatchReview};
@@ -113,7 +118,7 @@ export type WorkerRequest = ExtraWorkerRequest | ComfyWorkerRequest
   | { kind: "preview"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
   | { kind: "export"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
   | {kind:"subtitleExport";projectId:string;revision:number;outputPath:string}
-  | { kind: "handoff"; projectId: string; revision: number; outputPath: string }
+  | { kind: "handoff"; projectId: string; revision: number; outputPath: string; format?:HandoffFormat }
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
   | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
   | { kind: "cancelRender" };
@@ -126,7 +131,7 @@ export type WorkerResponse = ExtraWorkerResponse | ComfyWorkerData
   | { kind: "animatic"; projectId: string; revision: number; path: string; receipt: AnimaticReceipt }
   | { kind: "frame"; projectId: string; revision: number; frame: number; path: string; subtitleNotes?:string[] }
   | { kind: "preview"; projectId: string; revision: number; path: string; durationTick: number; subtitleNotes?:string[] }
-  | { kind: "handoff"; projectId: string; revision: number; result: OtioPackageResult }
+  | ({ kind: "handoff"; projectId: string; revision: number; episodeId?:string } & HandoffPayload)
   | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport; subtitleNotes?:string[] }
   | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
   | {kind:"batchReview";review:BatchReview};

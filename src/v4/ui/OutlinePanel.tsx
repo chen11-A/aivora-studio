@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { FilmEntity, FilmOutline, FilmBeat } from "../film";
+import {reviewActionText,type FilmEntity,type FilmOutline,type FilmBeat} from "../film";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
 import { prepareOutline } from "./outline-draft";
 
@@ -23,11 +23,19 @@ export function OutlinePanel({ snapshot, busy, edit }: { snapshot: Snapshot; bus
     JSON.stringify(existing.scenes) === JSON.stringify(draft.scenes) &&
     JSON.stringify(existing.entities) === JSON.stringify(draft.entities) &&
     JSON.stringify(existing.beats) === JSON.stringify(draft.beats);
+  const review = reviewActionText(draft,snapshot.project.scriptText);
+  const first=review.unextractedRanges[0];
+  const excerpt=first?Array.from(snapshot.project.scriptText.slice(first.start,first.end)):undefined;
   return <section className="panel outline-panel">
     <div className="row between"><h2>场次与故事节拍 <span>{draft.beats.length} 项</span></h2>
       <button className="primary" disabled={busy || confirmed || !draft.beats.length || draft.beats.some(beat => !beat.text.trim() || (beat.kind === "dialogue" && !beat.speakerId))}
         onClick={() => edit({ type: "setFilmOutline", outline: { ...draft, id: crypto.randomUUID() } }, "确认故事节拍")}>确认故事节拍</button></div>
-    <p className="hint">{confirmed ? "已确认本稿。可以修改节拍并重新确认。" : "本地按行整理。场次1：地点 和 姓名：对白 可识别；请审核每一行、说话人及场次，未使用 AI 理解小说。确认后才能进入导演计划。"}</p>
+    <p className="hint">{confirmed ? "已确认本稿的节拍。原文引用范围不代表因果完整或已经拍出；可以修改节拍并重新确认。" : "本地按行整理。场次1：地点 和 姓名：对白 可识别；请审核每一行、说话人及场次，未使用 AI 理解小说。确认后才能进入导演计划。"}</p>
+    {(first||review.unlocatedBeatIds.length>0)&&<p className="hint" data-testid="action-text-review">
+      {first&&excerpt&&<>有 {review.unextractedRanges.length} 处原文引文未逐字摘入已定位的动作文字，例如 [{first.start}, {first.end})「{excerpt.slice(0,60).join("")}{excerpt.length>60?"…":""}」。可能是背景或上下文，不能据此认定漏拍，请核对关键因果。 </>}
+      {review.unlocatedBeatIds.length>0&&<>有 {review.unlocatedBeatIds.length} 条动作文字为改写或无法唯一定位原文，含义需核对。 </>}
+      这是文字定位提示，不影响人工确认，也不代表真实画面或声音验收。
+    </p>}
     <div className="row wrap">
       <select aria-label="实体种类" value={kind} onChange={e => setKind(e.target.value as FilmEntity["kind"])}>
         {Object.entries(entityLabels).map(([key,label]) => <option key={key} value={key}>{label}</option>)}

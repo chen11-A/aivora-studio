@@ -204,9 +204,12 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       response=await send({...request,outputPath:selected.filePath});break;
     }
     case "handoff": {
-      const selected = await dialog.showOpenDialog(win,{title:"选择可编辑素材包的父目录",properties:["openDirectory"]});
+      const format=request.format===undefined?"otio":request.format;
+      if(format!=="otio"&&format!=="kdenlive")throw new Error("未知的可编辑交付格式。");
+      const compatible=format==="kdenlive";
+      const selected = await dialog.showOpenDialog(win,{title:compatible?"选择 Kdenlive 兼容包的父目录":"选择可编辑素材包的父目录",properties:["openDirectory"]});
       if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
-      response=await send({...request,outputPath:join(selected.filePaths[0],`AIVORA-OTIO-${randomUUID()}`)});
+      response=await send({...request,format,outputPath:join(selected.filePaths[0],`AIVORA-${compatible?"KDENLIVE":"OTIO"}-${randomUUID()}`)});
       break;
     }
     case "stageGuide":case "observe":case "portableDelivery":{

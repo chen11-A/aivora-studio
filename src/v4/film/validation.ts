@@ -27,7 +27,8 @@ function refs(ids: string[] | undefined, entities: ReadonlyMap<string, FilmEntit
   for (const id of ids) entityRef(entities, id, kind);
 }
 
-/** Validate source ranges and exact dialogue without guessing meaning from action prose. */
+/** Validate contextual source ranges and exact dialogue; range coverage is not proof
+ * that all action prose was extracted, or that the story was conveyed. */
 export function validateFilmOutline(outline: FilmOutline, source: string): void {
   text(outline?.id, "剧本提纲 ID");
   text(outline.scriptRevision, "原文修订");

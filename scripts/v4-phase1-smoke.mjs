@@ -10,7 +10,10 @@ const evidence = resolve("artifacts/v4-smoke");
 const profile = join(root, "isolated-v4");
 const ffmpeg = process.env.AIVORA_V4_FFMPEG || "ffmpeg";
 const ffprobe = process.env.AIVORA_V4_FFPROBE || "ffprobe";
-const script = "场次1：书店\n阿宁：你好。\n阿宁拿起钥匙。\n场次2：街道\n阿宁：再见。\n她走了。";
+const actionExcerpt = "她去门边找钥匙。";
+const actionTail = "口袋是空的。她只好翻窗出去。";
+const actionText = actionExcerpt + actionTail;
+const script = `场次1：书店\n阿宁：你好。\n${actionText}\n场次2：街道\n阿宁：再见。\n她走了。`;
 const reference = join(root, "reference.png");
 const footage = join(root, "real-video.mp4");
 const guideWav=join(root,"local-guide.wav");
@@ -54,8 +57,43 @@ try {
     await page.getByRole("combobox",{name:"场次 2 场景实体"}).selectOption({label:"街道"});
     await page.locator(".beat-row").nth(2).getByRole("checkbox",{name:"钥匙"}).check();
     await page.locator(".beat-row").nth(2).getByRole("checkbox",{name:"阿宁"}).check();
-    await page.getByRole("button",{name:"确认故事节拍"}).click();
+    // Real author edit within the original line's wider quote. The literal
+    // review is advice only: the existing confirmation still writes the draft.
+    const actionField=page.getByRole("textbox",{name:"节拍 3 内容",exact:true});
+    const confirmOutline=page.getByRole("button",{name:"确认故事节拍",exact:true});
+    const actionReview=page.getByTestId("action-text-review");
+    const confirmedHint=page.getByText("已确认本稿的节拍。原文引用范围不代表因果完整或已经拍出；可以修改节拍并重新确认。",{exact:true});
+    const omittedStart=script.indexOf(actionText)+actionExcerpt.length,omittedEnd=omittedStart+actionTail.length;
+    const omittedRange=`[${omittedStart}, ${omittedEnd})`;
+    assert.equal(await actionField.inputValue(),actionText);
+    assert.equal(await actionReview.count(),0);
+    await actionField.fill(actionExcerpt);
+    await actionReview.waitFor();
+    const literalReview=await actionReview.textContent();
+    assert.ok(literalReview.includes(omittedRange)&&literalReview.includes(actionTail)&&literalReview.includes("不能据此认定漏拍"));
+    assert.equal(await page.locator(".beat-row").nth(2).locator("p").textContent(),actionText,"原文引文不应被草稿缩写改变");
+    assert.equal(await confirmOutline.isEnabled(),true);
+    await confirmOutline.click();
     await status("确认故事节拍完成");
+    await confirmedHint.waitFor();
+    assert.equal(await actionField.inputValue(),actionExcerpt);
+    assert.ok((await actionReview.textContent()).includes(omittedRange));
+    assert.equal(await confirmOutline.isEnabled(),false);
+    await actionReview.scrollIntoViewIfNeeded();
+    await page.screenshot({path:join(evidence,"v4-phase1-action-review.png")});
+    await actionField.fill("她找钥匙未果，从窗出去。");
+    await actionReview.filter({hasText:"改写或无法唯一定位原文"}).waitFor();
+    assert.ok(!(await actionReview.textContent()).includes("未逐字摘入"),"意译不可被误判为已证实的字面缺失");
+    assert.equal(await confirmOutline.isEnabled(),true);
+    await actionField.fill(actionText);
+    await actionReview.waitFor({state:"detached"});
+    assert.equal(await confirmOutline.isEnabled(),true);
+    await confirmOutline.click();
+    await status("确认故事节拍完成");
+    await confirmedHint.waitFor();
+    assert.equal(await actionField.inputValue(),actionText);
+    assert.equal(await actionReview.count(),0);
+    assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),script);
     await page.screenshot({path:join(evidence,"v4-phase1-outline.png")});
     await stage("角色场景");
     await choose([reference]);
@@ -75,13 +113,16 @@ try {
     await page.waitForFunction(()=>{const img=document.querySelector('img[alt="阿宁 参考图片"]');return img?.complete&&img.naturalWidth===320;});
     await page.screenshot({path:join(evidence,"v4-phase1-references.png")});
     await stage("分镜");
+    await page.locator(".planning-panel").getByText("根据已确认节拍估算时长并按节拍顺序编排。引用范围或节拍齐全不证明原文因果完整，也不代表 AI 导演或真实动作、对白表现。",{exact:true}).waitFor();
     await page.getByRole("button",{name:"生成本地导演计划"}).click();
     await status("生成本地导演计划完成");
     assert.equal(await page.getByRole("button",{name:"生成故事卷预演"}).count(),0,"不得预演未采用的计划");
     await page.getByRole("button",{name:"采用导演计划",exact:true}).click();
     await status("采用导演计划完成");
     const frames = Number(await page.getByTestId("planned-time").getAttribute("data-frames"));
-    assert.ok(frames>0);
+    // P3P's real Linux and Windows smoke both rendered 302 planned frames.
+    // This fixture still has the same six beats, two lines and action timing.
+    assert.equal(frames,302,"文字定位回归不应改变既有故事卷时长");
     await page.getByRole("button",{name:"生成故事卷预演"}).click();
     await page.getByRole("status").filter({hasText:"故事卷预演完成"}).waitFor({timeout:120000});
     await page.waitForFunction(()=>{const video=document.querySelector('video[aria-label="本地故事卷预演"]');return video?.readyState>=2&&video.videoWidth>0;});
@@ -162,6 +203,11 @@ try {
     await page.getByRole("button",{name:"定位预览帧"}).click();
     await page.waitForFunction(()=>{const img=document.querySelector('img[alt="实际解码预览帧"]');return img?.complete&&img.naturalWidth>0;});
     await page.screenshot({path:join(evidence,"v4-phase1-actual-edit.png")});
-    console.log(JSON.stringify({ok:true,animaticPath,guidedPath,plannedFrames:frames,exportPath,actualVideoFrames:36}));
+    console.log(JSON.stringify({ok:true,animaticPath,guidedPath,plannedFrames:frames,exportPath,actualVideoFrames:36,
+      actionTextReview:{omittedStart,omittedEnd,excerpt:actionTail,confirmedWithoutGate:true,paraphraseUncertain:true,restored:true,directorCreativeCompletionClaim:false}}));
+  } catch(error) {
+    const failedWindow=app.windows()[0];
+    if(failedWindow)await failedWindow.screenshot({path:join(evidence,"v4-phase1-failure.png"),timeout:5000}).catch(()=>undefined);
+    throw error;
   } finally { await app.close(); }
 } finally { await rm(root,{recursive:true,force:true}); }

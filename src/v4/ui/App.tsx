@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { compileTimeline, frameToTick, ticksToSeconds } from "../timeline";
-import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
+import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot, HandoffFormat } from "../app/contracts";
 import {ReferenceQCPanel} from "./ReferenceQCPanel";
 import {VfrPanel} from "./VfrPanel";
 import {StoryReview} from "./StoryReview";
@@ -168,7 +168,7 @@ export function App() {
     }
   }
 
-  async function render(kind: "preview" | "export" | "handoff", autoplay = false) {
+  async function render(kind: "preview" | "export" | "handoff", autoplay = false, format:HandoffFormat="otio") {
     const at = latest.current;
     if (!at || !plan?.totalFrames || renderLock.current) return;
     const ticket = ++frameRequest.current;
@@ -180,10 +180,11 @@ export function App() {
     }
     if (kind === "preview") movieCache.current = undefined; // backend replaces the previous reusable movie
     renderLock.current = true;
-    setRendering(kind === "preview" ? "生成整集预览" : kind==="handoff"?"导出可编辑素材包":"导出 MP4");
+    setRendering(kind === "preview" ? "生成整集预览" : kind==="handoff"?format==="kdenlive"?"核验并导出 Kdenlive 兼容素材包":"导出可编辑素材包":"导出 MP4");
     setFailed(false);
     try {
-      const result = await window.aivoraV4.request({ kind, projectId: at.snapshot.project.id, revision: at.snapshot.revision, ...(kind==="handoff"?{}:{normalizeAudio}) });
+      const scope={projectId:at.snapshot.project.id,revision:at.snapshot.revision};
+      const result = await window.aivoraV4.request(kind==="handoff"?{kind,...scope,format}:{kind,...scope,normalizeAudio});
       if (result.kind === "preview") {
         if (acceptsRender(latest.current?.snapshot, result)) {
           if (ticket === frameRequest.current) {
@@ -195,7 +196,8 @@ export function App() {
           setStatus(`修订 ${result.revision} 的预览已过期，未覆盖当前画面。`);
         }
       } else if(result.kind==="handoff"){
-        setHandoff(result);setStatus(`可编辑素材包已导出 · 修订 ${result.revision} · 接收客户端未验证：${result.result.directory}`);
+        const isCurrent=acceptsRender(latest.current?.snapshot,result);
+        setHandoff(result);setStatus(`${result.format==="kdenlive"?"Kdenlive 兼容素材包已导出":"可编辑素材包已导出"} · 修订 ${result.revision}${isCurrent?"":"（先前版本）"} · ${result.format==="otio"?"接收客户端未验证":"需在接收端核对"}：${result.result.directory}`);
       } else if (result.kind === "export") {
         const isCurrent = acceptsRender(latest.current?.snapshot, result);
         setQuality(result);

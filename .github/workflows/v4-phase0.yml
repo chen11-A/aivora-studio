@@ -66,6 +66,12 @@ jobs:
       - name: Windows Phase 2 real entry smoke
         if: runner.os == 'Windows'
         run: pnpm v4:phase2-smoke
+      - name: Linux explicit OTIO and Kdenlive real entry smoke
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node scripts/v4-handoff-smoke.mjs
+      - name: Windows explicit OTIO and Kdenlive real entry smoke
+        if: runner.os == 'Windows'
+        run: node scripts/v4-handoff-smoke.mjs
       - name: Linux Phase 3A real entry smoke
         if: runner.os == 'Linux'
         run: xvfb-run -a pnpm v4:phase3-smoke

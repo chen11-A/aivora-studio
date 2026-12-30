@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cp, mkdtemp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -280,6 +280,74 @@ describe("opt-in Kdenlive exact video candidate (actual FFmpeg)", () => {
       await expect(exportKdenliveExactVideoPackage(longPlan!,resolveForTest,failedDestination,tools,options)).rejects.toThrow(/展示时长/);
       expect(injected).toBe(true);
       await expect(stat(failedDestination)).rejects.toMatchObject({code:"ENOENT"});
+    }finally{spy.mockRestore();}
+  },60000);
+
+  it("reuses only exact source evidence within an export, still validates every proxy, and cancels a fresh transaction without retained cache",async()=>{
+    // Four unique byte-identical staged source/ranges and six repeated occurrences.
+    // The marker sources already used by the real receiver fixture are immutable and distinct.
+    const spans = [["v1",15],["v2",45],["v1",45],["v2",15],["v1",15],
+      ["v2",45],["v1",45],["v2",15],["v1",15],["v2",45]] as const;
+    const edited=compileTimeline({version:1,width:1280,height:720,frameRate:{num:30,den:1},audioMode:"tracks",
+      tracks:[{id:"V1",kind:"video",clips:spans.map(([assetId,start],i)=>({id:`occurrence-${i}`,assetId,
+        sourceInTick:start*8000,sourceOutTick:(start+30)*8000,timelineStartTick:i*T}))}]});
+    const sourceBefore=await Promise.all(["v1","v2"].map(id=>mediaProcess.fingerprint(resolver(id))));
+    const tree=async (directory:string,prefix=""):Promise<{path:string;sha256:string;byteLength:number}[]>=>{
+      const rows:{path:string;sha256:string;byteLength:number}[]=[];
+      for(const full of (await readdir(directory,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
+        const path=join(directory,full.name),relative=prefix+full.name;
+        if(full.isDirectory())rows.push(...await tree(path,relative+"/"));
+        else rows.push({path:relative,...await mediaProcess.fingerprint(path)});
+      }
+      return rows;
+    };
+    const emptyCounts=()=>({source:0,proxy:0,encode:0,presentation:0});
+    let calls=emptyCounts(),cancel:AbortController|undefined,actualCancel=false;
+    const output=join(root,"cached-source-full"),cancelled=join(root,"cached-source-cancelled");
+    const actualRun=mediaProcess.runMedia;
+    const spy=vi.spyOn(mediaProcess,"runMedia").mockImplementation(async (...args)=>{
+      const [bin,argv,signal]=args;
+      if(bin===tools.ffmpegPath){
+        if(argv.includes("framemd5")){
+          if(argv.some(arg=>arg.startsWith("trim=start_frame=")))calls.source++;
+          else calls.proxy++;
+        }else if(argv.includes("-qp")){
+          calls.encode++;
+          if(cancel&&calls.encode===6){
+            const names=await readdir(join(cancelled,"proxies"));
+            expect(names.filter(name=>/^\d{6}\.mp4$/.test(name))).toHaveLength(5);
+            expect(names.some(name=>name.startsWith(".aivora-media-"))).toBe(true);
+            expect(signal).toBe(cancel.signal);
+            const running=actualRun(...args); // actual child spawned with the original media helper
+            actualCancel=true;
+            cancel.abort();
+            return await running;
+          }
+        }
+      }else if(bin===tools.ffprobePath&&argv.includes("frame=best_effort_timestamp,duration,pkt_duration"))calls.presentation++;
+      return await actualRun(...args);
+    });
+    try{
+      const result=await exportKdenliveExactVideoPackage(edited,resolver,output,tools,options);
+      expect(calls).toEqual({source:4,proxy:10,encode:10,presentation:10});
+      const manifest=JSON.parse(await readFile(result.manifestPath,"utf8"));
+      expect(manifest.occurrences).toHaveLength(10);
+      for(const [i,[assetId,start]] of spans.entries()){
+        const occurrence=manifest.occurrences[i],proxy=join(result.directory,occurrence.path);
+        expect(ids(proxy)).toEqual(list(assetId==="v1"?0:128,start,30));
+        expect(occurrence.presentation).toEqual(assertActualPresentation(proxy,{num:30,den:1},30));
+        expect(colorDescription(proxy)).toEqual(colorDescription(resolver(assetId)));
+      }
+      const completeBefore=await tree(output);
+      calls=emptyCounts();cancel=new AbortController();
+      await expect(exportKdenliveExactVideoPackage(edited,resolver,cancelled,tools,options,cancel.signal)).rejects.toThrow(/取消/);
+      expect(actualCancel).toBe(true);
+      // A new transaction must recompute all four source ranges despite the earlier export.
+      expect(calls).toEqual({source:4,proxy:5,encode:6,presentation:5});
+      await expect(stat(cancelled)).rejects.toMatchObject({code:"ENOENT"});
+      expect(await tree(output)).toEqual(completeBefore);
+      expect(await Promise.all(["v1","v2"].map(id=>mediaProcess.fingerprint(resolver(id))))).toEqual(sourceBefore);
+      expect(await verifyKdenliveExactVideoPackage(output)).toMatchObject({proxyCount:10});
     }finally{spy.mockRestore();}
   },60000);
 
