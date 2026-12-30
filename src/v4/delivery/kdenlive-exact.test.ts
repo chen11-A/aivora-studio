@@ -21,7 +21,7 @@ function ffmpeg(args: string[], input?: Buffer): Buffer {
 }
 // Nonprivate, uniquely decodable source frame IDs with opposite top/bottom
 // bits prevent a black/frozen placeholder from passing the verification.
-function markerVideo(path: string, base: number) {
+function markerVideo(path: string, base: number, explicitColor = false) {
   const w = 160, h = 90, count = 90;
   const raw = Buffer.alloc(w*h*count);
   for (let n = 0; n < count; n++) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -29,7 +29,8 @@ function markerVideo(path: string, base: number) {
     raw[n*w*h+y*w+x] = (bit ^ Number(y>=h/2)) ? 240 : 16;
   }
   ffmpeg(["-f","rawvideo","-pixel_format","gray","-video_size",`${w}x${h}`,"-framerate","30","-i","pipe:0","-an",
-    "-vf","scale=1280:720:flags=neighbor","-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-preset","ultrafast","-crf","14",path],raw);
+    "-vf","scale=1280:720:flags=neighbor","-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-preset","ultrafast","-crf","14",
+    ...(explicitColor?["-color_range","tv","-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709"]:[]),path],raw);
 }
 function ids(path: string): number[] {
   const bytes = ffmpeg(["-i",path,"-map","0:v:0","-vf","scale=80:40:flags=area,format=gray","-pix_fmt","gray","-f","rawvideo","-threads","1","-"]);
@@ -45,6 +46,14 @@ function ids(path: string): number[] {
     result.push(id);
   }
   return result;
+}
+function colorDescription(path: string) {
+  const p=spawnSync(tools.ffprobePath,["-v","error","-select_streams","v:0","-show_streams","-of","json",path],{encoding:"utf8"});
+  expect(p.status).toBe(0);
+  const v=JSON.parse(p.stdout).streams[0];
+  const norm=(value?:string)=>!value || value==="unknown" || value==="N/A" ? "unspecified" : value;
+  return {range:norm(v.color_range),space:norm(v.color_space),primaries:norm(v.color_primaries),
+    transfer:norm(v.color_transfer),chroma:norm(v.chroma_location),sampleAspect:norm(v.sample_aspect_ratio)};
 }
 const list = (base: number, start: number, count: number) => Array.from({length:count},(_,i)=>base+start+i);
 function resolver(id: string) { const p=sources.get(id); if(!p) throw new Error("未知测试素材"); return p; }
@@ -62,13 +71,16 @@ describe("opt-in Kdenlive exact video candidate (actual FFmpeg)", () => {
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(),"aivora-kdenlive-exact-"));
     const a=join(root,"原素材 A #.mp4"),b=join(root,"原素材 B #.mp4"),mixed=join(root,"24fps.mp4"),
-      embedded=join(root,"原声.mp4"),timecode=join(root,"timecode.mp4");
-    markerVideo(a,0); markerVideo(b,128);
+      embedded=join(root,"原声.mp4"),timecode=join(root,"timecode.mp4"),sar=join(root,"non-square.mp4");
+    // Same 90-frame real receiver fixture has an actual unannotated range
+    // (A, repeated) and an explicitly declared TV/BT.709 source (B).
+    markerVideo(a,0); markerVideo(b,128,true);
     ffmpeg(["-f","lavfi","-i","testsrc2=s=1280x720:r=24:d=3","-c:v","libx264","-threads","2","-preset","ultrafast","-pix_fmt","yuv420p",mixed]);
     ffmpeg(["-i",b,"-f","lavfi","-i","sine=frequency=700:sample_rate=48000:duration=3","-map","0:v:0","-map","1:a:0",
       "-c:v","copy","-c:a","aac",embedded]);
     ffmpeg(["-i",b,"-map","0:v:0","-c:v","copy","-timecode","00:00:00:00",timecode]);
-    sources=new Map([["v1",a],["v2",b],["mixed",mixed],["embedded",embedded],["timecode",timecode]]);
+    ffmpeg(["-i",b,"-map","0:v:0","-vf","setsar=4/3","-c:v","libx264","-threads","2","-preset","ultrafast","-pix_fmt","yuv420p",sar]);
+    sources=new Map([["v1",a],["v2",b],["mixed",mixed],["embedded",embedded],["timecode",timecode],["sar",sar]]);
   },30000);
   afterAll(async()=>{if(root)await rm(root,{recursive:true,force:true});});
 
@@ -90,7 +102,15 @@ describe("opt-in Kdenlive exact video candidate (actual FFmpeg)", () => {
     expect(timeline.tracks.children[0].children.map((c:{source_range:{start_time:{value:number};duration:{value:number}}})=>
       [c.source_range.start_time.value,c.source_range.duration.value])).toEqual([[0,30],[0,30],[0,30]]);
     const expected=[list(0,15,30),list(128,15,30),list(0,30,30)];
-    for(const [i,p] of manifest.occurrences.entries()) expect(ids(join(exact.directory,p.path))).toEqual(expected[i]);
+    const untagged=colorDescription(resolver("v1")), tagged=colorDescription(resolver("v2"));
+    expect(untagged.range).toBe("unspecified");
+    expect(tagged).toMatchObject({range:"tv",space:"bt709"});
+    for(const [i,p] of manifest.occurrences.entries()) {
+      expect(p.path).toMatch(/\.mp4$/);
+      const proxy=join(exact.directory,p.path);
+      expect(ids(proxy)).toEqual(expected[i]);
+      expect(colorDescription(proxy)).toEqual(i===1?tagged:untagged);
+    }
     const moved=join(root,"moved # 中文");
     await rename(exact.directory,moved);
     await rename(resolver("v1"),resolver("v1")+".offline"); await rename(resolver("v2"),resolver("v2")+".offline");
@@ -119,6 +139,7 @@ describe("opt-in Kdenlive exact video candidate (actual FFmpeg)", () => {
       ["embedded-audio",plan("embedded"),options,/无音频/],
       ["mixed-rate",plan("mixed"),options,/同 CFR/],
       ["timecode",plan("timecode"),options,/时间码/],
+      ["non-square-pixels",plan("sar"),options,/方形像素/],
     ];
     for(const [name,p,o,error] of cases){
       const output=join(root,name);

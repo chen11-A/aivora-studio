@@ -16,11 +16,11 @@ const LIMITATIONS = [
   "独立的 Kdenlive 兼容候选；仅针对零入点无损画面代理，不替换通用 OTIO。",
   "仅无音轨的 YUV420P 逐行、同画幅同 CFR 帧率硬切；不支持变速、叠化、字幕（含内嵌 Closed Captions）、音频或复杂效果。",
   "代理只含已采用源区间，不能直接向区间外延长；原素材和原始 OTIO 保存在 original 中。",
-  "FFV1 代理会增加空间占用和本地处理时间；每帧解码像素校验，不代表接收端已完整创作验收。",
+  "无损 H.264 MP4 代理会增加空间占用和本地处理时间；每帧解码像素校验，不代表接收端已完整创作验收。",
 ] as const;
 const digest = /^[a-f0-9]{64}$/;
 const shaText = (s: string) => createHash("sha256").update(s).digest("hex");
-const proxyPath = (index: number) => `proxies/${String(index + 1).padStart(6, "0")}.mkv`;
+const proxyPath = (index: number) => `proxies/${String(index + 1).padStart(6, "0")}.mp4`;
 type OriginalMedia = { assetId: string; path: string; sha256: string; byteLength: number; probe: MediaProbe };
 type OriginalManifest = { timelineSha256: string; plan: RenderPlan; media: OriginalMedia[] };
 type FrameEvidence = { count: number; orderedFrameMd5Sha256: string };
@@ -74,7 +74,7 @@ type RawVideo = {
   color_range?: string; color_space?: string; color_primaries?: string; color_transfer?: string; chroma_location?: string;
   tags?: Record<string, string>; side_data_list?: unknown[]; closed_captions?: number;
 };
-type PictureDescription = { range: string; space: string; primaries: string; transfer: string; chroma: string };
+type PictureDescription = { range: string; space: string; primaries: string; transfer: string; chroma: string; sampleAspect: string };
 const value = (v?: string) => !v || v === "unknown" || v === "N/A" ? "unspecified" : v;
 function hasTimecodeOrRotation(tags?: Record<string, string>): boolean {
   return Object.keys(tags ?? {}).some(k => /^(timecode|rotate|rotation)$/i.test(k));
@@ -106,7 +106,15 @@ async function inspectPicture(path: string, tools: MediaTools, signal?: AbortSig
     });
   }
   return { range: value(v.color_range), space: value(v.color_space), primaries: value(v.color_primaries),
-    transfer: value(v.color_transfer), chroma: value(v.chroma_location) };
+    transfer: value(v.color_transfer), chroma: value(v.chroma_location), sampleAspect: value(v.sample_aspect_ratio) };
+}
+
+// Keep only source-declared values. An unspecified range is not guessed
+// from YUV420P, and the strict probe equality check still rejects changes.
+function pictureArgs(p: PictureDescription): string[] {
+  const values = [["-color_range", p.range], ["-colorspace", p.space], ["-color_primaries", p.primaries],
+    ["-color_trc", p.transfer], ["-chroma_sample_location", p.chroma]];
+  return values.flatMap(([key, v]) => v === "unspecified" ? [] : [key!, v!]);
 }
 
 function sourceRange(plan: RenderPlan, index: number) {
@@ -277,14 +285,18 @@ export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveM
       const input = join(originalRoot, m.path);
       const path = proxyPath(i);
       let decoded: FrameEvidence | undefined;
-      await publishNew(join(root, path), ".mkv", signal, async temporary => {
+      const sourcePicture = pictures.get(m.assetId)!;
+      await publishNew(join(root, path), ".mp4", signal, async temporary => {
         await runMedia(tools.ffmpegPath, ["-v", "error", "-nostdin", "-n", ...LOCAL_INPUT_OPTIONS, "-noautorotate",
           "-i", input, "-map", `0:${v.streamIndex}`, "-vf", `trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS`,
-          "-fps_mode", "passthrough", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "yuv420p", "-threads", "2", "-an", temporary], signal);
+          "-fps_mode", "passthrough", "-c:v", "libx264", "-qp", "0", "-preset", "ultrafast",
+          "-pix_fmt", "yuv420p", "-threads", "2", "-an", ...pictureArgs(sourcePicture), temporary], signal);
         const pv = requireVideo(await probeMedia(temporary, tools, signal), plan);
         const picture = await inspectPicture(temporary, tools, signal);
-        if (pv.frameCount !== range.frameCount || canonicalJson(picture) !== canonicalJson(pictures.get(m.assetId))) {
-          throw new Error("Kdenlive 兼容代理的帧数或显示色彩描述改变。");
+        if (pv.frameCount !== range.frameCount) throw new Error("Kdenlive 兼容代理的帧数改变。");
+        if (canonicalJson(picture) !== canonicalJson(sourcePicture)) {
+          throw new Error("Kdenlive 兼容代理的显示色彩描述改变；不猜测或改写原素材色彩：" +
+            JSON.stringify(sourcePicture) + " → " + JSON.stringify(picture));
         }
         const before = await frameEvidence(input, tools, v.streamIndex, range, signal);
         const after = await frameEvidence(temporary, tools, pv.streamIndex, undefined, signal);
