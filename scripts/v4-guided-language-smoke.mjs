@@ -62,8 +62,8 @@ const assertMissing=async path=>{await assert.rejects(stat(path),{code:"ENOENT"}
 const server=await createServer({configFile:false,server:{middlewareMode:true,hmr:false,watch:null}});
 const load=path=>server.ssrLoadModule("/src/v4/"+path);
 async function seed(){
- const [{createProject},{importMedia},{compileTimeline},{compileVoiceTracks},{stageGuideBasis}]=await Promise.all([
-  load("core/index.ts"),load("media/index.ts"),load("timeline/index.ts"),load("subtitles/index.ts"),load("stage-export/index.ts")]);
+ const [{createProject},{importMedia},{compileTimeline},{compileVoiceTracks},{stageGuideBasis},{compileAnimatic}]=await Promise.all([
+  load("core/index.ts"),load("media/index.ts"),load("timeline/index.ts"),load("subtitles/index.ts"),load("stage-export/index.ts"),load("director/index.ts")]);
  const directory=join(root,"project"),empty={version:1,width,height,frameRate:{num:24,den:1},audioMode:"mixed",tracks:[]};
  const repo=createProject(directory,{title:"P3N 原地重拍双语测试（本地标记声）",scriptText:script,episodes:[{id:"episode",title:"第一集"}],timeline:empty},compileTimeline);
  const edit=command=>repo.execute({operationId:randomUUID(),expectedRevision:repo.snapshot().revision,command});
@@ -83,7 +83,12 @@ async function seed(){
     {id:"action-beat",sceneId:"scene",kind:"action",text:"他转身。",sourceStart:6,sourceEnd:script.length,characterIds:["actor"]}]}});
   edit({type:"addDirectorProposal",proposal:{id:"proposal",scriptRevision,outlineId:"outline",shots:[
    {id:"shot-a",sceneId:"scene",title:"对白镜头",beatIds:["line-beat"],lines:[{beatId:"line-beat",speakerId:"actor",text:spoken}],durationTick:first,referenceEntityIds:["actor"]},
-   {id:"shot-b",sceneId:"scene",title:"邻镜",beatIds:["action-beat"],lines:[],durationTick:second,referenceEntityIds:["actor"]}]}});
+   // 2s is the existing director action-beat minimum. The already edited neighbor below is 1s;
+   // its real 24-frame source placement must not move when adopting the first shot.
+   {id:"shot-b",sceneId:"scene",title:"邻镜",beatIds:["action-beat"],lines:[],durationTick:2*ticks,referenceEntityIds:["actor"]}]}});
+  const planned=repo.snapshot();
+  const validatedPlan=compileAnimatic(planned.film.outline,planned.film.proposals[0],empty.frameRate);
+  assert.equal(validatedPlan.totalFrames,144); // planning duration is not actual 120-frame edit duration
   edit({type:"adoptDirectorProposal",proposalId:"proposal"});
   const original={...base,id:"old-take",shotId:"shot-a",assetId:old.id,sourceInTick:0,sourceOutTick:first},
     following={...base,id:"neighbor-take",shotId:"shot-b",assetId:neighbor.id,sourceInTick:0,sourceOutTick:second};
@@ -140,8 +145,19 @@ async function workerDriver(seeded){
 async function nativeDriver(seeded){
  const app=await electron.launch({args:["--use-angle=swiftshader",resolve("out-v4/main/index.js")],
    env:{...process.env,AIVORA_V4_USER_DATA:join(root,"profile"),AIVORA_V4_FFMPEG:tools.ffmpegPath,AIVORA_V4_FFPROBE:tools.ffprobePath},timeout:60000});
+ let page;const pageErrors=[];
+ async function captureFailure(){
+  await writeFile(join(evidence,"native-renderer-errors.json"),JSON.stringify(pageErrors,null,2));
+  if(!page||page.isClosed())return;
+  const details=await page.evaluate(()=>({stage:document.querySelector('nav[aria-label="制作阶段"] button[aria-current]')?.textContent??null,
+   cards:document.querySelectorAll(".shot-groups .shot-card").length,panels:document.querySelectorAll(".take-panel").length,
+   text:document.body.innerText.slice(0,16000)})).catch(error=>({readError:String(error)}));
+  await writeFile(join(evidence,"native-failed-dom.json"),JSON.stringify(details,null,2));
+  await page.screenshot({path:join(evidence,"native-failed.png"),timeout:10000}).catch(()=>{});
+ }
  try{
-  const page=await app.firstWindow();page.setDefaultTimeout(60000);
+  page=await app.firstWindow();page.setDefaultTimeout(60000);
+  page.on("pageerror",error=>{const detail=error.stack??error.message;pageErrors.push(detail);console.error("[native renderer error]",detail);});
   const status=text=>page.getByRole("status").filter({hasText:text}).waitFor({timeout:180000});
   const choose=paths=>app.evaluate(({dialog},filePaths)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths});},paths);
   const save=path=>app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath});},path);
@@ -151,14 +167,19 @@ async function nativeDriver(seeded){
   async function editor(){await stage("剪辑");}
   async function candidate(){
    await stage("分镜");
-   const card=page.locator(".shot-groups .shot-card").filter({has:page.getByText("对白镜头",{exact:true})});
+   await page.getByRole("heading",{name:"分镜",exact:true}).waitFor();
+   const cards=page.locator(".shot-groups .shot-card");
+   await cards.first().waitFor();assert.equal(await cards.count(),2);
+   const card=cards.first();
+   await card.getByRole("combobox",{name:"对白镜头 采用视频",exact:true}).waitFor();
    const panel=card.locator(".take-panel");
-   if(await panel.getAttribute("open")===null)await panel.locator("summary").click();
+   if(await panel.getAttribute("open")===null)await panel.locator(":scope > summary").click();
+   console.log("[native] 已定位首镜候选面板");
    return panel.getByRole("button",{name:"采用并重新定位字幕",exact:true});
   }
   async function subtitles(){
    await editor();const p=page.locator(".subtitle-panel");
-   if(await p.getAttribute("open")===null)await p.locator("summary").click();return p;
+   if(await p.getAttribute("open")===null)await p.locator(":scope > summary").click();return p;
   }
   async function adopt(){
    const button=await candidate();await button.waitFor();
@@ -167,10 +188,10 @@ async function nativeDriver(seeded){
    assert.match(dialog.message(),/重新定位 1 条现有字幕/);await dialog.dismiss();await cancelled;
    assert.deepEqual(await snapshot(),before); // real JS confirm cancelled; no IPC edit
    const confirm=page.waitForEvent("dialog");const accepted=button.click();await(await confirm).accept();await accepted;
-   await status("采用候选并重新定位字幕完成");
+   await status("采用候选并重新定位字幕完成");console.log("[native] 确认采用并重定位成功，取消分支未修改");
    await page.screenshot({path:join(evidence,"01-adopted-candidate.png")});
   }
-  async function reopen(){await click("关闭工程");await status("工程已关闭");await click("重新打开");await status("恢复工程完成");}
+  async function reopen(){await click("关闭工程");await status("工程已关闭");await click("重新打开");await status("恢复工程完成");console.log("[native] 关闭和重新打开工程成功");}
   async function switchLanguage(language){
    const p=await subtitles();await p.getByRole("combobox",{name:"字幕烧录语言"}).selectOption(language);await status("切换字幕语言完成");
   }
@@ -179,11 +200,11 @@ async function nativeDriver(seeded){
    await(await confirm).accept();await applying;await status("应用当前语种配音轨完成");
    await page.screenshot({path:join(evidence,`voice-${doc(await snapshot()).language}.png`)});
   }
-  async function exportMovie(path){await editor();await save(path);await click("导出 MP4");await status(path);}
+  async function exportMovie(path){await editor();await save(path);await click("导出 MP4");await status(path);console.log("[native] MP4 导出",path);}
   async function blockedExport(path){await editor();await save(path);await click("导出 MP4");await status("已应用字幕配音");await assertMissing(path);}
   async function exportSrt(path){const p=await subtitles();await save(path);await p.getByRole("button",{name:"导出当前语言 SRT"}).click();await status(path);}
   async function bundle(outputPath){
-   await editor();const panel=page.locator(".portable-panel");if(await panel.getAttribute("open")===null)await panel.locator("summary").click();
+   await editor();const panel=page.locator(".portable-panel");if(await panel.getAttribute("open")===null)await panel.locator(":scope > summary").click();
    for(const language of ["zh-CN","en-US"])await panel.getByRole("checkbox",{name:`选择交付语种 ${language}`}).check();
    const parent=join(root,"delivery-parent");await mkdir(parent);await choose([parent]);await panel.getByRole("button",{name:"导出所选语种交付包"}).click();
    await status("可移植多语言交付包已导出");await panel.getByTestId("portable-delivery-result").screenshot({path:join(evidence,"02-delivery.png")});
@@ -191,8 +212,9 @@ async function nativeDriver(seeded){
   }
   await choose([seeded.directory]);await click("打开工程");await status("打开工程完成");
   return {snapshot,adopt,undo:async()=>{await click("撤销");await status("撤销完成");},redo:async()=>{await click("重做");await status("重做完成");},
-    reopen,switchLanguage,applyVoice,exportMovie,blockedExport,exportSrt,bundle,close:()=>app.close()};
- }catch(error){await app.close();throw error;}
+    reopen,switchLanguage,applyVoice,exportMovie,blockedExport,exportSrt,bundle,captureFailure,
+    rendererErrors:()=>pageErrors.slice(),close:()=>app.close()};
+ }catch(error){await captureFailure().catch(()=>{});await app.close();throw error;}
 }
 async function exercise(driver,seeded){
  const original=await driver.snapshot();sameProject(original,seeded.initial);assertVoice(original,seeded.zh.id);
@@ -250,7 +272,8 @@ async function exercise(driver,seeded){
    assert.equal(hash(await readFile(join(seeded.directory,asset.relativePath))),hash(await readFile(join(root,name))));
  }
  assert.equal(Number(probe(join(seeded.directory,seeded.guided.relativePath)).nb_read_frames),97);
- return {ok:true,mode,nativeWindow:!workerOnly,providerGeneration:false,adoptedLineId:line.id,sourceCandidateFrames:97,outputFrames:120,
+ const rendererErrors=driver.rendererErrors?.()??[];assert.deepEqual(rendererErrors,[]);
+ return {ok:true,mode,nativeWindow:!workerOnly,rendererErrors,providerGeneration:false,adoptedLineId:line.id,sourceCandidateFrames:97,outputFrames:120,
   undoRedoReopen:true,explicitLanguageReapply:true,rejectedWrongVoiceExport:true,pcmUnchanged:true,measurements,packageTones};
 }
 let driver;
@@ -258,5 +281,5 @@ try{
  const seeded=await seed();
  driver=workerOnly?await workerDriver(seeded):await nativeDriver(seeded);
  const result=await exercise(driver,seeded);await writeFile(join(evidence,"result.json"),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
-}catch(error){await writeFile(join(evidence,"failure.json"),JSON.stringify({ok:false,mode,nativeDriverReady:!workerOnly&&!!driver,error:String(error.message??error)},null,2));throw error;
+}catch(error){await driver?.captureFailure?.().catch(()=>{});await writeFile(join(evidence,"failure.json"),JSON.stringify({ok:false,mode,nativeDriverReady:!workerOnly&&!!driver,error:String(error.message??error)},null,2));throw error;
 }finally{if(driver)await driver.close();await server.close();await rm(root,{recursive:true,force:true});}
