@@ -209,7 +209,9 @@ try{
  await locate(0);await page.getByText(/字幕 · 0 个当前语言时间段/).click();
  await page.getByRole("combobox",{name:"字幕原文对白"}).selectOption({label:"你好。"});
  await page.getByRole("button",{name:"保存源定位字幕"}).click();await status("保存源定位字幕完成");
- await blocked.waitFor();assert.match(await blocked.textContent(),/字幕/);assert.equal(await send.isEnabled(),false);
+ await blocked.waitFor();assert.match(await blocked.textContent(),/多语言可移植交付（字幕与代表音轨分开）/);
+ assert.match(await blocked.textContent(),/视频母版、各语种 SRT\/ASS 和已有独立 WAV 音轨.*不是可编辑原剪辑工程/);
+ assert.equal(await format.inputValue(),"kdenlive");assert.equal(await send.isEnabled(),false);
  assert.match(await receipt.textContent(),/历史版本/);
  const withSubtitle=await snap();assert.deepEqual(withSubtitle.timeline,before.timeline);
  // Existing, actual portable delivery is a PCM master oracle. No extra user
@@ -220,6 +222,8 @@ try{
  const bundleFolder=(await readdir(evidence)).find(n=>n.startsWith("AIVORA-delivery-"));assert.ok(bundleFolder);
  const bundlePath=join(evidence,bundleFolder),bundle=await json(join(bundlePath,"manifest.json")),variant=bundle.variants[0];
  assert.equal(bundle.variants.length,1);assert.equal(variant.language,"zh-CN");assert.equal(variant.format.frames,totalFrames);assert.equal(variant.samples48k,samples);
+ const picture=bundle.pictures.find(p=>p.id===variant.pictureId);assert.ok(picture);
+ for(const file of [picture.videoOnly,variant.srt,variant.ass])assert.equal(await fileSha(join(bundlePath,file.path)),file.sha256);
  assert.equal(variant.independentTracks.length,2);
  for(const track of variant.independentTracks){const wav=join(bundlePath,track.wav.path);pcmShape(wav);assert.equal(await fileSha(wav),track.wav.sha256);assert.deepEqual(decode(wav),stems.get(track.trackId));}
  const master=join(bundlePath,variant.pcmMix.path);pcmShape(master);assert.equal(await fileSha(master),variant.pcmMix.sha256);

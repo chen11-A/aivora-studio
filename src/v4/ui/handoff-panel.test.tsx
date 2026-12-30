@@ -32,7 +32,16 @@ it("defaults to ordinary, rejects known incompatible plans without fallback, ret
   await React.act(async()=>button().click());expect(onExport).toHaveBeenCalledTimes(1);
   await render(mixed);expect(select().value).toBe("kdenlive");expect(button().disabled).toBe(false);expect(reason()).toBeUndefined();
   await React.act(async()=>button().click());expect(onExport).toHaveBeenLastCalledWith("kdenlive");
-  await render(mixed,true);expect(button().disabled).toBe(true);expect(reason()).toContain("字幕");
+  expect(container.textContent).toContain("26.12.0 重开项目后混音器可能误显示为未静音");
+  await render(mixed,true);expect(button().disabled).toBe(true);expect(select().value).toBe("kdenlive");
+  const subtitleReason=reason();
+  expect(subtitleReason).toContain("多语言可移植交付（字幕与代表音轨分开）");
+  expect(subtitleReason).toContain("视频母版、各语种 SRT/ASS 和已有独立 WAV 音轨");
+  expect(subtitleReason).toContain("不是可编辑原剪辑工程");
+  await React.act(async()=>button().click());expect(onExport).toHaveBeenCalledTimes(2);
+  await React.act(async()=>{select().value="otio";select().dispatchEvent(new Event("change",{bubbles:true}));});
+  expect(button().disabled).toBe(true);expect(reason()).toBe(subtitleReason);
+  await React.act(async()=>button().click());
   expect(container.querySelector('[data-testid="handoff-result"]')?.textContent).toContain("修订 1（历史版本）");
   expect(container.querySelector('[data-testid="handoff-result"]')?.getAttribute("data-format")).toBe("kdenlive");
   expect(onExport).toHaveBeenCalledTimes(2);

@@ -10,7 +10,7 @@ type Props={plan:RenderPlan;snapshot:Snapshot;blockedSubtitles:boolean;blockedOv
 function blocked(props:Props,format:HandoffFormat):string|undefined{
  const {plan}=props;
  if(!plan.totalFrames)return "请先采用至少一个视频镜头。";
- if(props.blockedSubtitles)return "当前字幕或字幕时序需保留，不支持此可编辑交付；可使用成片 MP4。";
+ if(props.blockedSubtitles)return "当前字幕或字幕时序需保留，不支持此可编辑交付。核对字幕后，可导出成片 MP4，或使用本页「多语言可移植交付（字幕与代表音轨分开）」，获取视频母版、各语种 SRT/ASS 和已有独立 WAV 音轨；这是文件交付，不是可编辑原剪辑工程。";
  if(props.blockedOverlay)return "V2 叠加需保留，不支持此可编辑交付。";
  if(plan.transitions.length||plan.videoSpans.some(span=>isRetimed(span.retime)))return "不支持叠化、变速或定格交接。";
  if(plan.dialogueDucking||plan.audioSpans.some(s=>s.gain!==1||(s.pan??0)!==0))return "不支持对白优先、非单位增益或声道平衡交接。";
@@ -31,7 +31,7 @@ export function HandoffPanel(props:Props){
   </select></label>
   {format==="otio"?<p className="hint">仅支持可表达的简单剪切和音轨；不含 3D、字幕、特效、叠化、V2、变速定格或混音转换。本交付包的接收客户端未验证。</p>:
    <><p className="hint">保留原始 OTIO 与素材。无损画面代理只包含已选区间，不能直接向外延长；独立声音按整轨交接，原片段仍在原包。实际兼容性在导出时核验。</p>
-    <p className="hint">仅同画幅、同 CFR、无音轨的画面硬切；48kHz 双声道 WAV PCM 或 24kHz 单声道 s16 配音按现有 48kHz 双声道规范化裁切。额外约 23.04 MB/轨/分钟，另有无损画面代理。Kdenlive 26.12 已验证有限合成样本，本工程仍须在接收端核对，不保证任意浮点音频的接收端位级一致。</p></>}
+    <p className="hint">仅同画幅、同 CFR、无音轨的画面硬切；48kHz 双声道 WAV PCM 或 24kHz 单声道 s16 配音按现有 48kHz 双声道规范化裁切。额外约 23.04 MB/轨/分钟，另有无损画面代理。Kdenlive 26.12 已验证有限合成样本，不保证任意浮点音频的接收端位级一致。26.12.0 重开项目后混音器可能误显示为未静音；本工程仍须在接收端试听或渲染核对。</p></>}
   {reason&&<p className="hint" data-testid="handoff-block-reason">{reason}</p>}
   <button disabled={props.busy||!!reason} onClick={()=>props.onExport(format)}>导出可编辑素材包</button>
   {receipt&&<p data-testid="handoff-result" data-format={receipt.format} data-directory={receipt.result.directory}>
