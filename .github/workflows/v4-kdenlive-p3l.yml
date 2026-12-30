@@ -1,0 +1,75 @@
+name: F11 Kdenlive 26.12 native receiver (synthetic control)
+on:
+  push:
+    branches: [v4-nle-verify-p3l]
+    paths:
+      - '.github/workflows/v4-kdenlive-p3l.yml'
+      - 'scripts/v4-kdenlive-p3l.py'
+      - 'src/v4/delivery/kdenlive-p3l-fixture.test.ts'
+permissions:
+  contents: read
+jobs:
+  receive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record environment and prepare evidence
+        run: |
+          mkdir -p "$RUNNER_TEMP/kdenlive-evidence"
+          cat /etc/os-release > "$RUNNER_TEMP/kdenlive-evidence/os-release.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/kdenlive-evidence/revision.txt"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.25.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install hosted display and media diagnostics
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0
+      - name: Actual exporter synthetic fixture and source relocation
+        run: |
+          set -euo pipefail
+          AIVORA_KDENLIVE_FIXTURE="$RUNNER_TEMP/kdenlive-evidence" pnpm exec vitest run src/v4/delivery/kdenlive-p3l-fixture.test.ts 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/aivora-export.log"
+          test -f "$RUNNER_TEMP/kdenlive-evidence/relocated # 中文/timeline.otio"
+          /usr/bin/python3 - <<'PY'
+          import ast
+          from pathlib import Path
+          ast.parse(Path("scripts/v4-kdenlive-p3l.py").read_text())
+          PY
+      - name: Download and verify exact official portable receiver
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 2 --max-time 180 \
+            'https://download.kde.org/stable/kdenlive/26.12/linux/kdenlive-26.12.0-x86_64.AppImage' -o kdenlive.AppImage 2>&1 | tee "kdenlive-evidence/download.log"
+          echo 'a0efae4698e10fff8dbbeba62c233ef0a401274ead6f66d09a205a014d32ae94  kdenlive.AppImage' | sha256sum -c | tee "kdenlive-evidence/appimage-sha256.txt"
+          chmod 700 kdenlive.AppImage
+          ./kdenlive.AppImage --appimage-extract > "kdenlive-evidence/appimage-extract.log" 2>&1
+          test -x squashfs-root/AppRun
+      - name: Native GUI import, save, reopen and exact frame-ID render
+        run: |
+          set -euo pipefail
+          export QT_QPA_PLATFORM=xcb QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1 LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8
+          export HOME="$RUNNER_TEMP/kdenlive-home" XDG_CONFIG_HOME="$RUNNER_TEMP/kdenlive-config" XDG_CACHE_HOME="$RUNNER_TEMP/kdenlive-cache" XDG_DATA_HOME="$RUNNER_TEMP/kdenlive-data" XDG_RUNTIME_DIR="$RUNNER_TEMP/kdenlive-runtime"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash -c '
+            set -euo pipefail
+            openbox --sm-disable > "$RUNNER_TEMP/kdenlive-evidence/window-manager.log" 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true" EXIT
+            /usr/bin/python3 scripts/v4-kdenlive-p3l.py "$RUNNER_TEMP/squashfs-root/AppRun" "$RUNNER_TEMP/kdenlive-evidence"
+          ' 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/receiver-console.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kdenlive-26.12-p3l-native-evidence
+          path: ${{ runner.temp }}/kdenlive-evidence/
+          if-no-files-found: warn
+          retention-days: 7
