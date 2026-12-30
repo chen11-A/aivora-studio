@@ -6,6 +6,7 @@ import { probeMedia, type MediaProbe, type MediaTools, type ResolveMedia } from 
 import { checkAbort, fingerprint, flushFile, LOCAL_INPUT_OPTIONS, publishNew, runMedia } from "../media/process";
 import { isRetimed, ticksPerFrame, type RenderPlan } from "../timeline";
 import { exportOtioPackage, verifyOtioPackage, type OtioOptions } from "./index";
+import { AV_STEM_LIMITATIONS, applyAvStemTimeline, createAvStemEvidence, requireStemPlan, type AvStemEvidence } from "./kdenlive-stem-support";
 
 /**
  * Explicit, opt-in candidate for Kdenlive 26.12's source-offset import issue.
@@ -22,7 +23,7 @@ const digest = /^[a-f0-9]{64}$/;
 const shaText = (s: string) => createHash("sha256").update(s).digest("hex");
 const proxyPath = (index: number) => `proxies/${String(index + 1).padStart(6, "0")}.mp4`;
 type OriginalMedia = { assetId: string; path: string; sha256: string; byteLength: number; probe: MediaProbe };
-type OriginalManifest = { timelineSha256: string; plan: RenderPlan; media: OriginalMedia[] };
+export type OriginalManifest = { timelineSha256: string; plan: RenderPlan; media: OriginalMedia[] };
 type FrameEvidence = { count: number; orderedFrameMd5Sha256: string };
 type PresentationEvidence = {
   timeBase: string; startPts: number; frameDurationTs: number; durationTs: number; frameCount: number;
@@ -37,15 +38,20 @@ type ExactManifest = {
   originalTimelineSha256: string; timelineSha256: string; receivingClient: "not-tested";
   limitations: readonly string[]; originalMediaBytes: number; proxyBytes: number; occurrences: ProxyOccurrence[];
 };
+type ExactAvManifest = Omit<ExactManifest, "schema"> & { schema: "aivora-kdenlive-exact-av-stems-v1"; audio: AvStemEvidence };
+type PackageManifest = ExactManifest | ExactAvManifest;
+type Variant = "video" | "av";
+const schemaFor = (variant: Variant) => variant === "video" ? "aivora-kdenlive-exact-video-v2" : "aivora-kdenlive-exact-av-stems-v1";
+const limitationsFor = (variant: Variant) => variant === "video" ? LIMITATIONS : AV_STEM_LIMITATIONS;
 type Rational = { value: number; rate: number; OTIO_SCHEMA: string };
 type TimeRange = { start_time: Rational; duration: Rational; OTIO_SCHEMA: string };
 type CanonicalClip = {
   name: string; OTIO_SCHEMA: string; source_range: TimeRange; metadata: Record<string, unknown>;
   media_references: { DEFAULT_MEDIA: { target_url: string; name: string; available_range: TimeRange } };
 };
-type CanonicalTimeline = {
+export type CanonicalTimeline = {
   metadata: Record<string, unknown>;
-  tracks: { children: { kind: string; children: CanonicalClip[] }[] };
+  tracks: { children: { kind: string; name: string; children: CanonicalClip[] }[] };
 };
 export interface KdenliveExactVideoPackageResult {
   directory: string; timelinePath: string; manifestPath: string; originalPackagePath: string;
@@ -53,10 +59,17 @@ export interface KdenliveExactVideoPackageResult {
   limitations: readonly string[];
 }
 
-function requirePlan(plan: RenderPlan, options?: OtioOptions): void {
-  if (plan.audioMode !== "tracks" || plan.audioSpans.length || plan.videoSpans.some(s => s.nativeAudio) || plan.dialogueDucking) {
-    throw new Error("Kdenlive 精确画面兼容包暂不支持任何音频或混音；请使用通用 OTIO 原包。");
+export interface KdenliveExactAvStemPackageResult extends KdenliveExactVideoPackageResult {
+  stemCount: number; stemBytes: number;
+}
+
+function requirePlan(plan: RenderPlan, options: OtioOptions | undefined, variant: Variant): void {
+  if (plan.audioMode !== "tracks" || (variant === "video" && plan.audioSpans.length) ||
+      plan.videoSpans.some(s => s.nativeAudio) || plan.dialogueDucking) {
+    throw new Error(variant === "video" ? "Kdenlive 精确画面兼容包暂不支持任何音频或混音；请使用通用 OTIO 原包。" :
+      "Kdenlive 整轨兼容包暂不支持原声混合、对白优先包络或其他混音；请使用通用 OTIO 原包。");
   }
+  if (variant === "av") requireStemPlan(plan);
   if (plan.transitions.length || plan.videoSpans.some(s => s.transitionIn || isRetimed(s.retime)) || options?.unsupportedFeatures?.length) {
     throw new Error("Kdenlive 精确画面兼容包暂不支持转场、变速、字幕或其他效果；不会静默丢失。");
   }
@@ -216,9 +229,9 @@ function originalFor(original: OriginalManifest, index: number) {
   requireVideo(m.probe, original.plan);
   return m;
 }
-function buildExactTimeline(canonical: CanonicalTimeline, original: OriginalManifest, occurrences: ProxyOccurrence[]) {
+function buildExactTimeline(canonical: CanonicalTimeline, original: OriginalManifest, occurrences: ProxyOccurrence[], audio?: AvStemEvidence) {
   const timeline = structuredClone(canonical);
-  if (timeline.tracks.children.length !== 1 || timeline.tracks.children[0]?.kind !== "Video" ||
+  if ((!audio && timeline.tracks.children.length !== 1) || timeline.tracks.children[0]?.kind !== "Video" ||
       timeline.tracks.children[0].children.length !== occurrences.length || occurrences.length !== original.plan.videoSpans.length) {
     throw new Error("Kdenlive 精确代理仅支持单条连续画面轨道。");
   }
@@ -251,6 +264,7 @@ function buildExactTimeline(canonical: CanonicalTimeline, original: OriginalMani
     ref.available_range.start_time.value = 0;
     ref.available_range.duration.value = p.frameCount;
   }
+  if (audio) applyAvStemTimeline(timeline, original, audio);
   timeline.metadata = { ...timeline.metadata, aivoraKdenliveExactVideo: {
     mode: "zero-in-point-exact-video", originalPackage: "original", receivingClient: "not-tested",
   } };
@@ -263,21 +277,26 @@ async function owned(root: string, rel: string) {
   if (!info.isFile() || info.isSymbolicLink() || await realpath(path) !== path) throw new Error("兼容交付引用不是包内普通文件。");
   return path;
 }
-function result(root: string, m: ExactManifest): KdenliveExactVideoPackageResult {
+function result(root: string, m: PackageManifest): KdenliveExactVideoPackageResult {
   return { directory: root, timelinePath: join(root, "timeline.otio"), manifestPath: join(root, "manifest.json"),
     originalPackagePath: join(root, "original"), receivingClient: "not-tested", limitations: m.limitations,
     proxyCount: m.occurrences.length, originalMediaBytes: m.originalMediaBytes, proxyBytes: m.proxyBytes };
 }
 
-export async function verifyKdenliveExactVideoPackage(directory: string, signal?: AbortSignal): Promise<KdenliveExactVideoPackageResult> {
+function avResult(root: string, m: PackageManifest): KdenliveExactAvStemPackageResult {
+  if (m.schema !== "aivora-kdenlive-exact-av-stems-v1") throw new Error("Kdenlive 整轨兼容包类型错误。");
+  return { ...result(root, m), stemCount: m.audio.stems.length, stemBytes: m.audio.stemBytes };
+}
+
+async function verifyExactPackage(directory: string, variant: Variant, signal?: AbortSignal): Promise<{root: string; manifest: PackageManifest}> {
   checkAbort(signal);
   const root = await realpath(directory);
-  const m = JSON.parse(await readFile(await owned(root, "manifest.json"), "utf8")) as ExactManifest | {schema: "aivora-kdenlive-exact-video-v1"};
+  const m = JSON.parse(await readFile(await owned(root, "manifest.json"), "utf8")) as PackageManifest | {schema: "aivora-kdenlive-exact-video-v1"};
   if (m.schema === "aivora-kdenlive-exact-video-v1") {
     throw new Error("旧版 Kdenlive 兼容包未校验逐帧展示时长；请保留 original 原包和原素材，另行重新生成兼容包。");
   }
-  if (m.schema !== "aivora-kdenlive-exact-video-v2" || m.originalPackage !== "original" ||
-      m.receivingClient !== "not-tested" || canonicalJson(m.limitations) !== canonicalJson(LIMITATIONS) ||
+  if (m.schema !== schemaFor(variant) || m.originalPackage !== "original" ||
+      m.receivingClient !== "not-tested" || canonicalJson(m.limitations) !== canonicalJson(limitationsFor(variant)) ||
       !Array.isArray(m.occurrences) || !digest.test(m.originalManifestSha256) || !digest.test(m.timelineSha256)) {
     throw new Error("Kdenlive 兼容交付清单格式无效。");
   }
@@ -285,30 +304,44 @@ export async function verifyKdenliveExactVideoPackage(directory: string, signal?
   await verifyOtioPackage(join(root, "original"), signal);
   const originalPath = await owned(root, "original/manifest.json");
   const original = JSON.parse(await readFile(originalPath, "utf8")) as OriginalManifest;
-  requirePlan(original.plan);
+  requirePlan(original.plan, undefined, variant);
+  const audio = m.schema === "aivora-kdenlive-exact-av-stems-v1" ? m.audio : undefined;
+  if (variant === "av" && !audio) throw new Error("Kdenlive 整轨兼容包缺少完整音轨证据。");
   const standard = JSON.parse(await readFile(await owned(root, "original/timeline.otio"), "utf8")) as CanonicalTimeline;
   const timeline = await readFile(await owned(root, "timeline.otio"), "utf8");
   if ((await fingerprint(originalPath, signal)).sha256 !== m.originalManifestSha256 ||
       m.originalTimelineSha256 !== original.timelineSha256 || m.timelineSha256 !== shaText(timeline) ||
       m.originalMediaBytes !== inventoryBytes(original.media) || m.proxyBytes !== m.occurrences.reduce((n, p) => n + p.byteLength, 0) ||
-      canonicalJson(JSON.parse(timeline)) !== canonicalJson(buildExactTimeline(standard, original, m.occurrences))) {
+      canonicalJson(JSON.parse(timeline)) !== canonicalJson(buildExactTimeline(standard, original, m.occurrences, audio))) {
     throw new Error("Kdenlive 兼容交付与原包或代理映射不一致。");
   }
   for (const p of m.occurrences) {
     const actual = await fingerprint(await owned(root, p.path), signal);
     if (actual.sha256 !== p.sha256 || actual.byteLength !== p.byteLength) throw new Error("Kdenlive 兼容代理摘要不一致。");
   }
-  return result(root, m);
+  for (const stem of audio?.stems ?? []) {
+    const actual = await fingerprint(await owned(root, stem.path), signal);
+    if (actual.sha256 !== stem.sha256 || actual.byteLength !== stem.byteLength) throw new Error("Kdenlive 完整音轨摘要不一致。");
+  }
+  return { root, manifest: m };
 }
 
-/** Explicit video-only backend candidate. This does not alter generic OTIO
- * export or reinstate handles beyond the selected material. The new root
- * is exclusive and its manifest is the publication marker, written last. */
-export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveMedia: ResolveMedia,
-  outputDirectory: string, tools: MediaTools, options: OtioOptions, signal?: AbortSignal): Promise<KdenliveExactVideoPackageResult> {
+export async function verifyKdenliveExactVideoPackage(directory: string, signal?: AbortSignal): Promise<KdenliveExactVideoPackageResult> {
+  const { root, manifest } = await verifyExactPackage(directory, "video", signal);
+  return result(root, manifest);
+}
+export async function verifyKdenliveExactAvStemPackage(directory: string, signal?: AbortSignal): Promise<KdenliveExactAvStemPackageResult> {
+  const { root, manifest } = await verifyExactPackage(directory, "av", signal);
+  return avResult(root, manifest);
+}
+
+/** One exclusive compatibility root, one original standard package of the
+ * entire original plan. Manifest publication is last for either variant. */
+async function exportExactPackage(plan: RenderPlan, resolveMedia: ResolveMedia,
+  outputDirectory: string, tools: MediaTools, options: OtioOptions, variant: Variant, signal?: AbortSignal): Promise<{root: string; manifest: PackageManifest}> {
   plan = structuredClone(plan);
   options = structuredClone(options);
-  requirePlan(plan, options);
+  requirePlan(plan, options, variant);
   checkAbort(signal);
   const root = join(await realpath(dirname(resolve(outputDirectory))), basename(resolve(outputDirectory)));
   await mkdir(root);
@@ -326,7 +359,9 @@ export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveM
     const standard = JSON.parse(await readFile(standardPath, "utf8")) as CanonicalTimeline;
     const pictures = new Map<string, PictureDescription>();
     const bySourcePath = new Map<string, PictureDescription>();
+    const videoAssets = new Set(plan.videoSpans.map(s => s.assetId));
     for (const m of original.media) {
+      if (!videoAssets.has(m.assetId)) continue;
       requireVideo(m.probe, plan);
       // Probe the staged canonical copy, including frame-side CC evidence,
       // only once per unique physical source path.
@@ -336,6 +371,11 @@ export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveM
         bySourcePath.set(m.path, picture);
       }
       pictures.set(m.assetId, picture);
+    }
+    let audio: AvStemEvidence | undefined;
+    if (variant === "av") {
+      await mkdir(join(root, "stems")); createdDirs.push(join(root, "stems"));
+      audio = await createAvStemEvidence(root, original, tools, file => { createdFiles.add(file); }, signal);
     }
     await mkdir(join(root, "proxies")); createdDirs.push(join(root, "proxies"));
     const occurrences: ProxyOccurrence[] = [];
@@ -375,20 +415,37 @@ export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveM
         sourceInFrame: range.start, sourceOutFrameExclusive: range.end, timelineStartFrame: span.outputStartFrame,
         frameCount: range.frameCount, path, ...(await fingerprint(join(root, path), signal)), decoded, presentation });
     }
-    const timeline = JSON.stringify(buildExactTimeline(standard, original, occurrences), null, 2) + "\n";
-    const manifest: ExactManifest = { schema: "aivora-kdenlive-exact-video-v2", originalPackage: "original",
+    const timeline = JSON.stringify(buildExactTimeline(standard, original, occurrences, audio), null, 2) + "\n";
+    const common = { originalPackage: "original" as const,
       originalManifestSha256: (await fingerprint(originalPath, signal)).sha256, originalTimelineSha256: original.timelineSha256,
-      timelineSha256: shaText(timeline), receivingClient: "not-tested", limitations: LIMITATIONS,
+      timelineSha256: shaText(timeline), receivingClient: "not-tested" as const, limitations: limitationsFor(variant),
       originalMediaBytes: inventoryBytes(original.media), proxyBytes: occurrences.reduce((n,p) => n + p.byteLength, 0), occurrences };
+    const manifest: PackageManifest = audio ? { schema: "aivora-kdenlive-exact-av-stems-v1", ...common, audio } :
+      { schema: "aivora-kdenlive-exact-video-v2", ...common };
     for (const [name, data] of [["timeline.otio", timeline], ["manifest.json", JSON.stringify(manifest, null, 2) + "\n"]] as const) {
       checkAbort(signal);
       const target = join(root, name);
       await writeFile(target, data, { flag: "wx" }); createdFiles.add(target); await flushFile(target);
     }
-    return await verifyKdenliveExactVideoPackage(root, signal);
+    return await verifyExactPackage(root, variant, signal);
   } catch (error) {
     for (const file of Array.from(createdFiles).reverse()) await rm(file, { force: true }).catch(() => undefined);
     for (const dir of createdDirs.reverse()) await rmdir(dir).catch(() => undefined);
     throw error;
   }
+}
+
+/** Existing video-only v2 API, unchanged scope and manifest. */
+export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveMedia: ResolveMedia,
+  outputDirectory: string, tools: MediaTools, options: OtioOptions, signal?: AbortSignal): Promise<KdenliveExactVideoPackageResult> {
+  const { root, manifest } = await exportExactPackage(plan, resolveMedia, outputDirectory, tools, options, "video", signal);
+  return result(root, manifest);
+}
+
+/** Explicit independent full-length audio stems plus the same verified
+ * zero-in-point picture proxies. This does not change default OTIO export. */
+export async function exportKdenliveExactAvStemPackage(plan: RenderPlan, resolveMedia: ResolveMedia,
+  outputDirectory: string, tools: MediaTools, options: OtioOptions, signal?: AbortSignal): Promise<KdenliveExactAvStemPackageResult> {
+  const { root, manifest } = await exportExactPackage(plan, resolveMedia, outputDirectory, tools, options, "av", signal);
+  return avResult(root, manifest);
 }
