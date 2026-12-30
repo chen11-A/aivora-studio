@@ -349,12 +349,13 @@ try:
         screenshot("before-import")
         stage = "native GUI File > OpenTimelineIO Import"
         open_menu("opentimelineio import")
-        dialog = wait("native OpenTimelineIO Import file dialog", lambda: unique(app(), lambda n: label(n) == "opentimelineio import" and n.getRoleName() in ("dialog", "file chooser", "frame")))
+        # Artifact 18261610571: the exact visible AT-SPI title includes the KDE window suffix.
+        dialog = wait("native OpenTimelineIO Import file dialog", lambda: unique(app(), lambda n: n.getRoleName() == "dialog" and label(n) == "opentimelineio import — kdenlive"))
         enter_file(dialog, package / "timeline.otio", "open")
         stage = "native import completion"
         def no_import_modal():
-            return not visible(app(), lambda n: (n.getRoleName() in ("dialog", "alert") and state(n, pyatspi.STATE_MODAL))
-                               or label(n) in ("importing opentimelineio", "opentimelineio import"))
+            return not visible(app(), lambda n: n.getRoleName() in ("dialog", "alert", "file chooser") and
+                               (state(n, pyatspi.STATE_MODAL) or label(n) in ("importing opentimelineio", "importing opentimelineio — kdenlive", "opentimelineio import — kdenlive")))
         time.sleep(3)
         wait("native import dialogs closed", no_import_modal, timeout=90)
         screenshot("after-import")
