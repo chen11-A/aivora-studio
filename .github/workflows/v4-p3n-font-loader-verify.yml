@@ -1,9 +1,10 @@
-name: P3N packaged CJK renderer font diagnosis (Linux only)
+name: P3N packaged early JS Fontconfig timing (Linux only)
 on:
   push:
     branches: [v4-p3n-font-loader-verify]
     paths:
       - 'scripts/v4-p3n-cjk-font-probe.mjs'
+      - 'scripts/v4-p3n-font-early-js-probe.mjs'
       - '.github/workflows/v4-p3n-font-loader-verify.yml'
 permissions:
   contents: read
@@ -22,18 +23,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Existing media and display prerequisites plus diagnostic font tools (Latin only)
-        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg fontconfig fonts-dejavu-core python3-fonttools
+        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg fontconfig fonts-dejavu-core
       - name: Record exact diagnostic revision
         run: git rev-parse HEAD
       - name: v4 build
         run: pnpm v4:build
       - name: v4 MCP executable build (required by existing package builder)
         run: pnpm v4:mcp-build
-      - name: Actual packaged app and fixed TTC renderer probe
-        run: xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/v4-p3n-cjk-font-probe.mjs
+      - name: Actual packaged app, earliest JS and real subtitle export
+        run: xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/v4-p3n-font-early-js-probe.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: p3n-packaged-cjk-font-probe
-          path: artifacts/v4-font-probe/
+          name: p3n-packaged-font-early-js-probe
+          path: artifacts/v4-font-early-probe/
           if-no-files-found: warn
