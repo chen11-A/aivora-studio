@@ -27,7 +27,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Linux desktop/media prerequisites
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg fontconfig fonts-dejavu-core
       - name: Windows media prerequisites
         if: runner.os == 'Windows'
         shell: pwsh
@@ -126,6 +126,15 @@ jobs:
       - name: Windows actual local expert workflow smoke
         if: runner.os == 'Windows'
         run: node scripts/v4-comfy-expert-smoke.mjs
+      - name: Linux guided bilingual native user-path smoke
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/v4-guided-language-smoke.mjs
+      - name: Windows guided bilingual native user-path smoke
+        if: runner.os == 'Windows'
+        run: node scripts/v4-guided-language-smoke.mjs
+      - name: Require actual guided native result, never worker-only fallback
+        run: |
+          node --input-type=module -e "import fs from 'node:fs';import assert from 'node:assert/strict';const root='artifacts/v4-smoke';const names=fs.readdirSync(root).filter(n=>n.startsWith('guided-language-native-electron-'));assert.equal(names.length,1);const result=JSON.parse(fs.readFileSync(root+'/'+names[0]+'/result.json','utf8'));assert.equal(result.ok,true);assert.equal(result.nativeWindow,true);assert.equal(result.mode,'native-electron');assert.equal(result.providerGeneration,false);console.log(JSON.stringify(result));"
       - name: Actual exact-frame cache A/B benchmark
         run: node scripts/v4-preview-cache-benchmark.mjs
       - name: Linux packaged developer entry smoke

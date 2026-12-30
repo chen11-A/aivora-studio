@@ -18,5 +18,12 @@ const smoke = spawnSync(process.execPath, ["scripts/v4-desktop-smoke.mjs"], {
   env: { ...process.env, AIVORA_V4_PACKAGED_EXECUTABLE: receipt.executable }, stdio: "inherit", timeout: 240000, windowsHide: true,
 });
 if (smoke.status !== 0) throw Error(smoke.error ?? `Packaged desktop smoke failed ${smoke.status}`);
+if (process.platform === "linux") {
+  const fontSmoke = spawnSync(process.execPath, ["scripts/v4-packaged-font-smoke.mjs"], {
+    env: { ...process.env, AIVORA_V4_PACKAGED_EXECUTABLE: receipt.executable }, stdio: "inherit", timeout: 300000,
+  });
+  if (fontSmoke.status !== 0) throw Error(fontSmoke.error ?? `Packaged font smoke failed ${fontSmoke.status}`);
+}
+
 writeFileSync(join(evidence, "verified.json"), JSON.stringify({ ok: true, commit: packaged.commit, payload: receipt.payload, requiresExternalFfmpeg: true, installer: false }, null, 2));
 console.log(JSON.stringify({ packagedSmoke: true, commit: packaged.commit, payload: receipt.payload, requiresExternalFfmpeg: true }));
