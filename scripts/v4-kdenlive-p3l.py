@@ -25,6 +25,9 @@ project = evidence / "received.kdenlive"
 rendered = evidence / "received.mp4"
 stage = "initialization"
 process = None
+expected_native_video = [{"asset": asset, "at": index * 30, "in": source, "length": 30}
+                         for index, (asset, source) in enumerate([("v1", 15), ("v2", 15), ("v1", 30)])]
+source_expected_ids = {"v1": list(range(90)), "v2": list(range(128, 218))}
 
 
 class NativeUiError(Exception):
@@ -232,10 +235,8 @@ def check_project(manifest):
     (evidence / "native-playlists.json").write_text(json.dumps({"profile": profile.attrib, "resources": media, "playlists": rows}, indent=2), encoding="utf-8")
     require(int(profile.attrib["frame_rate_num"]) == 30 * int(profile.attrib["frame_rate_den"]), "Native profile changed project frame rate")
     require(int(profile.attrib["width"]) == 1280 and int(profile.attrib["height"]) == 720, "Native profile changed fixture dimensions")
-    require(set(media.values()) == {"v1", "v2"}, "Native project did not reference both relocated package assets")
-    video = [{"asset": asset, "at": index * 30, "in": source, "length": 30}
-             for index, (asset, source) in enumerate([("v1", 15), ("v2", 15), ("v1", 30)])]
-    require(any(row["entries"] == video for row in rows), "Native timeline video cuts/ranges differ; see native-playlists.json")
+    require(set(media.values()) == {m["assetId"] for m in manifest["media"]}, "Native project did not reference each expected relocated asset")
+    require(any(row["entries"] == expected_native_video for row in rows), "Native timeline video cuts/ranges differ; see native-playlists.json")
 
 
 def decode_ids(path):
@@ -272,10 +273,9 @@ def source_check(manifest):
         ids, bad = decode_ids(path)
         results[asset["assetId"]] = {"probe": raw, "decoded_ids": ids, "malformed_cells": bad}
         (evidence / "source-frames.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
-        require(video["r_frame_rate"] == "30/1" and len(ids) == 90 and video["width"] == 1280 and video["height"] == 720, "Source is not the same-rate/resolution baseline")
+        require(video["r_frame_rate"] == "30/1" and len(ids) == len(source_expected_ids[asset["assetId"]]) and video["width"] == 1280 and video["height"] == 720, "Source is not the expected CFR/resolution/frame-count fixture")
         require(not any("timecode" in (s.get("tags") or {}) or s.get("codec_tag_string") == "tmcd" for s in raw["streams"]) and "timecode" not in (raw["format"].get("tags") or {}), "Unexpected source timecode")
-        base = 0 if asset["assetId"] == "v1" else 128
-        require(ids == list(range(base, base + 90)) and not bad, "Frame-coded source not independently decodable")
+        require(ids == source_expected_ids[asset["assetId"]] and not bad, "Frame-coded source not independently decodable")
 
 
 def check_render():
@@ -312,8 +312,8 @@ def diagnostic_errors(errors, name, check):
         print(name, "FAIL", err, flush=True)
 
 
-progress = {"status": "started", "native_gui_preview_ready": False, "native_gui_import": False, "native_gui_save": False,
-            "native_gui_reopen": False, "native_render_decoded": False, "audio": "not tested",
+progress = {"status": "started", "native_gui_preview_ready": False, "native_gui_import_submitted": False, "native_gui_import": False, "native_gui_save": False,
+            "native_gui_reopen": False, "native_render_created": False, "native_render_decoded": False, "audio": "not tested",
             "mixed_rate": "not tested", "source_timecode": "not tested"}
 def checkpoint():
     (evidence / "result.json").write_text(json.dumps(progress, indent=2), encoding="utf-8")
@@ -327,7 +327,23 @@ try:
     require(len(manifest["media"]) == 2 and manifest["plan"]["totalFrames"] == 90, "Unexpected synthetic fixture")
     for media in manifest["media"]:
         require(original_hashes[media["path"]] == media["sha256"], "Package media changed before receiver")
-    require(original_hashes["timeline.otio"] == manifest["timelineSha256"], "Package timeline changed before receiver")
+    control_path = evidence / "receiver-control.json"
+    if control_path.is_file():
+        # This sibling descriptor exists ONLY for diagnostic variants. The
+        # production package manifest remains untouched as source provenance.
+        control = json.loads(control_path.read_text(encoding="utf-8"))
+        require(control["case"] in ("B", "C") and control["diagnostic_only_not_canonical_aivora_package"] is True, "Unrecognized diagnostic case")
+        require(control["original_timeline_sha256"] == manifest["timelineSha256"] and control["original_manifest_sha256"] == original_hashes["manifest.json"], "Original manifest provenance mismatch")
+        require(control["variant_timeline_sha256"] == original_hashes["timeline.otio"], "Diagnostic timeline bytes changed")
+        for asset in control["media"]:
+            require(original_hashes[asset["path"]] == asset["sha256"], "Diagnostic referenced media bytes changed")
+        manifest = {**manifest, "media": control["media"]}
+        expected_native_video = control["native_expected_rows"]
+        source_expected_ids = control["source_expected_ids"]
+        progress["case"] = control["case"]
+    else:
+        require(original_hashes["timeline.otio"] == manifest["timelineSha256"], "Package timeline changed before receiver")
+        progress["case"] = "A"
     source_check(manifest)
     stage = "launch/version"
     with (evidence / "version.log").open("wb") as log:
@@ -352,6 +368,8 @@ try:
         # Artifact 18261610571: the exact visible AT-SPI title includes the KDE window suffix.
         dialog = wait("native OpenTimelineIO Import file dialog", lambda: unique(app(), lambda n: n.getRoleName() == "dialog" and label(n) == "opentimelineio import — kdenlive"))
         enter_file(dialog, package / "timeline.otio", "open")
+        progress["native_gui_import_submitted"] = True
+        checkpoint()
         stage = "native import completion"
         def no_import_modal():
             return not visible(app(), lambda n: n.getRoleName() in ("dialog", "alert", "file chooser") and
@@ -395,6 +413,8 @@ try:
         result = subprocess.run([str(appimage), "--no-welcome", "--config", "receiver-kdenliverc", "--render", str(project), str(rendered)],
                                 stdout=log, stderr=subprocess.STDOUT, timeout=180)
     require(result.returncode == 0 and rendered.is_file(), "Native render/reopen failed: " + str(result.returncode))
+    progress["native_render_created"] = True
+    checkpoint()
     stage = "decoded render evidence"
     count = len(errors)
     diagnostic_errors(errors, "exact decoded source frame IDs", check_render)

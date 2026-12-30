@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/v4-kdenlive-p3l.yml'
       - 'scripts/v4-kdenlive-p3l.py'
+      - 'scripts/v4-kdenlive-ab.py'
       - 'src/v4/delivery/kdenlive-p3l-fixture.test.ts'
 permissions:
   contents: read
@@ -57,6 +58,7 @@ jobs:
           import ast
           from pathlib import Path
           ast.parse(Path("scripts/v4-kdenlive-p3l.py").read_text())
+          ast.parse(Path("scripts/v4-kdenlive-ab.py").read_text())
           PY
       - name: Download and verify exact official portable receiver
         run: |
@@ -101,7 +103,7 @@ jobs:
           else
             echo 'No missing SONAME reported by these ldd probes; actual AppRun remains authoritative.'
           fi
-      - name: Native GUI import, save, reopen and exact frame-ID render
+      - name: Native GUI receiver A/B and optional exact-proxy C
         run: |
           set -euo pipefail
           export QT_QPA_PLATFORM=xcb QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1 LIBGL_ALWAYS_SOFTWARE=1 QSG_INFO=1
@@ -112,7 +114,7 @@ jobs:
           export HOME="$RUNNER_TEMP/kdenlive-home" XDG_CONFIG_HOME="$RUNNER_TEMP/kdenlive-config" XDG_CACHE_HOME="$RUNNER_TEMP/kdenlive-cache" XDG_DATA_HOME="$RUNNER_TEMP/kdenlive-data" XDG_RUNTIME_DIR="$RUNNER_TEMP/kdenlive-runtime"
           mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
-          export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse-receiver-native"
+          export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse-receiver-native" PULSE_COOKIE="$XDG_CONFIG_HOME/pulse/cookie"
           dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24 +extension GLX' bash -c '
             set -euo pipefail
             openbox --sm-disable > "$RUNNER_TEMP/kdenlive-evidence/window-manager.log" 2>&1 &
@@ -147,7 +149,40 @@ jobs:
             # prove the local native-protocol audio stream can actually play.
             head -c 48000 /dev/zero | timeout 10 pacat --playback --raw --format=s16le --rate=48000 --channels=2 --device=aivora_receiver_test
             echo "PulseAudio test sink accepted 0.25 s PCM."
-            /usr/bin/python3 scripts/v4-kdenlive-p3l.py "$RUNNER_TEMP/squashfs-root/AppRun" "$RUNNER_TEMP/kdenlive-evidence"
+            evidence="$RUNNER_TEMP/kdenlive-evidence"
+            # Each client run gets distinct project/home/config/cache state,
+            # while the test-only display and authenticated PA server remain.
+            run_case() (
+              case_dir="$1"
+              case_tag="$2"
+              if [ "$case_tag" != A ]; then
+                export HOME="$RUNNER_TEMP/kdenlive-$case_tag-home" XDG_CONFIG_HOME="$RUNNER_TEMP/kdenlive-$case_tag-config" XDG_CACHE_HOME="$RUNNER_TEMP/kdenlive-$case_tag-cache" XDG_DATA_HOME="$RUNNER_TEMP/kdenlive-$case_tag-data"
+                mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" || exit 1
+              fi
+              pactl info > "$case_dir/case-pulse-info.txt" 2>&1 || exit 1
+              /usr/bin/python3 scripts/v4-kdenlive-p3l.py "$RUNNER_TEMP/squashfs-root/AppRun" "$case_dir"
+            )
+            has_render_evidence() {
+              test -s "$1/render-frame-ids.json" && test -s "$1/native-playlists.json" && test -s "$1/received.kdenlive"
+            }
+            if run_case "$evidence" A; then a_rc=0; else a_rc=$?; fi
+            echo "Case A exit=$a_rc"
+            if ! has_render_evidence "$evidence"; then
+              echo "Case A did not reach genuine receiver render; no interpretable A/B comparison."
+              exit 1
+            fi
+            /usr/bin/python3 scripts/v4-kdenlive-ab.py "$evidence" B | tee "$evidence/prepare-B.log"
+            if run_case "$evidence/case-B" B; then b_rc=0; else b_rc=$?; fi
+            echo "Case B exit=$b_rc"
+            if [ "$b_rc" -ne 0 ] && has_render_evidence "$evidence/case-B"; then
+              /usr/bin/python3 scripts/v4-kdenlive-ab.py "$evidence" C | tee "$evidence/prepare-C.log"
+              if run_case "$evidence/case-C" C; then c_rc=0; else c_rc=$?; fi
+              echo "Case C diagnostic-only exact proxy exit=$c_rc"
+            fi
+            # A is the real unmodified AIVORA package. B/C are diagnostics,
+            # never replacements for a failed canonical compatibility gate.
+            if [ "$a_rc" -ne 0 ]; then exit "$a_rc"; fi
+            exit "$b_rc"
           ' 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/receiver-console.log"
       - name: Show actual receiver stderr/stdout on failure
         if: failure()
@@ -157,6 +192,12 @@ jobs:
             if [ -f "$name" ]; then
               echo "=== $name ==="
               tail -n 100 "$name"
+            fi
+          done
+          for case in case-B case-C; do
+            if [ -f "$case/result.json" ]; then
+              echo "=== $case/result.json ==="
+              cat "$case/result.json"
             fi
           done
       - uses: actions/upload-artifact@v4
