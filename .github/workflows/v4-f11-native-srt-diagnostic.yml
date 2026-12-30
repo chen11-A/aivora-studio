@@ -1,0 +1,252 @@
+name: F11 actual P3Q bilingual SRT native entry and boundary diagnostic
+on:
+  push:
+    branches: [v4-f11-native-srt-diagnostic]
+    paths:
+      - '.github/workflows/v4-f11-native-srt-diagnostic.yml'
+      - 'scripts/v4-f11-native-srt-diagnostic.py'
+      - 'src/v4/delivery-bundle/f11-native-srt-diagnostic.test.ts'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native_receiver_24:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record environment and prepare evidence
+        run: |
+          mkdir -p "$RUNNER_TEMP/f11-srt-native-evidence"
+          cat /etc/os-release > "$RUNNER_TEMP/f11-srt-native-evidence/os-release.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/f11-srt-native-evidence/revision.txt"
+      - name: Download preserved actual passing native AV-v2 project (official cross-run artifact)
+        uses: actions/download-artifact@v4
+        with:
+          name: f11-av-voice-api-native-ab-evidence
+          run-id: 52828050332
+          repository: chen11-A/aivora-studio
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/f11-srt-native-baseline
+      - name: Validate preserved source revision and diagnostic syntax
+        run: |
+          set -euo pipefail
+          test "$(cat "$RUNNER_TEMP/f11-srt-native-baseline/revision.txt")" = "93b76d0c0abc1a20d3d02e48f281d5c1fc54cfee"
+          echo "7148b738333b74fcf4747cb83cd15452b01ba771d3d9ff50f2fa154a18b1dd9c  $RUNNER_TEMP/f11-srt-native-baseline/B-off-frame-overlap/received.kdenlive" | sha256sum -c
+          /usr/bin/python3 - <<'PY'
+          import ast
+          from pathlib import Path
+          ast.parse(Path("scripts/v4-f11-native-srt-diagnostic.py").read_text())
+          PY
+      - name: Install hosted display and media diagnostics
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/f11-srt-native-evidence"
+          packages=(fontconfig xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0 libegl1 mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils)
+          apt_net=(-o Acquire::Retries=1 -o Acquire::http::Timeout=45 -o Acquire::https::Timeout=45)
+          # Run 52811926899 exhausted its 35min job while downloading the
+          # 27.4MB English speech-model recommendation, not a runtime library.
+          # Ubuntu Noble libpocketsphinx3 lists pocketsphinx-en-us as Recommends;
+          # libva2 recommends HW acceleration drivers; imagemagick-6.q16 recommends
+          # Ghostscript/extra format plugins, not needed for X11 PNG screenshots.
+          # Keep the exact same explicitly requested runtime packages and all
+          # dependency checks, codecs, GLX and native PulseAudio preflights.
+          run_logged() {
+            local step="$1" logfile="$2"
+            shift 2
+            set +e
+            "$@" 2>&1 | tee "$evidence/$logfile"
+            local statuses=("${PIPESTATUS[@]}")
+            set -e
+            printf '%s_command=%s %s_tee=%s\n' "$step" "${statuses[0]}" "$step" "${statuses[1]}" | tee -a "$evidence/apt-exits.txt"
+            if [ "${statuses[0]}" -ne 0 ] || [ "${statuses[1]}" -ne 0 ]; then
+              printf 'Hosted setup failed at %s (command=%s tee=%s; GNU timeout=124, no retry workflow).\n' "$step" "${statuses[0]}" "${statuses[1]}" >&2
+              exit 1
+            fi
+          }
+          run_logged apt_update apt-update.log sudo timeout --kill-after=20s 3m apt-get "${apt_net[@]}" update
+          # Compare dependency resolution without downloading either plan.
+          run_logged apt_default_sim apt-default-plan.log sudo timeout --kill-after=10s 90s apt-get -s install "${packages[@]}"
+          run_logged apt_required_sim apt-required-plan.log sudo timeout --kill-after=10s 90s apt-get -s --no-install-recommends install "${packages[@]}"
+          awk '$1=="Inst"{print $2}' "$evidence/apt-default-plan.log" | sort -u > "$evidence/apt-default-packages.txt"
+          awk '$1=="Inst"{print $2}' "$evidence/apt-required-plan.log" | sort -u > "$evidence/apt-required-packages.txt"
+          comm -23 "$evidence/apt-default-packages.txt" "$evidence/apt-required-packages.txt" | tee "$evidence/apt-omitted-recommendations.txt"
+          wc -l "$evidence"/apt-{default,required}-packages.txt
+          # 30min total setup-install bound within a 50min job. A per-download
+          # inactivity bound + one apt retry is finite; never continue with a partially installed plan.
+          run_logged apt_install apt-install.log sudo timeout --kill-after=20s 30m apt-get "${apt_net[@]}" --no-install-recommends -y install "${packages[@]}"
+          dpkg-query -W -f='${binary:Package}\t${db:Status-Abbrev}\t${Version}\n' "${packages[@]}" | tee "$evidence/required-runtime-packages.txt"
+          test "$(wc -l < "$evidence/required-runtime-packages.txt")" -eq "${#packages[@]}"
+          awk '$2!="ii"{print "Required package not fully installed:",$0;bad=1} END{exit bad}' "$evidence/required-runtime-packages.txt"
+          for tool in fc-cache fc-match Xvfb xvfb-run xauth xdotool openbox dbus-run-session ffmpeg ffprobe import glxinfo pulseaudio pactl pacat; do
+            command -v "$tool" || { echo "Missing runtime executable: $tool" >&2; exit 1; }
+          done | tee "$evidence/runtime-executables.txt"
+          /usr/bin/python3 -c 'import importlib.util; assert importlib.util.find_spec("pyatspi") is not None'
+          ffmpeg -version | tee "$evidence/host-ffmpeg-version.txt"
+          ffprobe -version | tee "$evidence/host-ffprobe-version.txt"
+          ffmpeg -hide_banner -encoders > "$evidence/host-ffmpeg-encoders.txt" 2>&1
+          ffmpeg -hide_banner -decoders > "$evidence/host-ffmpeg-decoders.txt" 2>&1
+          for codec in libx264 pcm_s16le pcm_f32le pcm_s24le; do
+            awk -v c="$codec" '$2==c{found=1} END{if(!found)print "Missing required encoder",c > "/dev/stderr";exit !found}' "$evidence/host-ffmpeg-encoders.txt"
+          done
+          for codec in h264 pcm_s16le pcm_f32le pcm_s24le utvideo; do
+            awk -v c="$codec" '$2==c{found=1} END{if(!found)print "Missing required decoder",c > "/dev/stderr";exit !found}' "$evidence/host-ffmpeg-decoders.txt"
+          done
+          # Real OpenGL and a local SDL audio consumer are required by
+          # Kdenlive v26.12.0 src/monitor/{videowidget,openglvideowidget}.cpp.
+          # The previous run 52797489093 reached its two genuine preview-error
+          # dialogs with SDL PulseAudio initialization failing.
+          dpkg-query -W mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils | tee "$RUNNER_TEMP/f11-srt-native-evidence/preview-runtime-packages.txt"
+          # Run 52796959150 confirmed libOpenGL was resolved; the next actual
+          # loader error was libEGL.so.1. Ubuntu Noble's libegl1 supplies it:
+          # https://packages.ubuntu.com/noble/amd64/libegl1/filelist
+          test -e /usr/lib/x86_64-linux-gnu/libEGL.so.1
+          dpkg-query -W libegl1 | tee "$RUNNER_TEMP/f11-srt-native-evidence/libegl1-package.txt"
+          dpkg-query -L libegl1 | grep -E '/libEGL\.so\.1$' | tee -a "$RUNNER_TEMP/f11-srt-native-evidence/libegl1-package.txt"
+          # Ubuntu Noble's libopengl0 provides the exact SONAME missing in
+          # run 52787573420 (https://packages.ubuntu.com/noble/amd64/libopengl0/filelist).
+          # Record the actual installed version instead of guessing the runner's patch level.
+          test -e /usr/lib/x86_64-linux-gnu/libOpenGL.so.0
+          dpkg-query -W libopengl0 | tee "$RUNNER_TEMP/f11-srt-native-evidence/libopengl0-package.txt"
+          dpkg-query -L libopengl0 | grep -E '/libOpenGL\.so\.0$' | tee -a "$RUNNER_TEMP/f11-srt-native-evidence/libopengl0-package.txt"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.25.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Generate actual P3Q portable bilingual SRT, ASS, picture and independent PCM
+        run: |
+          set -euo pipefail
+          pnpm v4:typecheck
+          pnpm exec eslint src/v4/delivery-bundle/f11-native-srt-diagnostic.test.ts
+          AIVORA_F11_SRT_SOURCE="$RUNNER_TEMP/f11-srt-native-baseline/B-off-frame-overlap" AIVORA_F11_SRT_EVIDENCE="$RUNNER_TEMP/f11-srt-native-evidence" pnpm exec vitest run src/v4/delivery-bundle/f11-native-srt-diagnostic.test.ts 2>&1 | tee "$RUNNER_TEMP/f11-srt-native-evidence/p3q-subtitle-api.log"
+          test -f "$RUNNER_TEMP/f11-srt-native-evidence/p3q-subtitle-reference.json"
+      - name: Download and verify exact official portable receiver
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 2 --max-time 180 \
+            'https://download.kde.org/stable/kdenlive/26.12/linux/kdenlive-26.12.0-x86_64.AppImage' -o kdenlive.AppImage 2>&1 | tee "f11-srt-native-evidence/download.log"
+          echo 'a0efae4698e10fff8dbbeba62c233ef0a401274ead6f66d09a205a014d32ae94  kdenlive.AppImage' | sha256sum -c | tee "f11-srt-native-evidence/appimage-sha256.txt"
+          chmod 700 kdenlive.AppImage
+          ./kdenlive.AppImage --appimage-extract > "f11-srt-native-evidence/appimage-extract.log" 2>&1
+          test -x squashfs-root/AppRun
+          # Official Ut Video (utvideo+pcm_s24le) was already measured against
+          # the genuine saved A/B projects: exactly 64 pictures and 102400
+          # samples per channel, no FLAC block tail or AAC fallback.
+          preset='squashfs-root/usr/share/mlt-7/presets/consumer/avformat/lossless/Ut Video'
+          test -f "$preset"
+          cp "$preset" f11-srt-native-evidence/bundled-Ut-Video-preset.txt
+          sha256sum "$preset" > f11-srt-native-evidence/bundled-Ut-Video-preset.sha256
+          grep -x 'acodec=pcm_s24le' "$preset"
+          grep -x 'vcodec=utvideo' "$preset"
+      - name: Diagnose executable and actual native receiver dependencies
+        run: |
+          # The symlink AppRun.wrapped gives ldd a wrong $ORIGIN. Use its real
+          # ELF path and run in the exact environment from the verified AppRun
+          # hooks. Do not inject a different LD_LIBRARY_PATH into actual launch.
+          cd "$RUNNER_TEMP"
+          (
+            set +u
+            this_dir="$(readlink -f squashfs-root)"
+            source "$this_dir/apprun-hooks/craft-runenv-hook.sh"
+            source "$this_dir/apprun-hooks/linuxdeploy-plugin-qt-hook.sh"
+            printf 'Hook LD_LIBRARY_PATH: %s\n' "${LD_LIBRARY_PATH:-<unset>}"
+            for target in "$this_dir/AppRun.wrapped" \
+                          "$this_dir/usr/plugins/platforms/libqxcb.so" \
+                          "$this_dir/usr/bin/kdenlive_render" \
+                          "$this_dir/usr/bin/melt-7"; do
+              real="$(readlink -f "$target")"
+              echo "=== $real ==="
+              if [ -f "$real" ]; then
+                /usr/bin/readelf -d "$real" | grep -E 'RPATH|RUNPATH' || true
+                /usr/bin/ldd "$real" || true
+              else
+                echo "Diagnostic target does not exist: $real"
+              fi
+            done
+          ) > f11-srt-native-evidence/linker-preflight.txt 2>&1
+          awk '/=> not found/{print $1}' f11-srt-native-evidence/linker-preflight.txt | sort -u > f11-srt-native-evidence/linker-missing-sonames.txt
+          if [ -s f11-srt-native-evidence/linker-missing-sonames.txt ]; then
+            echo 'Unresolved SONAMEs in real ELF dependency checks:'
+            cat f11-srt-native-evidence/linker-missing-sonames.txt
+          else
+            echo 'No missing SONAME reported by these ldd probes; actual AppRun remains authoritative.'
+          fi
+      - name: Actual Kdenlive separate bilingual subtitle import/edit/reopen/export and render
+        run: |
+          set -euo pipefail
+          export QT_QPA_PLATFORM=xcb QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1 LIBGL_ALWAYS_SOFTWARE=1 QSG_INFO=1
+          # Qt Quick raster adaptation does not expose the OpenGLContextResource
+          # used by Kdenlive. Mesa software GL still supplies a real GL context.
+          unset QT_QUICK_BACKEND
+          export LANG=C.UTF-8 LC_ALL=C.UTF-8
+          export HOME="$RUNNER_TEMP/kdenlive-home" XDG_CONFIG_HOME="$RUNNER_TEMP/kdenlive-config" XDG_CACHE_HOME="$RUNNER_TEMP/kdenlive-cache" XDG_DATA_HOME="$RUNNER_TEMP/kdenlive-data" XDG_RUNTIME_DIR="$RUNNER_TEMP/kdenlive-runtime"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export TMPDIR="$RUNNER_TEMP/f11-srt-native-tmp"
+          mkdir -p "$TMPDIR" "$XDG_DATA_HOME/fonts"
+          chmod 700 "$TMPDIR"
+          echo 'b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a  resources/fonts/NotoSansCJK-Regular.ttc' | sha256sum -c
+          cp resources/fonts/NotoSansCJK-Regular.ttc "$XDG_DATA_HOME/fonts/"
+          fc-cache -f "$XDG_DATA_HOME/fonts" > "$RUNNER_TEMP/f11-srt-native-evidence/font-cache.log" 2>&1
+          fc-match -f '%{file}\n' 'Noto Sans CJK SC' | tee "$RUNNER_TEMP/f11-srt-native-evidence/chinese-font-match.txt"
+          grep -Fx "$XDG_DATA_HOME/fonts/NotoSansCJK-Regular.ttc" "$RUNNER_TEMP/f11-srt-native-evidence/chinese-font-match.txt"
+          fc-match -f '%{family} %{file}\n' 'Sans Serif:lang=zh-cn' | tee "$RUNNER_TEMP/f11-srt-native-evidence/chinese-fallback-font.txt"
+          export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse-receiver-native"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24 +extension GLX' bash -c '
+            set -euo pipefail
+            openbox --sm-disable > "$RUNNER_TEMP/f11-srt-native-evidence/window-manager.log" 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true" EXIT
+            # glxinfo creates an actual GLX context. Do not continue with a
+            # raster-only Qt UI, an absent GLX extension, or an unknown renderer.
+            glxinfo -B 2>&1 | tee "$RUNNER_TEMP/f11-srt-native-evidence/glxinfo.txt"
+            grep -E "direct rendering: Yes" "$RUNNER_TEMP/f11-srt-native-evidence/glxinfo.txt"
+            grep -Ei "OpenGL renderer string:.*(llvmpipe|softpipe)" "$RUNNER_TEMP/f11-srt-native-evidence/glxinfo.txt"
+            # Only this isolated user/session socket; no TCP or system service
+            # is exposed. A real SDL PulseAudio connection is required even
+            # for the video-only fixture. The actual native audio consumer
+            # must still start; we do not fake success or dismiss errors.
+            pulseaudio --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disable-shm=yes --log-target=stderr -n \
+              -L "module-native-protocol-unix socket=$XDG_RUNTIME_DIR/pulse-receiver-native" \
+              -L "module-null-sink sink_name=aivora_receiver_test" \
+              > "$RUNNER_TEMP/f11-srt-native-evidence/pulseaudio.log" 2>&1 &
+            pa=$!
+            trap "kill $pa $wm 2>/dev/null || true" EXIT
+            for attempt in $(seq 1 40); do
+              if pactl info > "$RUNNER_TEMP/f11-srt-native-evidence/pulse-info.txt" 2>&1; then break; fi
+              kill -0 "$pa"
+              sleep 0.25
+            done
+            pactl set-default-sink aivora_receiver_test
+            pactl info | tee "$RUNNER_TEMP/f11-srt-native-evidence/pulse-info.txt"
+            pactl list short sinks | tee "$RUNNER_TEMP/f11-srt-native-evidence/pulse-sinks.txt"
+            grep -E "Default Sink: aivora_receiver_test" "$RUNNER_TEMP/f11-srt-native-evidence/pulse-info.txt"
+            grep -E "[[:space:]]aivora_receiver_test[[:space:]]" "$RUNNER_TEMP/f11-srt-native-evidence/pulse-sinks.txt"
+            # Write exactly 0.25 s of synthetic zero PCM to the test sink to
+            # prove the local native-protocol audio stream can actually play.
+            head -c 48000 /dev/zero | timeout 10 pacat --playback --raw --format=s16le --rate=48000 --channels=2 --device=aivora_receiver_test
+            echo "PulseAudio test sink accepted 0.25 s PCM."
+            /usr/bin/python3 scripts/v4-f11-native-srt-diagnostic.py "$RUNNER_TEMP/squashfs-root/AppRun" "$RUNNER_TEMP/f11-srt-native-baseline" "$RUNNER_TEMP/f11-srt-native-evidence"
+          ' 2>&1 | tee "$RUNNER_TEMP/f11-srt-native-evidence/receiver-console.log"
+      - name: Show actual receiver stderr/stdout on failure
+        if: failure()
+        run: |
+          cd "$RUNNER_TEMP/f11-srt-native-evidence"
+          for name in apt-exits.txt apt-omitted-recommendations.txt apt-update.log apt-install.log glxinfo.txt pulse-info.txt pulse-sinks.txt pulseaudio.log version.log result.json p3q-subtitle-api.log accessibility-tree.txt initial-gui.log en-reopen-gui.log zh-reopen-gui.log clean-reopen-gui.log native-en-native-render.log native-zh-native-render.log native-clean-native-render.log actual-subtitle-visibility.json; do
+            if [ -f "$name" ]; then
+              echo "=== $name ==="
+              tail -n 100 "$name"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: f11-native-srt-diagnostic-evidence
+          path: ${{ runner.temp }}/f11-srt-native-evidence/
+          if-no-files-found: warn
+          retention-days: 7
