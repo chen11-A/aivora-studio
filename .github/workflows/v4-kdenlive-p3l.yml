@@ -30,7 +30,13 @@ jobs:
       - name: Install hosted display and media diagnostics
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0
+          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0
+          # Ubuntu Noble's libopengl0 provides the exact SONAME missing in
+          # run 52787573420 (https://packages.ubuntu.com/noble/amd64/libopengl0/filelist).
+          # Record the actual installed version instead of guessing the runner's patch level.
+          test -e /usr/lib/x86_64-linux-gnu/libOpenGL.so.0
+          dpkg-query -W libopengl0 | tee "$RUNNER_TEMP/kdenlive-evidence/libopengl0-package.txt"
+          dpkg-query -L libopengl0 | grep -E '/libOpenGL\.so\.0$' | tee -a "$RUNNER_TEMP/kdenlive-evidence/libopengl0-package.txt"
       - name: Actual exporter synthetic fixture and source relocation
         run: |
           set -euo pipefail
@@ -51,6 +57,21 @@ jobs:
           chmod 700 kdenlive.AppImage
           ./kdenlive.AppImage --appimage-extract > "kdenlive-evidence/appimage-extract.log" 2>&1
           test -x squashfs-root/AppRun
+      - name: Diagnose executable and xcb plugin dynamic dependencies
+        run: |
+          # These diagnostics log runtime linker evidence. The actual AppRun
+          # version and GUI launch in the next step remain the acceptance gate.
+          cd "$RUNNER_TEMP"
+          (
+            echo '=== Kdenlive executable ==='
+            ldd squashfs-root/AppRun.wrapped || true
+            echo '=== Qt xcb platform plugin(s) ==='
+            while IFS= read -r plugin; do
+              echo "$plugin"
+              ldd "$plugin" || true
+            done < <(find squashfs-root -type f -name libqxcb.so)
+          ) > kdenlive-evidence/linker-preflight.txt 2>&1
+          grep -E 'not found|cannot open' kdenlive-evidence/linker-preflight.txt || true
       - name: Native GUI import, save, reopen and exact frame-ID render
         run: |
           set -euo pipefail
