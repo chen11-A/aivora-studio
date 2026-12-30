@@ -32,7 +32,7 @@ try{
   await page.getByRole("textbox",{name:"剧本原文"}).fill(script);
   const actualSource=await page.getByRole("textbox",{name:"剧本原文"}).inputValue();
   await page.getByRole("button",{name:"保存剧本",exact:true}).click();await status("保存剧本完成");
-  await page.getByText("长篇原文分块与模型请求审查（仅本地）",{exact:true}).click();
+  await page.getByText("长篇原文分块与模型请求审查",{exact:true}).click();
   await page.getByRole("button",{name:"审查完整原文分块"}).click();
   const segments=page.getByTestId("story-segments");await segments.getByText(new RegExp(`${actualSource.length} UTF-16`)).waitFor();
   await page.getByRole("button",{name:"确认这些原文分块"}).click();await page.getByRole("button",{name:"分块已确认"}).waitFor();
@@ -57,7 +57,7 @@ try{
   await page.screenshot({path:join(evidence,"vfr-provenance.png")});
   await stage("分镜");
   await page.getByRole("button",{name:"生成本地导演计划"}).click();await status("生成本地导演计划完成");
-  await page.getByText("导演模型结构化请求（仅本地审查）",{exact:true}).click();
+  await page.getByText("导演模型结构化请求",{exact:true}).click();
   await page.getByRole("button",{name:"编译当前导演请求"}).click();await page.getByTestId("compiled-story-request").getByText(/不可派发/).waitFor();
   await page.getByRole("button",{name:"采用导演计划",exact:true}).click();await status("采用导演计划完成");
   const first=page.locator(".shot-groups .shot-card").filter({has:page.getByRole("combobox",{name:"对白 采用视频"})});
