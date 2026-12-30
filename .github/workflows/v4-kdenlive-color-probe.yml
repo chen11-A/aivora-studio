@@ -88,10 +88,56 @@ jobs:
               e_md5=framemd5(explicit,[])
           except Exception as err:
               explicit_error=str(err)
+          unknown=root/"proxy-explicit-unknown-range.mkv"
+          u=None
+          u_md5=[]
+          u_error=None
+          try:
+              encode(unknown,["-color_range","unknown",*args])
+              u=probe(unknown)
+              u_md5=framemd5(unknown,[])
+          except Exception as err:
+              u_error=str(err)
+          tagged=root/"source-explicit-tv.mp4"
+          ff(["-f","rawvideo","-pixel_format","gray","-video_size","160x90","-framerate","30","-i","pipe:0","-an",
+              "-vf","scale=1280:720:flags=neighbor","-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-preset","ultrafast","-crf","14",
+              "-color_range","tv",str(tagged)],bytes(raw))
+          tagged_desc=probe(tagged)
+          tagged_proxy=root/"proxy-tagged-tv.mkv"
+          tagged_args=["-protocol_whitelist","file","-format_whitelist","mov,matroska,webm,avi,wav,mp3,flac,ogg,mpegts,aac,png_pipe,jpeg_pipe","-noautorotate","-i",str(tagged)]
+          ff(["-n",*tagged_args,"-map","0:0",*trim,"-fps_mode","passthrough","-c:v","ffv1","-level","3","-pix_fmt","yuv420p",
+              "-threads","2","-an","-color_range","tv","-chroma_sample_location","left",str(tagged_proxy)])
+          tagged_p_desc=probe(tagged_proxy)
+          tagged_source_md5=framemd5(tagged,trim)
+          tagged_proxy_md5=framemd5(tagged_proxy,[])
+          h264_proxy=root/"proxy-lossless-x264-untagged.mkv"
+          h264_tagged=root/"proxy-lossless-x264-tagged.mkv"
+          h264_desc=None
+          h264_p_md5=[]
+          h264_tagged_desc=None
+          h264_tagged_md5=[]
+          h264_error=None
+          try:
+              ff(["-n",*original_args,"-map","0:0",*trim,"-fps_mode","passthrough","-c:v","libx264","-qp","0","-preset","ultrafast",
+                  "-pix_fmt","yuv420p","-threads","2","-an",*args,str(h264_proxy)])
+              h264_desc=probe(h264_proxy)
+              h264_p_md5=framemd5(h264_proxy,[])
+              ff(["-n",*tagged_args,"-map","0:0",*trim,"-fps_mode","passthrough","-c:v","libx264","-qp","0","-preset","ultrafast",
+                  "-pix_fmt","yuv420p","-threads","2","-an","-color_range","tv","-chroma_sample_location","left",str(h264_tagged)])
+              h264_tagged_desc=probe(h264_tagged)
+              h264_tagged_md5=framemd5(h264_tagged,[])
+          except Exception as err:
+              h264_error=str(err)
           summary={"source":orig,"default":d,"source_trim_frames":len(source_md5),
                    "default_decoded_exact":source_md5==d_md5,"default_metadata_differences":changes,
                    "known_source_metadata_options":args,"explicit":e,"explicit_decoded_exact":source_md5==e_md5,
-                   "explicit_error":explicit_error}
+                   "explicit_error":explicit_error,
+                   "unknown_range_proxy":u,"unknown_range_decoded_exact":source_md5==u_md5,"unknown_range_error":u_error,
+                   "tagged_source":tagged_desc,"tagged_proxy":tagged_p_desc,"tagged_decoded_exact":tagged_source_md5==tagged_proxy_md5,
+                   "tagged_metadata_differences":{k:[tagged_desc[k],tagged_p_desc[k]] for k in metadata_keys if tagged_desc[k]!=tagged_p_desc[k]},
+                   "x264_untagged_proxy":h264_desc,"x264_untagged_decoded_exact":source_md5==h264_p_md5,
+                   "x264_tagged_proxy":h264_tagged_desc,"x264_tagged_decoded_exact":tagged_source_md5==h264_tagged_md5,
+                   "x264_error":h264_error}
           (root/"result.json").write_text(json.dumps(summary,indent=2))
           print(json.dumps(summary,indent=2))
           assert len(source_md5)==30
