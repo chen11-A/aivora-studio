@@ -16,7 +16,8 @@ import type {DesktopRequest,DesktopResponse,Snapshot,RevisionEdit} from "../app/
 import {WorkerExtras,isExtraRequest} from "../app/worker-extras";
 import {DirectorPanel} from "./DirectorPanel";
 
-for(const injected of [false,true])it(`existing DirectorPanel → actual WorkerExtras/SQLite (${injected?"rich candidate & explicit adoption":"default blocked"})`,async()=>{
+for(const mode of ["offline","single","bounded"])it(`existing DirectorPanel → actual WorkerExtras/SQLite (${mode})`,async()=>{
+ const injected=mode!=="offline",bounded=mode==="bounded";
  const root=mkdtempSync(join(tmpdir(),"v4-rich-director-ui-")),directory=join(root,"project");
  const script="甲转身。\r\n走吧。",timeline:TimelineDocument={version:1,width:320,height:180,frameRate:{num:30,den:1},tracks:[]};
  const repo=createProject(directory,{title:"fixture",scriptText:script,timeline,episodes:[{id:"ep",title:"第一集"}]});
@@ -49,11 +50,18 @@ for(const injected of [false,true])it(`existing DirectorPanel → actual WorkerE
    shots:[{id:"one",sceneId:"s",title:"门边视角",beatIds:["action","line"],durationTick:960000,lines:[{beatId:"line",speakerId:"a",text:"走吧。"}],
     referenceEntityIds:["a"],referenceCandidateIds:["night-side"]}],
    proposedExpansions:[{beatId:"action",kind:"camera",description:"机位建议，保留原事件"}]};
+  if(bounded){
+   const beat=p.outline.beats[0];value.shots[0]!.beatIds=[beat.id];
+   value.shots[0]!.lines=beat.kind==="dialogue"?[{beatId:beat.id,speakerId:beat.speakerId,text:beat.text}]:[];
+   value.proposedExpansions[0]!.beatId=beat.id;
+  }
   return Response.json({responseId:"fixture-response",modelVersion:"fixture",candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(value)}]}}]});
  });
  const secret=vi.fn(()=> "fixture-secret");
  let approvedLease:string|undefined;
- const extras=new WorkerExtras(injected?{currentCapability:()=>cap,now:()=>1000,dependencies:(request,lease)=>({
+ const extras=new WorkerExtras(injected?{currentCapability:()=>cap,now:()=>1000,
+  ...(bounded?{directorRecovery:{localBounds:{maxBeats:1,maxInputBytes:65536,maxReplyBytes:32768},
+   ledger:()=>ledger,verifyBounds:()=>true,confirmNotAccepted:()=>false}}:{}),dependencies:(request,lease)=>({
   ledger,currentCapability:()=>cap,approval:lease===approvedLease?{requestId:request.id,maxMicrosUsd:10,expiresAt:2000}:null,
   verifyCreditOnly:()=>({requestId:request.id,billingScope:cap.scope.billingScope,proofId:"fixture-"+request.id,funding:"provider-enforced-credits-only",
    availableMicrosUsd:100,boundMicrosUsd:10,expiresAt:2000}),resolveCredential:secret,transport,timeoutMs:1000,now:()=>1000,
@@ -82,9 +90,15 @@ for(const injected of [false,true])it(`existing DirectorPanel → actual WorkerE
   if(!injected){
    expect(host.textContent).toContain("不可派发");expect(button("核对本次授权并生成导演候选")).toBeUndefined();return;
   }
+  if(bounded)expect(host.querySelector("[data-testid=director-unit-progress]")?.textContent).toContain("0/2");
   await click("核对本次授权并生成导演候选");
+  if(bounded){
+   expect(host.querySelector("[data-testid=director-unit-progress]")?.textContent).toContain("1/2");expect(repo.snapshot()).toEqual(before);
+   expect(onProject).not.toHaveBeenCalled();expect(button("核对本次授权并生成导演候选")).toBeUndefined();
+   await click("编译当前导演请求");await click("核对本次授权并生成导演候选");
+  }
   expect(rpc.mock.calls.at(-1)?.[0]).toMatchObject({kind:"dispatchDirectorCandidate",preparationId:approvedLease});
-  expect(transport).toHaveBeenCalledTimes(1);expect(onProject).toHaveBeenCalledTimes(1);expect(confirm).not.toHaveBeenCalled();
+  expect(transport).toHaveBeenCalledTimes(bounded?2:1);expect(onProject).toHaveBeenCalledTimes(1);expect(confirm).not.toHaveBeenCalled();
   const planned=repo.snapshot(),candidate=planned.film.proposals.at(-1)!;
   expect(planned.film.adoptedProposalId).toBe(local.id);expect(planned.timeline).toEqual(before.timeline);
   await show(planned);

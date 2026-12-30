@@ -5,7 +5,7 @@ import {ObservationPanel} from "./ObservationPanel";
 import type {ObservationSelection} from "../app/extra-contracts";
 import {useState} from "react";
 import type {BatchReview,RevisionEdit,Snapshot} from "../app/contracts";
-import {ticksToSeconds} from "../timeline";
+import {ticksToSeconds,isRetimed} from "../timeline";
 import {currentDirectorProposal} from "../film";
 export function TakePanel({snapshot,shotId,busy,edit,onProject}:{snapshot:Snapshot;shotId:string;busy:boolean;edit(command:RevisionEdit,description:string):void;onProject(response:Extract<DesktopResponse,{kind:"project"}>):void}){
  const [assetId,setAsset]=useState("");
@@ -19,16 +19,27 @@ export function TakePanel({snapshot,shotId,busy,edit,onProject}:{snapshot:Snapsh
  const currentSubtitleLines=clip?snapshot.production.subtitleDocuments.find(d=>d.episodeId===snapshot.production.activeEpisodeId)?.document.lines.filter(line=>
    line.shotId===shotId&&line.originClipId===(clip.originClipId??clip.id)&&line.videoAssetId===clip.assetId&&
    (line.takeId===undefined||line.takeId===clip.takeId))??[]:[];
- function adopt(take:typeof takes[number]){
-  if(take.stageGuide&&currentSubtitleLines.length){
+ function adopt(take:typeof takes[number],fixedWindow?:true){
+  if((take.stageGuide||fixedWindow)&&currentSubtitleLines.length){
     if(!window.confirm(`采用此回片并重新定位 ${currentSubtitleLines.length} 条现有字幕及已绑定录音？只允许保留同句、原时间区间和同一录音；原逐词高亮及模型审片需重新核实。如无法精确定位则不修改剪辑。`))return;
-    edit({type:"adoptShotTake",takeId:take.id,subtitleReanchorReviewed:true},"采用候选并重新定位字幕");
-  }else edit({type:"adoptShotTake",takeId:take.id},"采用候选视频");
+    edit({type:"adoptShotTake",takeId:take.id,subtitleReanchorReviewed:true,...(fixedWindow?{fixedWindow}:{})},fixedWindow?"固定窗口换用候选":"采用候选并重新定位字幕");
+  }else if(fixedWindow)edit({type:"adoptShotTake",takeId:take.id,fixedWindow},"固定窗口换用候选");
+  else edit({type:"adoptShotTake",takeId:take.id},"采用候选视频");
+ }
+ function fixedReason(take:typeof takes[number]){
+  if(usesNative)return "当前镜头启用了素材原声；等长换片仍可能改变原声音。请先明确安排独立音轨或关闭原声。";
+  if(!takes.some(t=>t.id===selection?.takeId&&t.proposalId===take.proposalId&&t.outlineId===take.outlineId&&t.scriptRevision===take.scriptRevision&&!t.staleReason))return "固定窗口需要本稿当前已采用的候选。";
+  if(!clip||snapshot.timeline.tracks.find(t=>t.kind==="video")?.clips.filter(c=>(c.shotId??c.id)===shotId).length!==1||
+    clip.takeId!==selection?.takeId||isRetimed(clip.retime)||clip.transitionIn||
+    snapshot.timeline.tracks.find(t=>t.kind==="video")?.clips.some(c=>c.transitionIn?.leftClipId===clip.id))return "固定窗口要求当前单个 1× 片段且无相邻叠化。";
+  if(take.sourceOutTick-take.sourceInTick!==clip.sourceOutTick-clip.sourceInTick)return "候选与当前剪辑窗口不等长，不自动裁剪、加速或补帧。";
+  if(snapshot.production.episodeOverlays?.some(item=>item.episodeId===snapshot.production.activeEpisodeId&&item.document.clips.length))return "当前分集存在叠加轨，请先明确处理叠加依据。";
+  return "";
  }
  return <details className="take-panel">
   <summary>视频候选 {takes.length} · {selection?.locked?"已锁定":"未锁定"}</summary>
   <div className="row wrap"><select aria-label="新增视频候选素材" value={assetId} onChange={e=>setAsset(e.target.value)}><option value="">选择已导入视频</option>{snapshot.assets.filter(item=>item.kind==="video").map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select><button disabled={!assetId||busy} onClick={()=>edit({type:"addShotTake",shotId,assetId},"加入视频候选")}>加入视频候选</button></div>
-  {takes.map(take=>{const current=take.proposalId===proposal.id&&take.scriptRevision===snapshot.film.scriptRevision&&!take.staleReason;return <div className="candidate-row" key={take.id}><small>{snapshot.assets.find(item=>item.id===take.assetId)?.name} · {current?"本稿候选":"历史候选"}{selection?.takeId===take.id?" · 已采用":""}{take.group?` · 人工组 ${take.group.id.slice(0,8)} · ${ticksToSeconds(take.sourceInTick).toFixed(3)}–${ticksToSeconds(take.sourceOutTick).toFixed(3)}s`:""}</small>{take.stageGuide&&usesNative&&current&&selection?.takeId!==take.id&&<small>此镜头启用了素材原声。采用会改用回片原声，不会复制旧声音；若会丢失已启用的原声，软件将阻止采用。独立音轨不变。</small>}<button disabled={busy||!current||selection?.locked||selection?.takeId===take.id} onClick={()=>adopt(take)}>{take.stageGuide&&currentSubtitleLines.length?"采用并重新定位字幕":"采用候选视频"}</button></div>;})}
+  {takes.map(take=>{const current=take.proposalId===proposal.id&&take.scriptRevision===snapshot.film.scriptRevision&&!take.staleReason;const fixed=!!selection?.takeId&&selection.takeId!==take.id&&current&&!take.stageGuide,reason=fixed?fixedReason(take):"";return <div className="candidate-row" key={take.id}><small>{snapshot.assets.find(item=>item.id===take.assetId)?.name} · {current?"本稿候选":"历史候选"}{selection?.takeId===take.id?" · 已采用":""}{take.group?` · 人工组 ${take.group.id.slice(0,8)} · ${ticksToSeconds(take.sourceInTick).toFixed(3)}–${ticksToSeconds(take.sourceOutTick).toFixed(3)}s`:""}</small>{take.stageGuide&&usesNative&&current&&selection?.takeId!==take.id&&<small>此镜头启用了素材原声。采用会改用回片原声，不会复制旧声音；若会丢失已启用的原声，软件将阻止采用。独立音轨不变。</small>}<button disabled={busy||!current||selection?.locked||selection?.takeId===take.id} onClick={()=>adopt(take)}>{take.stageGuide&&currentSubtitleLines.length?"采用并重新定位字幕":"采用候选视频"}</button>{fixed&&<><button disabled={busy||selection?.locked||!!reason} onClick={()=>adopt(take,true)}>固定窗口换用（保留声音与剪点）</button><small>候选源区间 {ticksToSeconds(take.sourceInTick).toFixed(3)}–{ticksToSeconds(take.sourceOutTick).toFixed(3)}s，不变更剪辑窗口。</small>{reason&&<small>{reason}</small>}</>}</div>;})}
   <ContinuityReference snapshot={snapshot} shotId={shotId} busy={busy}/>
   <ComfyShotPanel snapshot={snapshot} shotId={shotId} busy={busy} locked={!!selection?.locked} onProject={onProject}/>
   <ObservationPanel snapshot={snapshot} busy={busy} choices={takes.flatMap(take=>{const name=snapshot.assets.find(asset=>asset.id===take.assetId)?.name??take.id;const review={label:`观察 ${name}`,selection:{purpose:"take-review",takeId:take.id} as ObservationSelection};return selection?.takeId&&selection.takeId!==take.id?[review,{label:`与已采用对比 ${name}`,selection:{purpose:"comparison",alternateTakeId:take.id} as ObservationSelection}]:[review];})}/>

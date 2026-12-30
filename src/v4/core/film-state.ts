@@ -87,6 +87,10 @@ export function validateFilmState<T>(content: ProjectContent<T>): void {
     const review=proposal.review;
     if(!review)continue;
     if(digest(canonicalJson(review.references))!==review.referenceDigest)throw Error("导演审查参考目录摘要不一致。");
+    for(const unit of review.unitRequests??[]){
+      const offered=unit.offeredReferenceCandidateIds.map(id=>review.references.find(ref=>ref.candidateId===id)!);
+      if(digest(canonicalJson(offered))!==unit.referenceDigest)throw Error("导演审查单元参考目录摘要不一致。");
+    }
     for(const ref of review.references){
       const candidate=candidates.get(ref.candidateId),asset=content.assets.find(item=>item.id===ref.assetId);
       if(!candidate||candidate.entityId!==ref.entityId||candidate.assetId!==ref.assetId||candidate.role!==ref.role||

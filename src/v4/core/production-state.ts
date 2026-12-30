@@ -1,7 +1,7 @@
 import { currentAssetCandidates, currentDirectorProposal } from "../film";
 import { compileTimeline,type TimelineDocument } from "../timeline";
 import { stageGuideBasis } from "../stage-export";
-import { prepareGuidedAdoption } from "../production/guided-adoption";
+import { prepareGuidedAdoption,prepareFixedWindowAdoption } from "../production/guided-adoption";
 import { byId } from "../film/validation";
 import { validateSubtitleDocument } from "../subtitles";
 import { canonicalJson, detached } from "./json";
@@ -371,12 +371,22 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
         throw Error("舞台指导依据已变化，不能直接采用旧回片。");
       const selection = p.takeSelections.find((entry) => entry.shotId === take.shotId);
       if (selection?.locked && selection.takeId !== take.id) throw new Error("镜头已锁定。");
-      if(take.stageGuide){
-        if(shotEpisode(content,take.shotId)!==p.activeEpisodeId)throw Error("控制回片不属于当前分集。");
+      if(command.fixedWindow!==undefined&&command.fixedWindow!==true)throw Error("固定窗口采用必须明确确认。");
+      if(command.fixedWindow&&take.stageGuide)throw Error("控制回片保留其已验证的专用采用合同。");
+      if(take.stageGuide||command.fixedWindow){
+        if(shotEpisode(content,take.shotId)!==p.activeEpisodeId)throw Error("候选不属于当前分集。");
         const record=p.subtitleDocuments.find(item=>item.episodeId===p.activeEpisodeId);
         const shot=currentDirectorProposal(content.film)!.shots.find(item=>item.id===take.shotId)!;
-        const prepared=prepareGuidedAdoption(content.timeline as unknown as TimelineDocument,record?.document,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);
-        if(command.timeline!==undefined&&canonicalJson(command.timeline)!==canonicalJson(prepared.timeline))throw Error("控制回片不能附带其它剪辑修改。");
+        const timeline=content.timeline as unknown as TimelineDocument;
+        let prepared:ReturnType<typeof prepareGuidedAdoption>;
+        if(command.fixedWindow){
+          const prior=p.takes.find(item=>item.id===selection?.takeId);
+          if(!prior||prior.id===take.id||prior.shotId!==take.shotId||prior.staleReason||prior.scriptRevision!==take.scriptRevision||
+            prior.outlineId!==take.outlineId||prior.proposalId!==take.proposalId)throw Error("固定窗口需要同一当前镜头已采用的真实候选。");
+          if(p.episodeOverlays?.some(item=>item.episodeId===p.activeEpisodeId&&item.document.clips.length))throw Error("当前分集有绑定主画面的叠加轨，请先明确处理叠加依据，不自动改写。");
+          prepared=prepareFixedWindowAdoption(timeline,record?.document,prior,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);
+        }else prepared=prepareGuidedAdoption(timeline,record?.document,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);
+        if(command.timeline!==undefined&&canonicalJson(command.timeline)!==canonicalJson(prepared.timeline))throw Error("固定窗口或控制回片不能附带其它剪辑修改。");
         content.timeline=detached(prepared.timeline) as unknown as T;
         if(record&&prepared.document)record.document=detached(prepared.document);
       }else if (command.timeline !== undefined) {

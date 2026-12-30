@@ -61,15 +61,18 @@ export interface DirectorReferenceEvidence {
   role: string;
   variantId?: string;
 }
-export interface DirectorPlanReview {
+export type DirectorUnitReview = {
+  preparedRequestId:string; compiledRequestId:string; responseId:string; payloadSha256:string;
+  beatIds:string[]; referenceDigest:string; offeredReferenceCandidateIds:string[];
+};
+export type DirectorPlanReview = {
   /** Original structured candidate; human duration edits preserve its guidance, not its exact plan. */
   sourceProposalId: string;
-  preparedRequestId: string;
   referenceDigest: string;
   references: DirectorReferenceEvidence[];
   shotReferences: { shotId: string; referenceCandidateIds: string[] }[];
   proposedExpansions: { beatId: string; kind: "establish-space" | "reaction" | "camera" | "performance"; description: string }[];
-}
+} & ({preparedRequestId:string;unitRequests?:never}|{preparedRequestId?:never;unitRequests:DirectorUnitReview[]});
 
 export interface DirectorProposal {
   id: string;

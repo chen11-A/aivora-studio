@@ -28,7 +28,7 @@ type PendingVfr={projectId:string;revision:number;path:string;inspection:VfrSour
 type PendingObservation={selection:ObservationSelection;manifest:ObservationManifest;directory:string};
 const identity=(snapshot:Snapshot)=>({projectId:snapshot.project.id,revision:snapshot.revision});
 export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequest {
- return ["stageGuide","observe","continuityReference","continuityCheck","recordHumanObservation","listObservations","listSpeechReview","suggestSpeechReview","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","dispatchOutlineChunk","cancelOutlineChunk","confirmOutlineCandidate","previewDirectorRequest","dispatchDirectorCandidate","cancelDirectorCandidate","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind);
+ return ["stageGuide","observe","continuityReference","continuityCheck","recordHumanObservation","listObservations","listSpeechReview","suggestSpeechReview","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","dispatchOutlineChunk","cancelOutlineChunk","confirmOutlineCandidate","previewDirectorRequest","dispatchDirectorCandidate","cancelDirectorCandidate","finalizeDirectorDraft","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind);
 }
 function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
  const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{sourceInTick:number;sourceOutTick:number;assetId:string}):ObservationTarget=>{
@@ -218,11 +218,13 @@ export class WorkerExtras{
     if(request.kind==="cancelOutlineChunk"){entry.cancel(repo,request.approvalId,request.requestId,request.preparationId);return {kind:"cancelled"};}
     return {kind:"project",directory,snapshot:entry.confirm(repo,request.approvalId,request.candidateId,request.confirmations)};
    }
-   case "previewDirectorRequest":case "dispatchDirectorCandidate":case "cancelDirectorCandidate":{
+   case "previewDirectorRequest":case "dispatchDirectorCandidate":case "cancelDirectorCandidate":case "finalizeDirectorDraft":{
     if(request.projectId!==at.projectId||request.revision!==at.revision)throw Error("导演请求工程修订已变化。");
     if(request.kind==="previewDirectorRequest")return {kind:"directorRequestPreview",...at,...this.directorSession.preview(repo)};
     if(request.kind==="cancelDirectorCandidate"){this.directorSession.cancel(repo,request.requestId,request.preparationId);return {kind:"cancelled"};}
-    return {kind:"project",directory,snapshot:await this.directorSession.dispatch(repo,request.requestId,request.preparationId,signal)};
+    if(request.kind==="finalizeDirectorDraft")return {kind:"project",directory,snapshot:await this.directorSession.finalize(repo,request.draftId,signal)};
+    const result=await this.directorSession.dispatch(repo,request.requestId,request.preparationId,signal);
+    return "snapshot" in result?{kind:"project",directory,snapshot:result.snapshot}:{kind:"directorRequestPreview",...at,...result.preview};
    }
   }
  }

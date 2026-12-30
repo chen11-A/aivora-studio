@@ -5,12 +5,13 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, detached } from "./json";
-import { schema, observationSchema, speechEvidenceSchema, generatedVoiceSchema } from "./repository-schema";
+import { schema, observationSchema, speechEvidenceSchema, generatedVoiceSchema, directorDraftSchema } from "./repository-schema";
+import { DirectorDraftStore } from "./director-draft";
 import { initialFilm } from "./film-state";
 import { initialStage } from "./stage-state";
 import { applyJobCommand, initialProduction } from "./production-state";
 import { applyMutation, assertText, durableJobOwnsAsset, type Mutation, validateContent } from "./model";
-import { resolveManagedMedia, verifyManagedMedia } from "./media";
+import { resolveManagedMedia, verifyFixedSources, verifyManagedMedia } from "./media";
 import { fileDigest, verifyVfrProvenance } from "./provenance";
 import { buildStoredObservation, observationAtSnapshot, type StoredObservation, type VisionObservationVerification } from "./observation-state";
 import { buildStoredSpeechEvidence, speechEvidenceAtSnapshot, suggestSpeechCue, type SpeechEvidenceBinding, type SpeechLedgerReceipt,
@@ -112,6 +113,8 @@ export class ProjectRepository<Timeline> {
     private readonly validateTimeline?: TimelineValidator<Timeline>,
   ) {}
 
+  directorDrafts(): DirectorDraftStore { return new DirectorDraftStore(this.database, body => transaction(this.database, body)); }
+
   snapshot(): ProjectSnapshot<Timeline> {
     return snapshotFrom<Timeline>(readState(this.database));
   }
@@ -148,6 +151,7 @@ export class ProjectRepository<Timeline> {
       if (command.type === "adoptShotTake") {
         const take = mutation.content.production.takes.find((take) => take.id === command.takeId);
         if (take?.group) this.verifyGroupSource(mutation.content, take.assetId, take.group.sourceSha256);
+        if(command.fixedWindow) verifyFixedSources(this.projectDir,content,command.takeId);
       }
       if (command.type === "addAsset" || command.type === "addAssets") {
         const existingIds = new Set(content.assets.map((asset) => asset.id));
@@ -364,6 +368,7 @@ export class ProjectRepository<Timeline> {
     verifyVfrProvenance(this.projectDir, asset);
   }
 
+
   private traverseHistory(
     direction: "undo" | "redo",
     expectedRevision: number,
@@ -396,6 +401,7 @@ export class ProjectRepository<Timeline> {
       if (mutation.type === "adoptShotTake") {
         const take = result.content.production.takes.find((take) => take.id === mutation.takeId);
         if (take?.group) this.verifyGroupSource(result.content, take.assetId, take.group.sourceSha256);
+        if(mutation.fixedWindow) verifyFixedSources(this.projectDir,content,mutation.takeId);
       }
       // No source file deletion on undo. Recovered/missing media can be diagnosed without corrupting history.
       const nextCursor = direction === "undo" ? row.cursor - 1 : row.cursor + 1;
@@ -471,6 +477,7 @@ export function openProject<Timeline>(
     database.exec(observationSchema);
     database.exec(speechEvidenceSchema);
     database.exec(generatedVoiceSchema);
+    database.exec(directorDraftSchema);
     return new ProjectRepository(root, database, validateTimeline);
   } catch (error) {
     database.close();

@@ -187,7 +187,9 @@ async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): P
     case "adoptShotTake": {
       const take=snapshot.production.takes.find(item=>item.id===edit.takeId);
       if(!take)throw new Error("候选不存在。");
-      command=await adoption(take,edit.subtitleReanchorReviewed===true?true:undefined);
+      if(edit.fixedWindow!==undefined&&edit.fixedWindow!==true)throw Error("固定窗口采用必须明确确认。");
+      command=edit.fixedWindow?{type:"adoptShotTake",takeId:take.id,fixedWindow:true,subtitleReanchorReviewed:edit.subtitleReanchorReviewed===true?true:undefined}:
+        await adoption(take,edit.subtitleReanchorReviewed===true?true:undefined);
       break;
     }
     case "addScene": {
@@ -455,7 +457,7 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
 async function runExtra(request:ExtraWorkerRequest):Promise<WorkerResponse>{
   const snapshot=snapshotAt(request.projectId,request.revision);
   const context={repo:current(),directory,snapshot,tools};
-  if(!["stageGuide","observe","continuityReference","continuityCheck","inspectVfr","normalizeVfr","portableDelivery","referenceInspect","referenceSheet","dispatchOutlineChunk","dispatchDirectorCandidate"].includes(request.kind))return extras.execute(request,context);
+  if(!["stageGuide","observe","continuityReference","continuityCheck","inspectVfr","normalizeVfr","portableDelivery","referenceInspect","referenceSheet","dispatchOutlineChunk","dispatchDirectorCandidate","finalizeDirectorDraft"].includes(request.kind))return extras.execute(request,context);
   if(activeRender){
     if(activeRender.kind==="frame")activeRender.controller.abort();
     else throw new Error("正在渲染或处理媒体，请先完成或取消。");

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ProjectRepository, ProjectSnapshot } from "../core";
+import type { DirectorUnitBounds } from "../story/director-units";
 import type { TimelineDocument } from "../timeline";
 import { canonicalJson, detached } from "../core/json";
 import { executeDirector, executeOpenAiText, prepareRequest, prepareOpenAiRequest,
-  type ExecutionDependencies, type ModelCapability, type PreparedRequest, type Target } from "../providers";
+  type DispatchLedger, type ExecutionDependencies, type ModelCapability, type PreparedRequest, type Target } from "../providers";
 import { accountWhitespaceChunk, assembleFilmOutline, compileOutlineRequest, confirmOutlineSpeakers,
   decodeOutlineResponse, sourceHash, storyDigest, type ApprovedSegmentation, type DecodedOutlineChunk,
   type OutlineCandidate } from "../story";
@@ -18,6 +19,16 @@ export type OutlineAuthority={
   /** Must freshly authorize this local preparation as well as the exact stable provider request. */
   dependencies(request:PreparedRequest,preparationId:string):Omit<ExecutionDependencies,"currentTarget">|null;
   now?():number;
+  /** Optional trusted bounded-director composition; never obtained from renderer,
+   * settings or environment. The supplied ledger must be the current authoritative
+   * global ledger, not a copied/rolled-back database. The UUID is only a hint.
+   * An old intent with no row requires independent proof of nonacceptance. */
+  directorRecovery?:{
+    localBounds?:DirectorUnitBounds;
+    ledger():DispatchLedger|null;
+    verifyBounds(request:PreparedRequest):boolean;
+    confirmNotAccepted(request:PreparedRequest,ledger:DispatchLedger):boolean;
+  };
 };
 export type OutlinePreparedReview={preparationId:string;requestId:string;provider:string;model:string;modelVersion:string;bodySha256:string};
 export type OutlineProgress={

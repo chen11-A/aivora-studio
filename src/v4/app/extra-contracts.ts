@@ -1,7 +1,8 @@
 import type {ContinuityReceipt,ContinuityStatus} from "./continuity-basis";
 import type {StageGuideManifest,StageGuideRange} from "../stage-export";
 import type {ObservationManifest,ObservationRecord} from "../observations";
-import type {SourceManifest,ApprovedSegmentation,OutlineRequest,DirectorRequest} from "../story";
+import type {SourceManifest,ApprovedSegmentation,OutlineRequest} from "../story";
+import type {DirectorPreview} from "../production/director-job";
 import type {OutlinePreparedReview,OutlineProgress} from "../production/outline-session";
 import type {DeliveryBundleManifest} from "../delivery-bundle";
 import type {ReferenceInspection,ContactSheet} from "../reference-qc";
@@ -33,6 +34,7 @@ export type ExtraDesktopRequest =
  | ({kind:"previewDirectorRequest"}&Identity)
  | ({kind:"dispatchDirectorCandidate";requestId:string;preparationId:string}&Identity)
  | ({kind:"cancelDirectorCandidate";requestId:string;preparationId:string}&Identity)
+ | ({kind:"finalizeDirectorDraft";draftId:string}&Identity)
  | ({kind:"portableDelivery";languages:string[]}&Identity)
  | ({kind:"referenceInspect";requireTransparency:boolean}&Identity)
  | ({kind:"referenceSheet";inspectionDigests:string[];requireTransparency:boolean}&Identity);
@@ -54,7 +56,7 @@ export type ExtraBaseResponse =
  | ({kind:"storyApproved";approved:ApprovedSegmentation;progress:OutlineProgress}&Identity)
  | ({kind:"outlineRequestPreview";request:OutlineRequest;progress:OutlineProgress;prepared?:OutlinePreparedReview}&Identity)
  | ({kind:"outlineProgress";progress:OutlineProgress}&Identity)
- | ({kind:"directorRequestPreview";request:DirectorRequest;prepared?:OutlinePreparedReview}&Identity)
+ | ({kind:"directorRequestPreview"}&DirectorPreview&Identity)
  | ({kind:"portableDelivery";directory:string;manifest:DeliveryBundleManifest}&Identity)
  | ({kind:"referenceInspect";inspections:ReferenceInspection[]}&Identity);
 export type ExtraDesktopResponse=ExtraBaseResponse

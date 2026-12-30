@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { createReadStream, lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import type { AssetVerificationIssue, ProjectAsset } from "./types";
+import type { AssetVerificationIssue, ProjectAsset, ProjectContent } from "./types";
 import { validateAsset } from "./model";
-import { verifyVfrProvenance } from "./provenance";
+import { fileDigest, verifyVfrProvenance } from "./provenance";
 
 /** Resolve only the registered managed file; no path or symlink escapes. */
 export function resolveManagedMedia(projectDir: string, asset: ProjectAsset): string {
@@ -49,4 +49,15 @@ export async function verifyManagedMedia(
     }
   }
   return issues;
+}
+
+/** Explicit fixed-window adoption/redo checks both actual CAS sources inside the repository transaction. */
+export function verifyFixedSources<Timeline>(projectDir:string,content:ProjectContent<Timeline>,takeId:string):void {
+  const take=content.production.takes.find(t=>t.id===takeId)!;
+  const prior=content.production.takes.find(t=>t.id===content.production.takeSelections.find(s=>s.shotId===take.shotId)?.takeId)!;
+  for(const id of new Set([take.assetId,prior.assetId])){
+    const asset=content.assets.find(a=>a.id===id)!,actual=fileDigest(resolveManagedMedia(projectDir,asset));
+    if(actual.sha256!==asset.sha256||actual.byteLength!==asset.byteLength)throw Error("固定窗口原候选或新候选素材摘要已改变。");
+    verifyVfrProvenance(projectDir,asset);
+  }
 }

@@ -61,7 +61,7 @@ export type ProductionCommand<Timeline> =
   | { type: "setEpisodeOverlay"; episodeId: string; document: OverlayDocument; timelineBasis: string }
   | { type: "addShotTake"; take: ShotTake }
   | { type: "registerShotGroup"; groupId: string; sourceSha256: string; takes: ShotTake[] }
-  | { type: "adoptShotTake"; takeId: string; timeline?: Timeline; subtitleReanchorReviewed?: true }
+  | { type: "adoptShotTake"; takeId: string; timeline?: Timeline; subtitleReanchorReviewed?: true; fixedWindow?: true }
   | { type: "setShotLock"; shotId: string; locked: boolean }
   | { type: "queueShotJobs"; jobs: ShotJobRequest[] }
   | { type: "markShotJobRunning"; jobId: string; providerReceiptId?: string }

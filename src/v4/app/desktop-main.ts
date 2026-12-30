@@ -230,7 +230,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
       response=await send({...request,sourcePath:selected.filePaths[0]});break;
     }
-    case "normalizeVfr":case "storySegments":case "approveStorySegments":case "previewOutlineRequest":case "dispatchOutlineChunk":case "cancelOutlineChunk":case "confirmOutlineCandidate":case "previewDirectorRequest":case "dispatchDirectorCandidate":case "cancelDirectorCandidate":case "recordHumanObservation":case "listObservations":case "listSpeechReview":case "suggestSpeechReview":
+    case "normalizeVfr":case "storySegments":case "approveStorySegments":case "previewOutlineRequest":case "dispatchOutlineChunk":case "cancelOutlineChunk":case "confirmOutlineCandidate":case "previewDirectorRequest":case "dispatchDirectorCandidate":case "cancelDirectorCandidate":case "finalizeDirectorDraft":case "recordHumanObservation":case "listObservations":case "listSpeechReview":case "suggestSpeechReview":
       response=await send(request);break;
     case "prepareBatch":case "authorizeBatch":
       response=await send(request);break;

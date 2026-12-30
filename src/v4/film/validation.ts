@@ -141,7 +141,9 @@ export function validateDirectorProposal(outline: FilmOutline, proposal: Directo
 
 function validatePlanReview(outline:FilmOutline,proposal:DirectorProposal,entities:Map<string,FilmEntity>):void {
   const review=proposal.review!;
-  if(!review||!/^[a-f0-9]{64}$/u.test(review.preparedRequestId)||!/^[a-f0-9]{64}$/u.test(review.referenceDigest)||
+  const hex=(value:unknown)=>typeof value==="string"&&/^[a-f0-9]{64}$/u.test(value);
+  if(!review||(review.unitRequests===undefined?!hex(review.preparedRequestId):review.preparedRequestId!==undefined)||
+    !hex(review.referenceDigest)||
     !Array.isArray(review.references)||!Array.isArray(review.shotReferences)||!Array.isArray(review.proposedExpansions)||
     review.shotReferences.length!==proposal.shots.length)throw Error("结构化导演审查记录无效。");
   text(review.sourceProposalId,"审查来源提案 ID");
@@ -161,6 +163,33 @@ function validatePlanReview(outline:FilmOutline,proposal:DirectorProposal,entiti
     if(selected.some(ref=>!ref||!shot.referenceEntityIds.includes(ref.entityId)))throw Error("计划参考不属于当前镜头身份。");
     for(const ref of catalog.values())if(shot.referenceEntityIds.includes(ref.entityId)&&
       !selected.some(chosen=>chosen?.entityId===ref.entityId))throw Error("计划镜头缺少已有身份参考。");
+  }
+  if(review.unitRequests!==undefined){
+    const units=review.unitRequests;
+    if(!Array.isArray(units)||!units.length)throw Error("导演审查单元为空。");
+    let beatCursor=0,shotCursor=0;const requests=new Set<string>(),offered=new Set<string>();
+    for(const unit of units){
+      if(!unit||!hex(unit.preparedRequestId)||!hex(unit.compiledRequestId)||!hex(unit.payloadSha256)||!hex(unit.referenceDigest)||
+        typeof unit.responseId!=="string"||!unit.responseId.trim()||requests.has(unit.preparedRequestId)||
+        !Array.isArray(unit.beatIds)||!unit.beatIds.length||!Array.isArray(unit.offeredReferenceCandidateIds)||
+        new Set(unit.offeredReferenceCandidateIds).size!==unit.offeredReferenceCandidateIds.length)throw Error("导演审查单元回执无效。");
+      requests.add(unit.preparedRequestId);
+      const unitRefs=unit.offeredReferenceCandidateIds.map(id=>catalog.get(id));
+      if(unitRefs.some(ref=>!ref))throw Error("导演审查单元参考目录不一致。");
+      for(const id of unit.offeredReferenceCandidateIds)offered.add(id);
+      const start=beatCursor;
+      for(const id of unit.beatIds)if(outline.beats[beatCursor++]?.id!==id)throw Error("导演审查单元节拍遗漏或逆序。");
+      let cursor=start;
+      while(cursor<beatCursor){
+        const shot=proposal.shots[shotCursor],row=review.shotReferences[shotCursor++];
+        if(!shot||!row||cursor+shot.beatIds.length>beatCursor||
+          row.referenceCandidateIds.some(id=>!unit.offeredReferenceCandidateIds.includes(id)))
+          throw Error("计划镜头跨越单元或引用未提供参考。");
+        cursor+=shot.beatIds.length;
+      }
+    }
+    if(beatCursor!==outline.beats.length||shotCursor!==proposal.shots.length||offered.size!==catalog.size)
+      throw Error("导演审查单元未完整覆盖节拍、镜头和参考。");
   }
   const beats=new Set(outline.beats.map(beat=>beat.id));
   for(const expansion of review.proposedExpansions){

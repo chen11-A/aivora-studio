@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {prepareGuidedAdoption} from "./guided-adoption";
+import {prepareGuidedAdoption,prepareFixedWindowAdoption} from "./guided-adoption";
 import type {TimelineDocument} from "../timeline";
 import type {SubtitleDocument} from "../subtitles";
 const T=240000;
@@ -31,5 +31,18 @@ describe("only one complete, exact same-window subtitle anchor may be explicitly
   expect(()=>run({...timeline,tracks:[{...timeline.tracks[0]!,clips:[clip,
     {...neighbor,sourceInTick:T,sourceOutTick:2*T,transitionIn:{kind:"dissolve",frames:12,leftClipId:"occurrence"}}]}]})).toThrow("叠化");
   expect(()=>run(timeline,document,{...take,stageGuide:{...take.stageGuide,range:{startFrame:1,endFrame:97}}})).toThrow("剪辑区间");
+ });
+});
+
+describe("ordinary fixed-window editing does not pretend a guide or silently modify neighboring geometry",()=>{
+ const prior={id:"old",assetId:"old-asset"},ordinary={id:"new-local",shotId:"shot",assetId:"new-asset",sourceInTick:0,sourceOutTick:4*T};
+ const replace=(t:TimelineDocument)=>prepareFixedWindowAdoption(t,document,prior,ordinary,lines,[],true);
+ it("keeps explicit unity speed metadata; rejects actual retiming, wrong take and neighboring dissolve",()=>{
+  const track=timeline.tracks[0]!,clip=track.clips[0]!,neighbor=track.clips[1]!;
+  const unity={kind:"speed" as const,num:1,den:1};
+  expect(replace({...timeline,tracks:[{...track,clips:[{...clip,retime:unity},neighbor]}]}).timeline.tracks[0]!.clips[0]!.retime).toEqual(unity);
+  expect(()=>replace({...timeline,tracks:[{...track,clips:[{...clip,takeId:"other"},neighbor]}]})).toThrow(/当前实际采用/);
+  expect(()=>replace({...timeline,tracks:[{...track,clips:[{...clip,sourceOutTick:3*T,retime:{kind:"speed",num:1,den:2}},neighbor]}]})).toThrow(/变速/);
+  expect(()=>replace({...timeline,tracks:[{...track,clips:[clip,{...neighbor,sourceInTick:T,sourceOutTick:2*T,transitionIn:{kind:"dissolve",frames:12,leftClipId:"occurrence"}}]}]})).toThrow(/叠化/);
  });
 });

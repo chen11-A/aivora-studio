@@ -81,6 +81,11 @@ export function DirectorRequestPreview({snapshot,busy,onProject}:{snapshot:Snaps
  }
  return <details className="panel story-review"><summary>导演模型结构化请求</summary>
   <button disabled={running||busy||snapshot.film.outline?.scriptRevision!==snapshot.film.scriptRevision} onClick={()=>void invoke({kind:"previewDirectorRequest",...identity})}>编译当前导演请求</button>
+  {current?.progress&&<section><p data-testid="director-unit-progress">已核实 {current.progress.completed}/{current.progress.total} 个导演单元；草稿不代表已采用计划。</p>
+   <p className="hint">按真实场次和原子节拍划分；当前是本地输入/回复大小规划，不是供应商实际 token 上限。每份请求单独核对权限及赠金。</p>
+   {current.progress.blocked&&<p role="alert">{current.progress.blocked}</p>}
+   {current.progress.ready&&<button disabled={busy||running} onClick={()=>void invoke({kind:"finalizeDirectorDraft",...identity,draftId:current.progress!.draftId})}>保存已核实完整导演候选</button>}
+  </section>}
   {current&&<><RequestPreview id={current.request.requestId} job={current.request.job} prepared={current.prepared}/>
    {current.prepared&&<div className="row wrap"><button disabled={busy||running} onClick={()=>void invoke({kind:"dispatchDirectorCandidate",...identity,requestId:current.prepared!.requestId,preparationId:current.prepared!.preparationId})}>核对本次授权并生成导演候选</button>
     {running&&<button onClick={()=>void window.aivoraV4.request({kind:"cancelDirectorCandidate",...identity,requestId:current.prepared!.requestId,preparationId:current.prepared!.preparationId}).catch(e=>setError(e instanceof Error?e.message:String(e)))}>取消导演请求</button>}</div>}</>}

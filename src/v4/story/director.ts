@@ -5,6 +5,7 @@ import { secondsToTicks, ticksPerFrame, type FrameRate } from "../timeline";
 import { compileAnimatic, estimateBeatSeconds, type AnimaticPlan } from "../director";
 import { directorResponseSchema, transportSchema, type Expansion } from "./schema";
 import { storyDigest } from "./source";
+import type { DirectorUnitContext } from "./director-units";
 
 export type ReferenceEvidence = DirectorReferenceEvidence;
 export interface DirectorScope {
@@ -27,6 +28,7 @@ export interface DirectorRequestData {
   maximumShotSeconds?: number;
   beatDurationSeconds?: Readonly<Record<string, number>>;
   minimumBeatFrames: { beatId:string; frames:number }[];
+  unit?: DirectorUnitContext;
 }
 export interface DirectorRequest {
   requestId: string;
@@ -60,11 +62,12 @@ export function compileDirectorRequest(options: {
   selectedReferences: readonly ReferenceEvidence[];
   frameRate: FrameRate;
   maxOutputTokens: number;
+  unit?: DirectorUnitContext;
   targetSeconds?: number;
   maximumShotSeconds?: number;
   beatDurationSeconds?: Readonly<Record<string, number>>;
 }): DirectorRequest {
-  const { outline, scriptRevision, planId, selectedReferences, frameRate, maxOutputTokens, targetSeconds, maximumShotSeconds, beatDurationSeconds } = options;
+  const { outline, scriptRevision, planId, selectedReferences, frameRate, maxOutputTokens, targetSeconds, maximumShotSeconds, beatDurationSeconds, unit } = options;
   if (outline.scriptRevision !== scriptRevision || !planId.trim()) throw new Error("导演提案基准修订已变化。");
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens <= 0) throw new Error("模型输出预算无效。");
   ticksPerFrame(frameRate);
@@ -84,12 +87,12 @@ export function compileDirectorRequest(options: {
   const minimumBeatFrames=outline.beats.map(beat=>({beatId:beat.id,frames:Math.max(1,Math.ceil(
     secondsToTicks(Object.hasOwn(beatDurationSeconds??{},beat.id)?beatDurationSeconds![beat.id]!:estimateBeatSeconds(beat))/ticksPerFrame(frameRate)))}));
   const data = detached({ scope: directorScope(outline, selectedReferences), outline, selectedReferences: [...selectedReferences],
-    planId, frameRate, targetSeconds, maximumShotSeconds, beatDurationSeconds, minimumBeatFrames });
+    planId, frameRate, targetSeconds, maximumShotSeconds, beatDurationSeconds, minimumBeatFrames, ...(unit?{unit}:{}) });
   const schema = transportSchema(directorResponseSchema);
   const requestId = storyDigest([data, schema, maxOutputTokens, DIRECTOR_RULES]);
-  const prompt = [...DIRECTOR_RULES, "精确回显 requestId、scriptRevision、outlineId、planId。仅返回规定 JSON。",
+  const prompt = [...DIRECTOR_RULES, ...(unit?["当前只是完整已确认纲要的有序单元。continuation 是同一真实场次前一已确认节拍及状态资料，不是待拍节拍；只编排 outline.beats，不重复前文，不因分单元而换场。进入另一个真实 sceneId 后不自动沿用旧场状态和地点。"] : []), "精确回显 requestId、scriptRevision、outlineId、planId。仅返回规定 JSON。",
     canonicalJson({ requestId, scriptRevision, outlineId: outline.id, planId, outline,
-      frameRate, selectedReferences, targetSeconds, maximumShotSeconds, beatDurationSeconds, minimumBeatFrames })].join("\n");
+      frameRate, selectedReferences, targetSeconds, maximumShotSeconds, beatDurationSeconds, minimumBeatFrames, ...(unit?{unit}:{}) })].join("\n");
   return { requestId, data, job: { task: "director", prompt, schema, maxOutputTokens } };
 }
 

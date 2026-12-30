@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson } from "../core/json";
 import { validMoney, type CreditEvidence, type PreparedRequest } from "./contracts";
@@ -14,6 +15,7 @@ export interface DispatchRecord {
   bound_micros_usd: number;
   state: DispatchState;
   response_id: string | null;
+  validated_payload_sha256: string | null;
 }
 
 export interface VideoReceipt {
@@ -44,6 +46,10 @@ export class DispatchLedger {
     this.db = new DatabaseSync(path);
     this.db.exec(`
       PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+      CREATE TABLE IF NOT EXISTS provider_ledger_identity (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        identity TEXT NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS provider_dispatch (
         request_id TEXT PRIMARY KEY NOT NULL,
         billing_scope TEXT NOT NULL,
@@ -54,7 +60,8 @@ export class DispatchLedger {
         proof_id TEXT NOT NULL,
         bound_micros_usd INTEGER NOT NULL CHECK(bound_micros_usd >= 0),
         state TEXT NOT NULL CHECK(state IN ('submitting','candidate','stale','uncertain')),
-        response_id TEXT
+        response_id TEXT,
+        validated_payload_sha256 TEXT
       ) STRICT;
       CREATE INDEX IF NOT EXISTS provider_dispatch_scope ON provider_dispatch(billing_scope);
       CREATE TABLE IF NOT EXISTS provider_video_receipt (
@@ -74,6 +81,23 @@ export class DispatchLedger {
         provider_receipt_id TEXT NOT NULL
       ) STRICT;
     `);
+    // Existing ledgers predate independent text-payload evidence. Serialize
+    // the additive column check so two opens cannot race. Old rows remain NULL;
+    // no project-side content can retroactively attest an old response.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if(!this.db.prepare("PRAGMA table_info(provider_dispatch)").all().some(column=>column.name==="validated_payload_sha256"))
+        this.db.exec("ALTER TABLE provider_dispatch ADD COLUMN validated_payload_sha256 TEXT");
+      this.db.prepare("INSERT OR IGNORE INTO provider_ledger_identity(singleton,identity) VALUES(1,?)").run(randomUUID());
+      this.db.exec("COMMIT");
+    } catch(error) {
+      try { this.db.exec("ROLLBACK"); } finally { this.db.close(); }
+      throw error;
+    }
+  }
+  /** Instance continuity hint only; a restored old backup is not proof of nonacceptance. */
+  identity():string {
+    return (this.db.prepare("SELECT identity FROM provider_ledger_identity WHERE singleton=1").get() as {identity:string}).identity;
   }
   close(): void { this.db.close(); }
   find(requestId: string): DispatchRecord | undefined {
@@ -136,8 +160,13 @@ export class DispatchLedger {
       throw error;
     }
   }
-  finish(requestId: string, state: Exclude<DispatchState, "submitting">, responseId: string | null): void {
-    const result = this.db.prepare("UPDATE provider_dispatch SET state=?,response_id=? WHERE request_id=? AND state='submitting'").run(state, responseId, requestId);
+  finish(requestId: string, state: Exclude<DispatchState, "submitting">, responseId: string | null, validatedPayloadSha256:string|null=null): void {
+    if(validatedPayloadSha256!==null&&(state!=="candidate"||!responseId||!/^[a-f0-9]{64}$/u.test(validatedPayloadSha256)))
+      throw Error("结构化候选回执摘要无效。");
+    // Actual adapter-validated text digest and terminal receipt commit in
+    // the same SQL update. Media/non-text and legacy results have no digest.
+    const result = this.db.prepare("UPDATE provider_dispatch SET state=?,response_id=?,validated_payload_sha256=? WHERE request_id=? AND state='submitting'")
+      .run(state, responseId, validatedPayloadSha256, requestId);
     if (result.changes !== 1) throw new Error("请求状态无法核销。");
   }
 }

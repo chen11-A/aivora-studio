@@ -61,7 +61,10 @@ export async function executeOpenAiText<T>(request:PreparedRequest,deps:Executio
     const messages=candidate.data.output.filter(o=>o.type==="message"&&o.role==="assistant");
     if(messages.length!==1||messages[0]?.status!=="completed"||messages[0]?.content?.some(p=>p.type!=="output_text"))throw new Error("结构化响应未完整结束或包含拒绝。");
     const text=messages[0].content?.map(p=>p.text??"").join("")??"";
-    try{return {value:validate(JSON.parse(text)),responseId:candidate.data.id};}
+    try{
+      const payload:unknown=JSON.parse(text),payloadSha256=digest(canonicalJson(payload));
+      return {value:validate(payload),responseId:candidate.data.id,payloadSha256};
+    }
     catch{throw new Error("返回未通过本地业务校验。");}
   });
 }
@@ -79,7 +82,7 @@ export async function executeOpenAiImage(request:PreparedRequest,deps:ExecutionD
 }
 async function execute<T>(
   request:PreparedRequest,deps:ExecutionDependencies,endpoint:"responses"|"images/generations",
-  decode:(raw:unknown,response:Response)=>{value:T;responseId:string},
+  decode:(raw:unknown,response:Response)=>{value:T;responseId:string;payloadSha256?:string},
 ):Promise<ExecutionResult<T>>{
   request=Object.freeze({...request,scope:Object.freeze({...request.scope}),target:Object.freeze({...request.target})});
   const {id,...payload}=request;
@@ -108,7 +111,7 @@ async function execute<T>(
   if(deps.signal?.aborted)throw new Error("请求已取消，未派发。");
   deps.ledger.reserve(request,proof);
   let state:"candidate"|"stale"|"uncertain"="uncertain";
-  let responseId:string|null=null;
+  let responseId:string|null=null,payloadSha256:string|null=null;
   try{
     return await bounded(deps,async signal=>{
       const response=await transportOnce(deps,signal,`https://api.openai.com/v1/${endpoint}`,{
@@ -119,8 +122,9 @@ async function execute<T>(
       if(signal.aborted)throw new Error("请求已取消或超时。");
       const parsed=decode(raw,response); responseId=parsed.responseId;
       if(!current()){state="stale";return {kind:"stale",requestId:id,responseId};}
+      payloadSha256=parsed.payloadSha256??null;
       state="candidate";
       return {kind:"candidate",requestId:id,scope:request.scope,target:request.target,responseId,candidate:parsed.value};
     });
-  }finally{deps.ledger.finish(id,state,responseId);}
+  }finally{deps.ledger.finish(id,state,responseId,payloadSha256);}
 }

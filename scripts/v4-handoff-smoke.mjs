@@ -18,9 +18,9 @@ function run(bin,args,input,raw=false){
  if(result.status!==0)throw Error(`${bin}: ${result.error??result.stderr??result.status}`);
  return result.stdout;
 }
-function markerVideo(path,base){
- const w=160,h=90,raw=Buffer.alloc(w*h*40);
- for(let n=0;n<40;n++)for(let y=0;y<h;y++)for(let x=0;x<w;x++)
+function markerVideo(path,base,count=40){
+ const w=160,h=90,raw=Buffer.alloc(w*h*count);
+ for(let n=0;n<count;n++)for(let y=0;y<h;y++)for(let x=0;x<w;x++)
   raw[n*w*h+y*w+x]=((((n+base)>>Math.floor(x*8/w))&1)^Number(y>=h/2))?240:16;
  run(ffmpeg,["-v","error","-f","rawvideo","-pixel_format","gray","-video_size","160x90","-framerate","30","-i","pipe:0","-an",
    "-vf","scale=640:360:flags=neighbor","-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-preset","ultrafast","-crf","14",path],raw);
@@ -185,6 +185,35 @@ try{
  await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");assert.equal((await savedTrack()).clips[0].muted,true);
  await page.getByRole("button",{name:"重做",exact:true}).click();await status("重做完成");assert.equal((await savedTrack()).clips[0].muted,undefined);
  await setGain(1);assert.deepEqual((await snap()).timeline,mixStart.timeline);assert.equal(await blocked.count(),0);
+ // An explicitly imported, exact 32-frame replacement replaces only the
+ // second current cut. The first adopted neighbor stays locked.
+ const fixedPath=join(root,"fixed-32.mp4");markerVideo(fixedPath,120,32);
+ await stage("角色场景");await choose([fixedPath]);await page.getByRole("button",{name:"导入视频",exact:true}).click();await status("导入视频完成");
+ await stage("分镜");
+ const fixedNeighbor=page.locator(".shot-groups .shot-card").nth(0),fixedTarget=page.locator(".shot-groups .shot-card").nth(1);
+ const openTakes=async card=>{const d=card.locator("details.take-panel").first();if(await d.getAttribute("open")===null)await d.locator("summary").first().click();};
+ await openTakes(fixedNeighbor);await fixedNeighbor.getByRole("button",{name:"锁定镜头",exact:true}).click();await status("锁定镜头完成");
+ await openTakes(fixedTarget);await fixedTarget.getByRole("combobox",{name:"新增视频候选素材"}).selectOption({label:"fixed-32.mp4"});
+ await fixedTarget.getByRole("button",{name:"加入视频候选",exact:true}).click();await status("加入视频候选完成");
+ const fixedBefore=await snap(),fixedClips=fixedBefore.timeline.tracks.find(t=>t.kind==="video").clips;
+ const fixedCandidate=fixedTarget.locator(".candidate-row").filter({hasText:"fixed-32.mp4 · 本稿候选"});
+ await fixedCandidate.getByRole("button",{name:"固定窗口换用（保留声音与剪点）",exact:true}).click();await status("固定窗口换用候选完成");
+ const fixedAfter=await snap(),fixedNewClips=fixedAfter.timeline.tracks.find(t=>t.kind==="video").clips;
+ assert.deepEqual(fixedNewClips[0],fixedClips[0]);assert.equal(fixedAfter.production.takeSelections.find(t=>t.shotId===fixedClips[0].shotId).locked,true);
+ assert.equal(fixedNewClips[1].timelineStartTick,fixedClips[1].timelineStartTick);
+ assert.equal(fixedNewClips[1].sourceOutTick-fixedNewClips[1].sourceInTick,32*8000);
+ assert.equal(fixedNewClips[1].assetId,await fileSha(fixedPath));assert.notEqual(fixedNewClips[1].takeId,fixedClips[1].takeId);
+ assert.deepEqual(fixedAfter.timeline.tracks.filter(t=>t.kind==="audio"),fixedBefore.timeline.tracks.filter(t=>t.kind==="audio"));
+ await stage("剪辑");const fixedMovie=join(root,"fixed-window-preview.mp4");
+ await app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath});},fixedMovie);
+ await page.getByRole("button",{name:"导出 MP4",exact:true}).click();await status("MP4 已导出");
+ assert.deepEqual(frameIds(fixedMovie),[...Array.from({length:32},(_,i)=>i+4),...Array.from({length:32},(_,i)=>i+120)]);
+ await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");
+ assert.deepEqual((await snap()).timeline,fixedBefore.timeline);assert.deepEqual((await snap()).production.takeSelections,fixedBefore.production.takeSelections);
+ await stage("分镜");await openTakes(fixedNeighbor);await fixedNeighbor.getByRole("button",{name:"解锁镜头",exact:true}).click();await status("解锁镜头完成");
+ await stage("剪辑");await panel.locator("summary").click();
+ if(await audioPanel.locator("xpath=..").getAttribute("open")===null)await audioPanel.click();
+ assert.equal(await page.getByRole("button",{name:"导入独立音频",exact:true}).isVisible(),true);
  const before=await snap();assert.equal(before.timeline.audioMode,"mixed");
  assert.deepEqual(before.timeline.tracks.find(t=>t.kind==="video").clips.map(c=>c.audio.participation),["mute","replace"]);
  const audioTracks=before.timeline.tracks.filter(t=>t.kind==="audio");assert.equal(audioTracks.length,2);
