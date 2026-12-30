@@ -172,7 +172,7 @@ async function nativeDriver(seeded){
    await cards.first().waitFor();assert.equal(await cards.count(),2);
    const card=cards.first();
    await card.getByRole("combobox",{name:"对白镜头 采用视频",exact:true}).waitFor();
-   const panel=card.locator(".take-panel");
+   const panel=card.locator(":scope > details.take-panel");
    if(await panel.getAttribute("open")===null)await panel.locator(":scope > summary").click();
    console.log("[native] 已定位首镜候选面板");
    return panel.getByRole("button",{name:"采用并重新定位字幕",exact:true});
