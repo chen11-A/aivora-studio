@@ -1,6 +1,7 @@
 import type { ProjectAsset } from "../core/types";
 import type { SubtitleDocument } from "../subtitles";
 import type { OverlayDocument } from "../overlay/domain";
+import type { StageGuideOptions, StageGuideRange } from "../stage-export";
 
 export interface ShotBasis {
   shotId: string;
@@ -23,7 +24,7 @@ export interface ShotTake extends ShotBasis {
   sourceOutTick: number;
   /** A returned stale/cancelled local generation is kept for review, but cannot be adopted. */
   staleReason?: string;
-  stageGuide?: { basisSha256:string; range:{startFrame:number;endFrame:number}; options:{width:number;height:number;revision:string;tailHoldFrames?:number} };
+  stageGuide?: { basisSha256:string; range:StageGuideRange; options:StageGuideOptions };
 }
 export interface TakeSelection {
   shotId: string;
@@ -60,7 +61,7 @@ export type ProductionCommand<Timeline> =
   | { type: "setEpisodeOverlay"; episodeId: string; document: OverlayDocument; timelineBasis: string }
   | { type: "addShotTake"; take: ShotTake }
   | { type: "registerShotGroup"; groupId: string; sourceSha256: string; takes: ShotTake[] }
-  | { type: "adoptShotTake"; takeId: string; timeline?: Timeline }
+  | { type: "adoptShotTake"; takeId: string; timeline?: Timeline; subtitleReanchorReviewed?: true }
   | { type: "setShotLock"; shotId: string; locked: boolean }
   | { type: "queueShotJobs"; jobs: ShotJobRequest[] }
   | { type: "markShotJobRunning"; jobId: string; providerReceiptId?: string }

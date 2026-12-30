@@ -122,7 +122,7 @@ export class WorkerExtras{
     if(issues.some(issue=>selected.has(issue.assetId)))throw new Error("指导片关联的实际素材已改变。");
     // Use compact exact-aspect output; larger original project canvases remain unchanged.
     const candidateWidth=Math.min(plan.width,320),candidateHeight=candidateWidth*plan.height/plan.width;
-    const options:StageGuideOptions={width:candidateWidth%2===0&&Number.isInteger(candidateHeight)&&candidateHeight%2===0?candidateWidth:plan.width,
+    const options:StageGuideOptions={basisVersion:2,width:candidateWidth%2===0&&Number.isInteger(candidateHeight)&&candidateHeight%2===0?candidateWidth:plan.width,
       height:candidateWidth%2===0&&Number.isInteger(candidateHeight)&&candidateHeight%2===0?candidateHeight:plan.height,revision:`${snapshot.project.id}:${snapshot.revision}`};
     const result=await exportStageGuide(snapshot.stage,plan,range,request.outputPath,tools,options,signal);
     const {basisSha256,revision,frameRate,width,height,frameCount,durationTick,providerVerified,files}=result;

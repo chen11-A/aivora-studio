@@ -100,9 +100,10 @@ async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): P
     editPictureWithSubtitleVoices(snapshot.timeline,
       snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document,
       snapshot.assets, edit);
-  async function adoption(take:Snapshot["production"]["takes"][number]){
-    const timeline=editPicture(picture=>adoptedTimeline({...snapshot,timeline:picture},take.shotId,take.assetId,take));
+  async function adoption(take:Snapshot["production"]["takes"][number],subtitleReanchorReviewed?:true){
     await checkGuidedAudio(snapshot.timeline,take,async id=>!!(await probeMedia(repository.resolveAssetPath(id),tools)).audio);
+    if(take.stageGuide)return {type:"adoptShotTake" as const,takeId:take.id,subtitleReanchorReviewed};
+    const timeline=editPicture(picture=>adoptedTimeline({...snapshot,timeline:picture},take.shotId,take.assetId,take));
     return {type:"adoptShotTake" as const,takeId:take.id,timeline};
   }
   let command: ProjectCommand<TimelineDocument>;
@@ -190,7 +191,7 @@ async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): P
     case "adoptShotTake": {
       const take=snapshot.production.takes.find(item=>item.id===edit.takeId);
       if(!take)throw new Error("候选不存在。");
-      command=await adoption(take);
+      command=await adoption(take,edit.subtitleReanchorReviewed===true?true:undefined);
       break;
     }
     case "addScene": {

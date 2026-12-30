@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { canonicalJson } from "../core/json";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, lstat, writeFile, link, rm, unlink, rmdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -11,7 +12,7 @@ import { checkAbort, fingerprint, flushFile, runMedia, LOCAL_INPUT_OPTIONS } fro
 import { projectStageRgb } from "./projection";
 
 export interface StageGuideRange { startFrame: number; endFrame: number }
-export interface StageGuideOptions { width: number; height: number; revision: string; tailHoldFrames?: number }
+export interface StageGuideOptions { width: number; height: number; revision: string; tailHoldFrames?: number; basisVersion?: 2 }
 export interface StageGuideFrame {
   frame: number; timelineTick: number; sourceTick: number; performanceTick: number;
   sceneId: string; shotId: string; clipId: string; assetId: string; cameraId: string;
@@ -20,7 +21,7 @@ export interface StageGuideFrame {
   tailHold?: true;
 }
 export interface StageGuideManifest {
-  version: 1; kind: "stage-wireframe"; revision: string; basisSha256: string;
+  version: 1; kind: "stage-wireframe"; revision: string; basisSha256: string; basisVersion?: 2;
   range: StageGuideRange; frameRate: FrameRate; width: number; height: number; frameCount: number; durationTick: number;
   frames: StageGuideFrame[];
   files: { first: GuideFile; last: GuideFile; control: GuideFile };
@@ -52,9 +53,17 @@ function assertInput(state: StageState, plan: RenderPlan, range: StageGuideRange
   }
 }
 export function stageGuideBasis(state: StageState, plan: RenderPlan, range: StageGuideRange, options: StageGuideOptions): string {
-  // Keep the existing exact-cadence basis after a canonical SQLite JSON round trip.
-  const {startFrame,endFrame}=range, {width,height,revision,tailHoldFrames}=options;
-  return hash(JSON.stringify([state,plan,{startFrame,endFrame},{width,height,revision,...(tailHoldFrames?{tailHoldFrames}:{})}]));
+  const {startFrame,endFrame}=range, {width,height,revision,tailHoldFrames,basisVersion}=options;
+  const bounds={startFrame,endFrame}, settings={width,height,revision,...(tailHoldFrames?{tailHoldFrames}:{})};
+  // Legacy persisted receipts must still match their original full-plan hash. Never silently re-sign.
+  if(basisVersion===undefined)return hash(JSON.stringify([state,plan,bounds,settings]));
+  if(basisVersion!==2)throw Error("不支持的舞台指导依据版本");
+  // Stage sampling reads picture mapping, frame clock, stage geometry and camera, never audio.
+  // Keep every picture occurrence and transition, including handles; remove only audio-derived fields.
+  const picture={version:plan.version,ticksPerSecond:plan.ticksPerSecond,frameRate:plan.frameRate,
+    width:plan.width,height:plan.height,totalTicks:plan.totalTicks,totalFrames:plan.totalFrames,
+    videoSpans:plan.videoSpans.map(({nativeAudio,...span})=>{void nativeAudio;return span;}),transitions:plan.transitions};
+  return hash(canonicalJson([basisVersion,state,picture,bounds,settings]));
 }
 function frameRecord(sample: StageFrameSample, rgb: Buffer, startFrame: number, rate: FrameRate): Omit<StageGuideFrame, "decodedSha256"> {
   return { frame: sample.frame, timelineTick: sample.timelineTick, sourceTick: sample.sourceTick,
@@ -165,7 +174,7 @@ export async function exportStageGuide(
       if (!still.image || still.image.width !== options.width || still.image.height !== options.height) throw new Error("指导片首尾帧不匹配");
     }
     const file = async (name: string): Promise<GuideFile> => ({ name, ...await fingerprint(join(temporary, name), signal) });
-    const manifest: StageGuideManifest = { version: 1, kind: "stage-wireframe", revision: options.revision, basisSha256, range,
+    const manifest: StageGuideManifest = { version: 1, kind: "stage-wireframe", revision: options.revision, basisSha256, ...(options.basisVersion?{basisVersion:options.basisVersion}:{}), range,
       frameRate: plan.frameRate, width: options.width, height: options.height, frameCount, durationTick: frameToTick(frameCount, plan.frameRate),
       frames, files: { first: await file("first.png"), last: await file("last.png"), control: await file("control.mp4") }, providerVerified: false };
     await writeFile(join(temporary, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", { flag: "wx" });

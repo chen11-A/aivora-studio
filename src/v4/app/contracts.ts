@@ -46,7 +46,7 @@ export type RevisionEdit =
   | { type:"selectEpisode";episodeId:string }
   | { type:"addShotTake";shotId:string;assetId:string }
   | { type:"registerShotGroup";assetId:string;rows:ShotGroupRow[];manualReviewed:true }
-  | { type:"adoptShotTake";takeId:string }
+  | { type:"adoptShotTake";takeId:string;subtitleReanchorReviewed?:true }
   | { type:"setShotLock";shotId:string;locked:boolean }
   | {type:"setEpisodeOverlay";episodeId:string;document:OverlayDocument;timelineBasis:string}
   | {type:"setVideoTransition";rightClipId:string;transition?:VideoTransitionEdit}

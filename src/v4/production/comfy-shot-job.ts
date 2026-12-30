@@ -99,7 +99,7 @@ export async function prepareShotComfy(repo:Repo,instance:TrustedComfyInstance,i
   if(placements[0]!.transitionIn)throw Error("当前镜头的入点叠化需要前置素材；本工作流只生成尾部保持帧，不改变原叠化。");
   const ids=new Set(placements.map(s=>s.assetId));
   if((await repo.verifyAssets()).some(issue=>ids.has(issue.assetId)))throw Error("舞台指导关联素材已改变。");
-  const options:StageGuideOptions={width,height,revision:original.revision,...(tailHoldFrames?{tailHoldFrames}:{})};
+  const options:StageGuideOptions={width,height,revision:original.revision,basisVersion:2,...(tailHoldFrames?{tailHoldFrames}:{})};
   const temp=await mkdtemp(join(tmpdir(),"aivora-comfy-guide-"));
   try{
    const output=join(temp,"guide");

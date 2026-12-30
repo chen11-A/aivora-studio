@@ -1,6 +1,7 @@
 import { currentAssetCandidates, currentDirectorProposal } from "../film";
 import { compileTimeline,type TimelineDocument } from "../timeline";
 import { stageGuideBasis } from "../stage-export";
+import { prepareGuidedAdoption } from "../production/guided-adoption";
 import { byId } from "../film/validation";
 import { validateSubtitleDocument } from "../subtitles";
 import { canonicalJson, detached } from "./json";
@@ -370,7 +371,15 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
         throw Error("舞台指导依据已变化，不能直接采用旧回片。");
       const selection = p.takeSelections.find((entry) => entry.shotId === take.shotId);
       if (selection?.locked && selection.takeId !== take.id) throw new Error("镜头已锁定。");
-      if (command.timeline !== undefined) {
+      if(take.stageGuide){
+        if(shotEpisode(content,take.shotId)!==p.activeEpisodeId)throw Error("控制回片不属于当前分集。");
+        const record=p.subtitleDocuments.find(item=>item.episodeId===p.activeEpisodeId);
+        const shot=currentDirectorProposal(content.film)!.shots.find(item=>item.id===take.shotId)!;
+        const prepared=prepareGuidedAdoption(content.timeline as unknown as TimelineDocument,record?.document,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);
+        if(command.timeline!==undefined&&canonicalJson(command.timeline)!==canonicalJson(prepared.timeline))throw Error("控制回片不能附带其它剪辑修改。");
+        content.timeline=detached(prepared.timeline) as unknown as T;
+        if(record&&prepared.document)record.document=detached(prepared.document);
+      }else if (command.timeline !== undefined) {
         const placements = videoPlacements(command.timeline).filter((clip) => (clip.shotId ?? clip.id) === take.shotId);
         if (shotEpisode(content, take.shotId) !== p.activeEpisodeId || !placements.some((clip) =>
           clip.assetId === take.assetId && (clip.takeId === undefined || clip.takeId === take.id) && clip.sourceInTick >= take.sourceInTick && clip.sourceOutTick <= take.sourceOutTick)) {
