@@ -127,6 +127,45 @@ describe("opt-in Kdenlive exact video candidate (actual FFmpeg)", () => {
     }
   },60000);
 
+  it("rejects actual H264 frame-side closed captions without changing the lossless generic package", async () => {
+    // A53 payloads can be in each decoded H264 frame even when the stream
+    // summary says closed_captions=0 and has no stream side_data_list.
+    const h264=ffmpeg(["-f","lavfi","-i","color=green:s=160x90:r=30","-frames:v","6",
+      "-c:v","libx264","-threads","1","-pix_fmt","yuv420p","-color_range","tv","-colorspace","bt709",
+      "-x264-params","aud=1:keyint=1","-f","h264","-"]);
+    const payload=Buffer.from("b50031474139340341fffc9420ff","hex");
+    const sei=Buffer.concat([Buffer.from([0,0,1,6,4,payload.length]),payload,Buffer.from([0x80])]);
+    const starts: {index:number; width:number}[]=[];
+    for(let i=0;i<h264.length-2;){
+      const width=h264[i]===0 && h264[i+1]===0
+        ? h264[i+2]===1 ? 3 : h264[i+2]===0 && h264[i+3]===1 ? 4 : 0 : 0;
+      if(width){starts.push({index:i,width});i+=width;}else i++;
+    }
+    const nals: Buffer[]=[];
+    for(const [i,s] of starts.entries()){
+      if((h264[s.index+s.width]!&31)===5)nals.push(sei);
+      nals.push(h264.subarray(s.index,starts[i+1]?.index??h264.length));
+    }
+    const source=join(root,"frame-embedded-cc.mkv");
+    ffmpeg(["-r","30","-f","h264","-i","pipe:0","-map","0:v:0","-c","copy","-f","matroska",source],Buffer.concat(nals));
+    const probe=spawnSync(tools.ffprobePath,["-v","error","-select_streams","v:0","-show_frames",
+      "-show_entries","frame=best_effort_timestamp:frame_side_data=side_data_type","-of","compact=p=0:nk=0",source],{encoding:"utf8"});
+    expect(probe.status).toBe(0);
+    expect(probe.stdout.match(/side_data_type=ATSC A53 Part 4 Closed Captions/g)?.length).toBe(6);
+    const cc=compileTimeline({version:1,frameRate:{num:30,den:1},width:160,height:90,audioMode:"tracks",
+      tracks:[{id:"V1",kind:"video",clips:[{id:"cc",assetId:"cc",sourceInTick:8000,sourceOutTick:40000,timelineStartTick:0}]}]});
+    const std=await exportOtioPackage(cc,()=>source,join(root,"closed-caption-standard"),tools,options);
+    await expect(verifyOtioPackage(std.directory)).resolves.toMatchObject({mediaCount:1});
+    const manifest=JSON.parse(await readFile(std.manifestPath,"utf8"));
+    const sourceBytes=await readFile(source);
+    expect(await readFile(join(std.directory,manifest.media[0].path))).toEqual(sourceBytes);
+    const output=join(root,"closed-caption-exact");
+    await expect(exportKdenliveExactVideoPackage(cc,()=>source,output,tools,options)).rejects.toThrow(/内嵌字幕/);
+    await expect(stat(output)).rejects.toMatchObject({code:"ENOENT"});
+    expect(await readFile(source)).toEqual(sourceBytes);
+    expect(await readFile(join(std.directory,manifest.media[0].path))).toEqual(sourceBytes);
+  },30000);
+
   it("rejects an existing destination without editing it, and honors pre-cancel",async()=>{
     const existing=join(root,"existing"); await mkdir(existing); await writeFile(join(existing,"user.txt"),"keep");
     await expect(exportKdenliveExactVideoPackage(plan(),resolver,existing,tools,options)).rejects.toThrow();

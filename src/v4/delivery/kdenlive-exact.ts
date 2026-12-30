@@ -14,7 +14,7 @@ import { exportOtioPackage, verifyOtioPackage, type OtioOptions } from "./index"
  */
 const LIMITATIONS = [
   "独立的 Kdenlive 兼容候选；仅针对零入点无损画面代理，不替换通用 OTIO。",
-  "仅无音轨的 YUV420P 逐行、同画幅同 CFR 帧率硬切；不支持变速、叠化、字幕、音频或复杂效果。",
+  "仅无音轨的 YUV420P 逐行、同画幅同 CFR 帧率硬切；不支持变速、叠化、字幕（含内嵌 Closed Captions）、音频或复杂效果。",
   "代理只含已采用源区间，不能直接向区间外延长；原素材和原始 OTIO 保存在 original 中。",
   "FFV1 代理会增加空间占用和本地处理时间；每帧解码像素校验，不代表接收端已完整创作验收。",
 ] as const;
@@ -72,23 +72,38 @@ function requireVideo(probe: MediaProbe, plan: RenderPlan) {
 type RawVideo = {
   codec_type?: string; codec_name?: string; pix_fmt?: string; field_order?: string; sample_aspect_ratio?: string;
   color_range?: string; color_space?: string; color_primaries?: string; color_transfer?: string; chroma_location?: string;
-  tags?: Record<string, string>; side_data_list?: unknown[];
+  tags?: Record<string, string>; side_data_list?: unknown[]; closed_captions?: number;
 };
 type PictureDescription = { range: string; space: string; primaries: string; transfer: string; chroma: string };
 const value = (v?: string) => !v || v === "unknown" || v === "N/A" ? "unspecified" : v;
 function hasTimecodeOrRotation(tags?: Record<string, string>): boolean {
   return Object.keys(tags ?? {}).some(k => /^(timecode|rotate|rotation)$/i.test(k));
 }
-async function inspectPicture(path: string, tools: MediaTools, signal?: AbortSignal): Promise<PictureDescription> {
+const rejectClosedCaptions = () => new Error("Kdenlive 精确画面兼容包暂不支持内嵌字幕（Closed Captions）；请使用通用 OTIO 原包。");
+async function inspectPicture(path: string, tools: MediaTools, signal?: AbortSignal, scanSourceCaptions = false): Promise<PictureDescription> {
   const data = JSON.parse(await runMedia(tools.ffprobePath, [
     "-v", "error", ...LOCAL_INPUT_OPTIONS, "-show_streams", "-show_format", "-of", "json", path,
   ], signal)) as { streams?: RawVideo[]; format?: { tags?: Record<string, string> } };
   const v = data.streams?.[0];
+  if (v?.closed_captions === 1) throw rejectClosedCaptions();
   if (data.streams?.length !== 1 || v?.codec_type !== "video" || v.pix_fmt !== "yuv420p" ||
       v.field_order !== "progressive" ||
       (value(v.sample_aspect_ratio) !== "unspecified" && v.sample_aspect_ratio !== "1:1") ||
       hasTimecodeOrRotation(v.tags) || hasTimecodeOrRotation(data.format?.tags) || v.side_data_list?.length) {
     throw new Error("Kdenlive 精确画面兼容包暂不支持非 YUV420P 逐行方形像素、时间码、旋转、附加数据流或额外显示元数据。");
+  }
+  if (scanSourceCaptions) {
+    // A valid H.264 stream can carry A53 payloads only in decoded frame
+    // side data; ffprobe's stream flag may still be zero. Read line by
+    // line so a long video cannot expand into one unbounded JSON object.
+    // Ordinary encoder user-data/SEI is not the embedded-caption format.
+    await runMedia(tools.ffprobePath, [
+      "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", "v:0",
+      "-show_frames", "-show_entries", "frame=best_effort_timestamp:frame_side_data=side_data_type",
+      "-of", "compact=p=0:nk=0", path,
+    ], signal, line => {
+      if (/side_data_type=ATSC A53 Part 4 Closed Captions(?:\||$)/i.test(line)) throw rejectClosedCaptions();
+    });
   }
   return { range: value(v.color_range), space: value(v.color_space), primaries: value(v.color_primaries),
     transfer: value(v.color_transfer), chroma: value(v.chroma_location) };
@@ -240,10 +255,17 @@ export async function exportKdenliveExactVideoPackage(plan: RenderPlan, resolveM
     for (const m of original.media) createdFiles.add(join(originalRoot, m.path));
     const standard = JSON.parse(await readFile(standardPath, "utf8")) as CanonicalTimeline;
     const pictures = new Map<string, PictureDescription>();
+    const bySourcePath = new Map<string, PictureDescription>();
     for (const m of original.media) {
       requireVideo(m.probe, plan);
-      // Probe actual staged bytes from the one canonical source copy.
-      pictures.set(m.assetId, await inspectPicture(join(originalRoot, m.path), tools, signal));
+      // Probe the staged canonical copy, including frame-side CC evidence,
+      // only once per unique physical source path.
+      let picture = bySourcePath.get(m.path);
+      if (!picture) {
+        picture = await inspectPicture(join(originalRoot, m.path), tools, signal, true);
+        bySourcePath.set(m.path, picture);
+      }
+      pictures.set(m.assetId, picture);
     }
     await mkdir(join(root, "proxies")); createdDirs.push(join(root, "proxies"));
     const occurrences: ProxyOccurrence[] = [];
