@@ -38,3 +38,8 @@ Kdenlive 26.12.0 的真实标准 OTIO 音频接收诊断（run 52818673531）中
 - `original/` 由全量原始 plan 交付标准 OTIO，保留全部原源/原轨道/原片段及精确 sample/tick 范围，按哈希只复制唯一原素材一次。
 - 根 `timeline.otio` 的画面代理沿用 v2 的真实展示时长、解码像素及原始色彩验证；每个独立音轨由实际 AIVORA `renderIndependentStem` 在原包素材上生成 48kHz 双声道 float32 全工程零入点 WAV，核查原始 PCM 连续采样、stem 实际零起点/解码样本数及有序 f32 PCM SHA-256。manifest 绑定原素材 SHA、原源/时线样本范围、每个 stem 的文件与解码摘要、额外存储。
 - 接收端为整轨独立声音源，不是原片段级可编辑时间线；原素材与原裁切仍在通用原包。每条 stem 的未压缩 PCM 约 23.04 MB/分钟（另有文件头与画面代理）。保存后接收端实际混音、增益/静音操作及任意浮点导出精度仍需核验。
+
+
+### 正常配音原格式（AV v2）
+
+当实际原包含连续零起点、单流 24kHz 单声道 s16 WAV PCM（例如当前配音生成与项目导入的 `.media` 内容寻址文件）时使用 `aivora-kdenlive-exact-av-stems-v2`。保持原字节、原轨道、原 tick 和原包；音轨使用与现有正式音频 renderer 相同的先 48kHz/双声道规范化再裁切语义，绝不另写一套重采样或擅自调整片段时机。v2 记录原生 codec/rate/channel/sample count/zero PTS/time base/duration tick、规范化 48kHz 源坐标（由原持续 tick 推导的裁切域长度，沿用现有 renderer 的实际补齐规则；不冒充独立重采样器输出计数）、原 tick 和原生有理样本坐标（24kHz 半采样位置不等于原始样本索引）。整轨 stem 的实际解码样本数及有序 f32 PCM 哈希保持原有严格核验。仅含原 48kHz 双声道 PCM 时仍使用同一 AV v1 合同。其他原采样率、声道或 24kHz 非 s16 PCM 仍拒绝；不承诺 Kdenlive 对任意重采样浮点数据作位级无损导出，原片段级可编辑性仍限于通用原包。

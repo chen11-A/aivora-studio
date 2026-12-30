@@ -6,7 +6,8 @@ import { probeMedia, type MediaProbe, type MediaTools, type ResolveMedia } from 
 import { checkAbort, fingerprint, flushFile, LOCAL_INPUT_OPTIONS, publishNew, runMedia } from "../media/process";
 import { isRetimed, ticksPerFrame, type RenderPlan } from "../timeline";
 import { exportOtioPackage, verifyOtioPackage, type OtioOptions } from "./index";
-import { AV_STEM_LIMITATIONS, applyAvStemTimeline, createAvStemEvidence, requireStemPlan, type AvStemEvidence } from "./kdenlive-stem-support";
+import { AV_STEM_LIMITATIONS, AV_NORMALIZED_LIMITATIONS, applyAvStemTimeline, createAvStemEvidence, isNormalizedAvEvidence, requireStemPlan,
+  type AvStemEvidence, type StrictAvStemEvidence, type NormalizedAvStemEvidence } from "./kdenlive-stem-support";
 
 /**
  * Explicit, opt-in candidate for Kdenlive 26.12's source-offset import issue.
@@ -38,11 +39,13 @@ type ExactManifest = {
   originalTimelineSha256: string; timelineSha256: string; receivingClient: "not-tested";
   limitations: readonly string[]; originalMediaBytes: number; proxyBytes: number; occurrences: ProxyOccurrence[];
 };
-type ExactAvManifest = Omit<ExactManifest, "schema"> & { schema: "aivora-kdenlive-exact-av-stems-v1"; audio: AvStemEvidence };
+type ExactAvManifest = Omit<ExactManifest, "schema"> & ({ schema: "aivora-kdenlive-exact-av-stems-v1"; audio: StrictAvStemEvidence } |
+  { schema: "aivora-kdenlive-exact-av-stems-v2"; audio: NormalizedAvStemEvidence });
 type PackageManifest = ExactManifest | ExactAvManifest;
 type Variant = "video" | "av";
-const schemaFor = (variant: Variant) => variant === "video" ? "aivora-kdenlive-exact-video-v2" : "aivora-kdenlive-exact-av-stems-v1";
-const limitationsFor = (variant: Variant) => variant === "video" ? LIMITATIONS : AV_STEM_LIMITATIONS;
+const isAvSchema = (schema: string) => schema === "aivora-kdenlive-exact-av-stems-v1" || schema === "aivora-kdenlive-exact-av-stems-v2";
+const limitationsFor = (variant: Variant, normalized = false) => variant === "video" ? LIMITATIONS :
+  normalized ? AV_NORMALIZED_LIMITATIONS : AV_STEM_LIMITATIONS;
 type Rational = { value: number; rate: number; OTIO_SCHEMA: string };
 type TimeRange = { start_time: Rational; duration: Rational; OTIO_SCHEMA: string };
 type CanonicalClip = {
@@ -284,7 +287,7 @@ function result(root: string, m: PackageManifest): KdenliveExactVideoPackageResu
 }
 
 function avResult(root: string, m: PackageManifest): KdenliveExactAvStemPackageResult {
-  if (m.schema !== "aivora-kdenlive-exact-av-stems-v1") throw new Error("Kdenlive 整轨兼容包类型错误。");
+  if (m.schema === "aivora-kdenlive-exact-video-v2") throw new Error("Kdenlive 整轨兼容包类型错误。");
   return { ...result(root, m), stemCount: m.audio.stems.length, stemBytes: m.audio.stemBytes };
 }
 
@@ -295,8 +298,9 @@ async function verifyExactPackage(directory: string, variant: Variant, signal?: 
   if (m.schema === "aivora-kdenlive-exact-video-v1") {
     throw new Error("旧版 Kdenlive 兼容包未校验逐帧展示时长；请保留 original 原包和原素材，另行重新生成兼容包。");
   }
-  if (m.schema !== schemaFor(variant) || m.originalPackage !== "original" ||
-      m.receivingClient !== "not-tested" || canonicalJson(m.limitations) !== canonicalJson(limitationsFor(variant)) ||
+  const normalized = m.schema === "aivora-kdenlive-exact-av-stems-v2";
+  if ((variant === "video" ? m.schema !== "aivora-kdenlive-exact-video-v2" : !isAvSchema(m.schema)) || m.originalPackage !== "original" ||
+      m.receivingClient !== "not-tested" || canonicalJson(m.limitations) !== canonicalJson(limitationsFor(variant, normalized)) ||
       !Array.isArray(m.occurrences) || !digest.test(m.originalManifestSha256) || !digest.test(m.timelineSha256)) {
     throw new Error("Kdenlive 兼容交付清单格式无效。");
   }
@@ -305,8 +309,8 @@ async function verifyExactPackage(directory: string, variant: Variant, signal?: 
   const originalPath = await owned(root, "original/manifest.json");
   const original = JSON.parse(await readFile(originalPath, "utf8")) as OriginalManifest;
   requirePlan(original.plan, undefined, variant);
-  const audio = m.schema === "aivora-kdenlive-exact-av-stems-v1" ? m.audio : undefined;
-  if (variant === "av" && !audio) throw new Error("Kdenlive 整轨兼容包缺少完整音轨证据。");
+  const audio = m.schema === "aivora-kdenlive-exact-video-v2" ? undefined : m.audio;
+  if (variant === "av" && (!audio || normalized !== isNormalizedAvEvidence(audio))) throw new Error("Kdenlive 整轨兼容包缺少匹配版本的规范化音轨证据。");
   const standard = JSON.parse(await readFile(await owned(root, "original/timeline.otio"), "utf8")) as CanonicalTimeline;
   const timeline = await readFile(await owned(root, "timeline.otio"), "utf8");
   if ((await fingerprint(originalPath, signal)).sha256 !== m.originalManifestSha256 ||
@@ -418,10 +422,10 @@ async function exportExactPackage(plan: RenderPlan, resolveMedia: ResolveMedia,
     const timeline = JSON.stringify(buildExactTimeline(standard, original, occurrences, audio), null, 2) + "\n";
     const common = { originalPackage: "original" as const,
       originalManifestSha256: (await fingerprint(originalPath, signal)).sha256, originalTimelineSha256: original.timelineSha256,
-      timelineSha256: shaText(timeline), receivingClient: "not-tested" as const, limitations: limitationsFor(variant),
+      timelineSha256: shaText(timeline), receivingClient: "not-tested" as const, limitations: limitationsFor(variant, !!audio && isNormalizedAvEvidence(audio)),
       originalMediaBytes: inventoryBytes(original.media), proxyBytes: occurrences.reduce((n,p) => n + p.byteLength, 0), occurrences };
-    const manifest: PackageManifest = audio ? { schema: "aivora-kdenlive-exact-av-stems-v1", ...common, audio } :
-      { schema: "aivora-kdenlive-exact-video-v2", ...common };
+    const manifest: PackageManifest = audio ? (isNormalizedAvEvidence(audio) ? { schema: "aivora-kdenlive-exact-av-stems-v2", ...common, audio } :
+      { schema: "aivora-kdenlive-exact-av-stems-v1", ...common, audio }) : { schema: "aivora-kdenlive-exact-video-v2", ...common };
     for (const [name, data] of [["timeline.otio", timeline], ["manifest.json", JSON.stringify(manifest, null, 2) + "\n"]] as const) {
       checkAbort(signal);
       const target = join(root, name);
