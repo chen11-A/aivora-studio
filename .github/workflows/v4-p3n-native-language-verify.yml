@@ -1,0 +1,59 @@
+name: P3N guided bilingual native Electron (diagnostic only)
+on:
+  push:
+    branches: [v4-p3n-native-language-verify]
+    paths:
+      - 'scripts/v4-guided-language-smoke.mjs'
+      - '.github/workflows/v4-p3n-native-language-verify.yml'
+permissions:
+  contents: read
+jobs:
+  guided-bilingual-native:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.25.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Linux desktop/media prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg
+      - name: Windows media prerequisites
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            $env:Path += ";C:\ProgramData\chocolatey\bin"
+          }
+          ffmpeg -version
+          ffprobe -version
+      - name: Record exact diagnostic revision
+        run: git rev-parse HEAD
+      - name: v4 build
+        run: pnpm v4:build
+      - name: Linux guided bilingual native user-path smoke
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/v4-guided-language-smoke.mjs
+      - name: Windows guided bilingual native user-path smoke
+        if: runner.os == 'Windows'
+        run: node scripts/v4-guided-language-smoke.mjs
+      - name: Require actual native result, never worker-only fallback
+        run: |
+          node --input-type=module -e "import fs from 'node:fs';import assert from 'node:assert/strict';const root='artifacts/v4-smoke';const names=fs.readdirSync(root).filter(n=>n.startsWith('guided-language-native-electron-'));assert.equal(names.length,1);const result=JSON.parse(fs.readFileSync(root+'/'+names[0]+'/result.json','utf8'));assert.equal(result.ok,true);assert.equal(result.nativeWindow,true);assert.equal(result.mode,'native-electron');assert.equal(result.providerGeneration,false);console.log(JSON.stringify(result));"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p3n-guided-native-${{ runner.os }}
+          path: artifacts/v4-smoke/guided-language-native-electron-*/
+          if-no-files-found: warn
