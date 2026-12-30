@@ -11,7 +11,7 @@ permissions:
 jobs:
   native_receiver_24:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Record environment and prepare evidence
@@ -29,8 +29,58 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install hosted display and media diagnostics
         run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0 libegl1 mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/f11-audio-evidence"
+          packages=(xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0 libegl1 mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils)
+          apt_net=(-o Acquire::Retries=1 -o Acquire::http::Timeout=45 -o Acquire::https::Timeout=45)
+          # Run 52811926899 exhausted its 35min job while downloading the
+          # 27.4MB English speech-model recommendation, not a runtime library.
+          # Ubuntu Noble libpocketsphinx3 lists pocketsphinx-en-us as Recommends;
+          # libva2 recommends HW acceleration drivers; imagemagick-6.q16 recommends
+          # Ghostscript/extra format plugins, not needed for X11 PNG screenshots.
+          # Keep the exact same explicitly requested runtime packages and all
+          # dependency checks, codecs, GLX and native PulseAudio preflights.
+          run_logged() {
+            local step="$1" logfile="$2"
+            shift 2
+            set +e
+            "$@" 2>&1 | tee "$evidence/$logfile"
+            local statuses=("${PIPESTATUS[@]}")
+            set -e
+            printf '%s_command=%s %s_tee=%s\n' "$step" "${statuses[0]}" "$step" "${statuses[1]}" | tee -a "$evidence/apt-exits.txt"
+            if [ "${statuses[0]}" -ne 0 ] || [ "${statuses[1]}" -ne 0 ]; then
+              printf 'Hosted setup failed at %s (command=%s tee=%s; GNU timeout=124, no retry workflow).\n' "$step" "${statuses[0]}" "${statuses[1]}" >&2
+              exit 1
+            fi
+          }
+          run_logged apt_update apt-update.log sudo timeout --kill-after=20s 3m apt-get "${apt_net[@]}" update
+          # Compare dependency resolution without downloading either plan.
+          run_logged apt_default_sim apt-default-plan.log sudo timeout --kill-after=10s 90s apt-get -s install "${packages[@]}"
+          run_logged apt_required_sim apt-required-plan.log sudo timeout --kill-after=10s 90s apt-get -s --no-install-recommends install "${packages[@]}"
+          awk '$1=="Inst"{print $2}' "$evidence/apt-default-plan.log" | sort -u > "$evidence/apt-default-packages.txt"
+          awk '$1=="Inst"{print $2}' "$evidence/apt-required-plan.log" | sort -u > "$evidence/apt-required-packages.txt"
+          comm -23 "$evidence/apt-default-packages.txt" "$evidence/apt-required-packages.txt" | tee "$evidence/apt-omitted-recommendations.txt"
+          wc -l "$evidence"/apt-{default,required}-packages.txt
+          # 30min total setup-install bound within a 50min job. A per-download
+          # inactivity bound + one apt retry is finite; never continue with a partially installed plan.
+          run_logged apt_install apt-install.log sudo timeout --kill-after=20s 30m apt-get "${apt_net[@]}" --no-install-recommends -y install "${packages[@]}"
+          dpkg-query -W -f='${binary:Package}\t${db:Status-Abbrev}\t${Version}\n' "${packages[@]}" | tee "$evidence/required-runtime-packages.txt"
+          test "$(wc -l < "$evidence/required-runtime-packages.txt")" -eq "${#packages[@]}"
+          awk '$2!="ii"{print "Required package not fully installed:",$0;bad=1} END{exit bad}' "$evidence/required-runtime-packages.txt"
+          for tool in Xvfb xvfb-run xauth xdotool openbox dbus-run-session ffmpeg ffprobe import glxinfo pulseaudio pactl pacat; do
+            command -v "$tool" || { echo "Missing runtime executable: $tool" >&2; exit 1; }
+          done | tee "$evidence/runtime-executables.txt"
+          /usr/bin/python3 -c 'import importlib.util; assert importlib.util.find_spec("pyatspi") is not None'
+          ffmpeg -version | tee "$evidence/host-ffmpeg-version.txt"
+          ffprobe -version | tee "$evidence/host-ffprobe-version.txt"
+          ffmpeg -hide_banner -encoders > "$evidence/host-ffmpeg-encoders.txt" 2>&1
+          ffmpeg -hide_banner -decoders > "$evidence/host-ffmpeg-decoders.txt" 2>&1
+          for codec in libx264 pcm_s16le ffv1 flac; do
+            awk -v c="$codec" '$2==c{found=1} END{if(!found)print "Missing required encoder",c > "/dev/stderr";exit !found}' "$evidence/host-ffmpeg-encoders.txt"
+          done
+          for codec in h264 pcm_s16le ffv1 flac; do
+            awk -v c="$codec" '$2==c{found=1} END{if(!found)print "Missing required decoder",c > "/dev/stderr";exit !found}' "$evidence/host-ffmpeg-decoders.txt"
+          done
           # Real OpenGL and a local SDL audio consumer are required by
           # Kdenlive v26.12.0 src/monitor/{videowidget,openglvideowidget}.cpp.
           # The previous run 52797489093 reached its two genuine preview-error
@@ -161,7 +211,7 @@ jobs:
         if: failure()
         run: |
           cd "$RUNNER_TEMP/f11-audio-evidence"
-          for name in glxinfo.txt pulse-info.txt pulse-sinks.txt pulseaudio.log version.log summary.json A-aligned/result.json B-sample-exact-off-frame/result.json A-aligned/native-render.log B-sample-exact-off-frame/native-render.log; do
+          for name in apt-exits.txt apt-omitted-recommendations.txt apt-update.log apt-install.log glxinfo.txt pulse-info.txt pulse-sinks.txt pulseaudio.log version.log summary.json A-aligned/result.json B-sample-exact-off-frame/result.json A-aligned/native-render.log B-sample-exact-off-frame/native-render.log; do
             if [ -f "$name" ]; then
               echo "=== $name ==="
               tail -n 100 "$name"
