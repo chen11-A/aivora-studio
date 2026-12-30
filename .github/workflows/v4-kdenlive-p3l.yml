@@ -30,7 +30,12 @@ jobs:
       - name: Install hosted display and media diagnostics
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0 libegl1
+          sudo apt-get install -y xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0 libegl1 mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils
+          # Real OpenGL and a local SDL audio consumer are required by
+          # Kdenlive v26.12.0 src/monitor/{videowidget,openglvideowidget}.cpp.
+          # The previous run 52797489093 reached its two genuine preview-error
+          # dialogs with SDL PulseAudio initialization failing.
+          dpkg-query -W mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils | tee "$RUNNER_TEMP/kdenlive-evidence/preview-runtime-packages.txt"
           # Run 52796959150 confirmed libOpenGL was resolved; the next actual
           # loader error was libEGL.so.1. Ubuntu Noble's libegl1 supplies it:
           # https://packages.ubuntu.com/noble/amd64/libegl1/filelist
@@ -99,23 +104,56 @@ jobs:
       - name: Native GUI import, save, reopen and exact frame-ID render
         run: |
           set -euo pipefail
-          export QT_QPA_PLATFORM=xcb QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1 LIBGL_ALWAYS_SOFTWARE=1 QT_QUICK_BACKEND=software
+          export QT_QPA_PLATFORM=xcb QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1 LIBGL_ALWAYS_SOFTWARE=1 QSG_INFO=1
+          # Qt Quick raster adaptation does not expose the OpenGLContextResource
+          # used by Kdenlive. Mesa software GL still supplies a real GL context.
+          unset QT_QUICK_BACKEND
           export LANG=C.UTF-8 LC_ALL=C.UTF-8
           export HOME="$RUNNER_TEMP/kdenlive-home" XDG_CONFIG_HOME="$RUNNER_TEMP/kdenlive-config" XDG_CACHE_HOME="$RUNNER_TEMP/kdenlive-cache" XDG_DATA_HOME="$RUNNER_TEMP/kdenlive-data" XDG_RUNTIME_DIR="$RUNNER_TEMP/kdenlive-runtime"
           mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash -c '
+          export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse-receiver-native"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24 +extension GLX' bash -c '
             set -euo pipefail
             openbox --sm-disable > "$RUNNER_TEMP/kdenlive-evidence/window-manager.log" 2>&1 &
             wm=$!
             trap "kill $wm 2>/dev/null || true" EXIT
+            # glxinfo creates an actual GLX context. Do not continue with a
+            # raster-only Qt UI, an absent GLX extension, or an unknown renderer.
+            glxinfo -B 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/glxinfo.txt"
+            grep -E "direct rendering: Yes" "$RUNNER_TEMP/kdenlive-evidence/glxinfo.txt"
+            grep -Ei "OpenGL renderer string:.*(llvmpipe|softpipe)" "$RUNNER_TEMP/kdenlive-evidence/glxinfo.txt"
+            # Only this isolated user/session socket; no TCP or system service
+            # is exposed. A real SDL PulseAudio connection is required even
+            # for the video-only fixture. The actual native audio consumer
+            # must still start; we do not fake success or dismiss errors.
+            pulseaudio --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disable-shm=yes --log-target=stderr -n \
+              -L "module-native-protocol-unix socket=$XDG_RUNTIME_DIR/pulse-receiver-native" \
+              -L "module-null-sink sink_name=aivora_receiver_test" \
+              > "$RUNNER_TEMP/kdenlive-evidence/pulseaudio.log" 2>&1 &
+            pa=$!
+            trap "kill $pa $wm 2>/dev/null || true" EXIT
+            for attempt in $(seq 1 40); do
+              if pactl info > "$RUNNER_TEMP/kdenlive-evidence/pulse-info.txt" 2>&1; then break; fi
+              kill -0 "$pa"
+              sleep 0.25
+            done
+            pactl set-default-sink aivora_receiver_test
+            pactl info | tee "$RUNNER_TEMP/kdenlive-evidence/pulse-info.txt"
+            pactl list short sinks | tee "$RUNNER_TEMP/kdenlive-evidence/pulse-sinks.txt"
+            grep -E "Default Sink: aivora_receiver_test" "$RUNNER_TEMP/kdenlive-evidence/pulse-info.txt"
+            grep -E "[[:space:]]aivora_receiver_test[[:space:]]" "$RUNNER_TEMP/kdenlive-evidence/pulse-sinks.txt"
+            # Write exactly 0.25 s of synthetic zero PCM to the test sink to
+            # prove the local native-protocol audio stream can actually play.
+            head -c 48000 /dev/zero | timeout 10 pacat --playback --raw --format=s16le --rate=48000 --channels=2 --device=aivora_receiver_test
+            echo "PulseAudio test sink accepted 0.25 s PCM."
             /usr/bin/python3 scripts/v4-kdenlive-p3l.py "$RUNNER_TEMP/squashfs-root/AppRun" "$RUNNER_TEMP/kdenlive-evidence"
           ' 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/receiver-console.log"
       - name: Show actual receiver stderr/stdout on failure
         if: failure()
         run: |
           cd "$RUNNER_TEMP/kdenlive-evidence"
-          for name in version.log gui.log reopen.log native-render.log result.json; do
+          for name in glxinfo.txt pulse-info.txt pulse-sinks.txt pulseaudio.log version.log gui.log reopen.log native-render.log result.json; do
             if [ -f "$name" ]; then
               echo "=== $name ==="
               tail -n 100 "$name"

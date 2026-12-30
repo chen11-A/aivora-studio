@@ -27,6 +27,10 @@ stage = "initialization"
 process = None
 
 
+class NativeUiError(Exception):
+    """A real error dialog must not be clicked away or mistaken for readiness."""
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -50,6 +54,10 @@ def wait(description, probe, timeout=40):
         if process is not None and process.poll() is not None:
             raise RuntimeError(f"Kdenlive exited {process.returncode} while waiting for {description}")
         try:
+            if process is not None:
+                root = app()
+                if root is not None:
+                    reject_native_errors(root)
             result = probe()
             if result is not None and result is not False:
                 return result
@@ -94,6 +102,30 @@ def unique(root, predicate):
     return nodes[0] if len(nodes) == 1 else None
 
 
+def reject_native_errors(root):
+    # Exact v26.12.0 artifact 18261180388 had two actual Error — Kdenlive
+    # dialogs, even though the underlying File menu still reported showing.
+    errors = visible(root, lambda n: n.getRoleName() in ("dialog", "alert") and
+                     ("error" in label(n) or "could not create" in label(n)))
+    if errors:
+        details = []
+        for dialog in errors:
+            details.extend(n.name for n in walk(dialog)
+                           if n.name and state(n, pyatspi.STATE_SHOWING))
+        raise NativeUiError("Native error dialog: " + " | ".join(details))
+
+
+def preview_gl_ready(log_path):
+    if not log_path.is_file():
+        return False
+    lines = log_path.read_text(errors="replace").splitlines()
+    # Kdenlive's real OpenGLVideoWidget::initialize calls glGetString.
+    # A Qt software raster scene graph is not sufficient evidence.
+    return any("OpenGL renderer" in line and
+               re.search(r"llvmpipe|softpipe", line, flags=re.IGNORECASE)
+               for line in lines)
+
+
 def click(node):
     # Actual accessible component geometry, not assumed screen coordinates.
     rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
@@ -119,7 +151,8 @@ def diagnostics():
 
 
 def find_file_menu():
-    return unique(app(), lambda n: label(n) == "file" and n.getRoleName() == "menu") if app() else None
+    return unique(app(), lambda n: label(n) == "file" and n.getRoleName() == "menu item"
+                  and state(n, pyatspi.STATE_ENABLED)) if app() else None
 
 
 def open_menu(item):
@@ -279,7 +312,7 @@ def diagnostic_errors(errors, name, check):
         print(name, "FAIL", err, flush=True)
 
 
-progress = {"status": "started", "native_gui_import": False, "native_gui_save": False,
+progress = {"status": "started", "native_gui_preview_ready": False, "native_gui_import": False, "native_gui_save": False,
             "native_gui_reopen": False, "native_render_decoded": False, "audio": "not tested",
             "mixed_rate": "not tested", "source_timecode": "not tested"}
 def checkpoint():
@@ -309,6 +342,10 @@ try:
         process = subprocess.Popen([str(appimage), "--no-welcome", "--config", "receiver-kdenliverc"], stdout=log, stderr=subprocess.STDOUT)
         wait("Kdenlive AT-SPI registration", app, timeout=70)
         wait("main window File menu", find_file_menu, timeout=60)
+        stage = "launch/actual OpenGL preview"
+        wait("Kdenlive monitor OpenGL software-driver renderer", lambda: preview_gl_ready(evidence / "gui.log"), timeout=60)
+        progress["native_gui_preview_ready"] = True
+        checkpoint()
         screenshot("before-import")
         stage = "native GUI File > OpenTimelineIO Import"
         open_menu("opentimelineio import")
@@ -344,6 +381,7 @@ try:
         process = subprocess.Popen([str(appimage), "--no-welcome", "--config", "receiver-kdenliverc", str(project)], stdout=log, stderr=subprocess.STDOUT)
         wait("Kdenlive reopened AT-SPI registration", app, timeout=70)
         wait("reopened main File menu", find_file_menu, timeout=60)
+        wait("reopened real monitor OpenGL renderer", lambda: preview_gl_ready(evidence / "reopen.log"), timeout=60)
         wait("reopened native project titled received", lambda: unique(app(), lambda n: n.getRoleName() == "frame" and "received" in label(n)), timeout=60)
         time.sleep(2)
         wait("no modal on reopened native project", no_import_modal, timeout=60)
