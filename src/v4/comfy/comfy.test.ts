@@ -122,7 +122,7 @@ async function route(req:IncomingMessage,res:ServerResponse){
 beforeEach(async()=>{
   dir=mkdtempSync(join(tmpdir(),"aivora-comfy-test-"));ledger=new ComfyLedger(join(dir,"jobs.sqlite"));
   generate(["-f","lavfi","-i","color=c=red:s=64x64","-frames:v","1","-c:v","png","-threads","1",join(dir,"ref.png")]);
-  generate(["-f","lavfi","-i","testsrc2=s=64x64:r=24:d=1.0833333","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"control.mp4")]);
+  generate(["-f","lavfi","-i","testsrc2=s=64x64:r=24","-frames:v","25","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"control.mp4")]);
   png=readFileSync(join(dir,"ref.png"));mp4=readFileSync(join(dir,"control.mp4"));
   objects=structuredClone(metadata);received=new Map();calls=[];submitted=null;native=null;completed=false;cancelled=false;loseResponse=false;wrongPath=false;corruptUpload=false;hang=false;redirect=false;alterHistory=false;
   server=createServer((req,res)=>{void route(req,res).catch(()=>{res.destroy();});});
@@ -173,6 +173,40 @@ describe("actual local HTTP ComfyUI contract, synthetic server and real media fi
     expect(()=>prepareComfyJob(instance,target,"bad",unknown,bindings(),"14")).toThrow("未审核");
     expect(calls.every(x=>x.startsWith("GET"))).toBe(true);
   });
+  it("preflights actual guide clock and full frame coverage before any upload, reserve or prompt",async()=>{
+    const cases=[
+      {frames:192,rate:24,length:81,fps:16,error:"截断或补帧"},
+      {frames:65,rate:16,length:81,fps:16,error:"截断或补帧"},
+      {frames:81,rate:24,length:81,fps:16,error:"帧率"},
+      {frames:80,rate:16,length:80,fps:16,error:"4n+1"},
+    ];
+    for(const [i,c] of cases.entries()){
+      const path=join(dir,`timing-${i}.mp4`);
+      generate(["-f","lavfi","-i",`testsrc2=s=64x64:r=${c.rate}`,"-frames:v",String(c.frames),"-c:v","libx264","-threads","1","-pix_fmt","yuv420p",path]);
+      mp4=readFileSync(path);
+      const graph=graphVideo();graph["9"]!.inputs.length=c.length;graph["13"]!.inputs.fps=c.fps;
+      const job=prepareComfyJob(instance,target,`timing-${i}`,graph,bindings(),"14");
+      await expect(submitComfyJob(job,deps(job,{resolveAsset:id=>id==="control"?path:join(dir,"ref.png")}))).rejects.toThrow(c.error);
+      expect(ledger.find(job.id)).toBeUndefined();
+    }
+    const path=join(dir,"aligned.mp4");
+    generate(["-f","lavfi","-i","testsrc2=s=64x64:r=16","-frames:v","81","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",path]);
+    mp4=readFileSync(path);
+    const graph=graphVideo();graph["9"]!.inputs.length=81;graph["13"]!.inputs.fps=["7",2];
+    const aligned=()=>prepareComfyJob(instance,target,crypto.randomUUID(),graph,bindings(),"14");
+    const overrides={resolveAsset:(id:string)=>id==="control"?path:join(dir,"ref.png")};
+    graph["9"]!.inputs.batch_size=2;
+    const multi=aligned();await expect(submitComfyJob(multi,deps(multi,overrides))).rejects.toThrow("单批次");
+    graph["9"]!.inputs.batch_size=1;graph["11"]!.inputs.trim_amount=0;
+    const wrongTrim=aligned();await expect(submitComfyJob(wrongTrim,deps(wrongTrim,overrides))).rejects.toThrow("参考 latent");
+    expect(calls.every(c=>c.startsWith("GET"))).toBe(true);
+    expect(received.size).toBe(0);expect(ledger.find(multi.id)).toBeUndefined();expect(ledger.find(wrongTrim.id)).toBeUndefined();
+    graph["11"]!.inputs.trim_amount=["9",3];
+    const valid=aligned();expect((await submitComfyJob(valid,deps(valid,overrides))).kind).toBe("pending");
+    expect(received.get(String(submitted!["6"]!.inputs.file))).toEqual(mp4);
+    expect(submitted!["9"]!.inputs.length).toBe(81);expect(submitted!["13"]!.inputs.fps).toEqual(["7",2]);
+    expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(1);
+  },30000);
   it("uploads true control MP4 and reference PNG independently, verifies stored bytes and submits one native prompt; recover after reopen",async()=>{
     const job=videoJob();expect(validateComfyWorkflow(job,objects)["9"]?.inputs.control_video).toEqual(["7",0]);
     const start=await submitComfyJob(job,deps(job));expect(start.kind).toBe("pending");
@@ -278,6 +312,10 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
      cameras:[{id:"cam",name:"cam",fov:50,keyframes:[{tick:0,position:[0,3,8],target:[0,.8,0]}]}],landmarks:[]};
    edit({type:"setSceneStage",stage,bindings:[{clipId:"clip",shotId:"shot",assetId:picture.id,sceneId:"s",cameraId:"cam",sourceInTick:0,sourceOutTick:duration,performanceInTick:0,performanceOutTick:duration}]});
    const input={shotId:"shot",referenceSlots:[{candidateId:"reference",nodeId:"8"}],workflow:graphVideo(),outputNodeId:"14",guide:{nodeId:"6",range:{startFrame:0,endFrame:frames},width:64,height:64}};
+   const invalid=graphVideo();invalid["9"]!.inputs.length=21;
+   const assetCount=repo.snapshot().assets.length;
+   await expect(prepareShotComfy(repo,instance,{...input,workflow:invalid},tools)).rejects.toThrow("截断或补帧");
+   expect(repo.snapshot().assets).toHaveLength(assetCount);expect(calls).toEqual([]);
    const job=await prepareShotComfy(repo,instance,input,tools);
    const dep=():ShotComfyDependencies=>({ledger,currentInstance:()=>instance,mediaTools:tools,timeoutMs:3000,approvedJobId:job.id});
    await expect(dispatchShotComfy(repo,job,{...dep(),approvedJobId:null})).rejects.toThrow("批准");expect(calls).toEqual([]);
@@ -286,8 +324,13 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
    expect(received.get(String(submitted!["6"]!.inputs.file))).toEqual(readFileSync(repo.resolveAssetPath(guide.assetId)));
    expect(received.get(String(submitted!["8"]!.inputs.image))).toEqual(png);
    expect(guide.sha256).not.toBe(picture.sha256);expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(1);
+   // A one-frame-too-long actual return was previously inside the duration tolerance.
+   generate(["-f","lavfi","-i","color=c=green:s=64x64:r=24","-frames:v","26","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"wrong-return.mp4")]);
+   mp4=readFileSync(join(dir,"wrong-return.mp4"));completed=true;
+   expect((await recoverShotComfy(repo,job.id,dep())).kind).toBe("unknown");
+   expect(ledger.find(job.id)?.state).toBe("accepted");expect(repo.snapshot().production.takes).toHaveLength(1);
    // Distinct actual output MP4, intentionally block first import at the content-addressed destination.
-   generate(["-f","lavfi","-i","color=c=blue:s=64x64:r=24:d=1.0833333","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"return.mp4")]);
+   generate(["-f","lavfi","-i","color=c=blue:s=64x64:r=24","-frames:v","25","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,"return.mp4")]);
    mp4=readFileSync(join(dir,"return.mp4"));
    const dest=join(project,"media",sha256(mp4)+".media");writeFileSync(dest,"conflicting fixture");
    completed=true;

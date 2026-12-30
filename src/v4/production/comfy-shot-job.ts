@@ -11,7 +11,7 @@ import { exportStageGuide,stageGuideBasis,type StageGuideRange,type StageGuideOp
 import { importMedia,type MediaTools } from "../media";
 import { prepareComfyJob,submitComfyJob,pollComfyJob,cancelComfyJob,type PreparedComfyJob,type ComfyBinding,type ComfyJobDependencies,
  type ComfyJobResult,type TrustedComfyInstance } from "../comfy";
-import { sha256 } from "../comfy/workflow";
+import { sha256,validateControlVideoTiming } from "../comfy/workflow";
 import { loopback } from "../comfy/network";
 import { inspectComfyCancellation } from "../comfy/jobs";
 import type { ShotJobRequest,ShotTake } from "./types";
@@ -91,6 +91,7 @@ export async function prepareShotComfy(repo:Repo,instance:TrustedComfyInstance,i
    const output=join(temp,"guide");
    const guide=await exportStageGuide(snapshot.stage,renderPlan,range,output,tools,options,signal);
    if(guide.frames.some(f=>f.shotId!==shot.id)||guide.durationTick!==shot.durationTick)throw Error("指导片包含其他镜头或时间范围。");
+   validateControlVideoTiming(input.workflow,input.outputNodeId,nodeId,guide);
    const imported=await importMedia(join(output,"control.mp4"),repo.projectDir,tools,signal);
    if(imported.sha256!==guide.files.control.sha256||imported.kind!=="video"||imported.durationTick!==guide.durationTick)throw Error("实际指导片摘要/时间不符。");
    const currentSnapshot=repo.snapshot();
@@ -130,6 +131,8 @@ async function persist(repo:Repo,job:PreparedComfyJob,basis:Basis,result:Extract
  const video=candidate.probe.video;
  if(candidate.mimeType!=="video/mp4"||!video||sha256(candidate.bytes)!==candidate.sha256||
    Math.abs(candidate.probe.durationTick-basis.durationTick)>ticksPerFrame(video.frameRate))throw Error("Worker 实际回片类型、摘要或时长不符。");
+ if(basis.guide&&(video.frameCount!==basis.guide.range.endFrame-basis.guide.range.startFrame||
+   candidate.probe.durationTick!==basis.durationTick||video.startTick!==0))throw Error("Worker 实际回片的控制片帧数、帧率或起点不符。");
  const temp=await mkdtemp(join(tmpdir(),"aivora-comfy-output-"));
  try{
   const path=join(temp,"worker-return.mp4");await writeFile(path,candidate.bytes,{flag:"wx",signal:deps.signal});
