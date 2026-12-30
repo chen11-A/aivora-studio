@@ -3,9 +3,8 @@ on:
   push:
     branches: [v4-f11-kdenlive-exact-video]
     paths:
-      - '.github/workflows/v4-kdenlive-exact-candidate.yml'
       - 'scripts/v4-kdenlive-exact-candidate.py'
-      - 'src/v4/delivery/**'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -64,6 +63,7 @@ jobs:
           PY
       - name: Full existing code regression (no native fixture emission)
         run: |
+          set -euo pipefail
           pnpm test 2>&1 | tee "$RUNNER_TEMP/kdenlive-evidence/all-tests.log"
       - name: Download and verify exact official portable receiver
         run: |

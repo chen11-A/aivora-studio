@@ -1,0 +1,117 @@
+name: F11 candidate baseline regression — identical host A/B
+on:
+  push:
+    branches: [v4-f11-kdenlive-exact-video]
+    paths:
+      - '.github/workflows/v4-kdenlive-exact-regression.yml'
+      - 'src/v4/delivery/**'
+permissions:
+  contents: read
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+      - uses: actions/checkout@v4
+        with:
+          ref: 94513fd34dec243fe699ede63151d2c74925f168
+          path: p3n-baseline
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.25.0"
+          package_json_file: candidate/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: pnpm
+          cache-dependency-path: candidate/pnpm-lock.yaml
+      - name: Exact receiver and P3N regression host metadata
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/f11-regression-evidence"
+          sudo apt-get update
+          sudo apt-get install -y xvfb ffmpeg
+          (
+            cat /etc/os-release
+            command -v ffmpeg ffprobe
+            ffmpeg -version
+            ffprobe -version
+            dpkg-query -W ffmpeg
+            git -C candidate rev-parse HEAD
+            git -C p3n-baseline rev-parse HEAD
+          ) > "$RUNNER_TEMP/f11-regression-evidence/environment.txt"
+          cat "$RUNNER_TEMP/f11-regression-evidence/environment.txt"
+          diff -qr p3n-baseline/src/v4/observations candidate/src/v4/observations
+          sha256sum p3n-baseline/src/v4/observations/observations.test.ts candidate/src/v4/observations/observations.test.ts
+      - name: Both checkouts use the same Node, pnpm and media tools
+        run: |
+          (cd p3n-baseline && pnpm install --frozen-lockfile)
+          (cd candidate && pnpm install --frozen-lockfile)
+      - name: Candidate type and lint gate
+        run: |
+          cd candidate
+          pnpm v4:typecheck
+          pnpm exec eslint src/v4/delivery
+      - name: Record original observation fixture's actual decoded pixels and timestamps
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/f11-regression-evidence"
+          # Unchanged fixture construction from observations.test.ts.
+          ffmpeg -hide_banner -loglevel error \
+            -f lavfi -i 'color=c=red:s=160x90:r=10:d=0.3' \
+            -f lavfi -i 'color=c=green:s=160x90:r=10:d=0.3' \
+            -f lavfi -i 'color=c=blue:s=160x90:r=10:d=0.3' \
+            -f lavfi -i 'sine=frequency=700:sample_rate=48000:duration=0.8999999999999999' \
+            -filter_complex '[0:v][1:v][2:v]concat=n=3:v=1:a=0,setsar=1,setpts=PTS+0.2/TB[v]' \
+            -map '[v]' -map '3:a' -c:v libx264 -threads 1 -pix_fmt yuv420p -c:a aac "$evidence/observation-fixture.mp4"
+          ffprobe -v error -select_streams v:0 -show_frames -show_entries frame=best_effort_timestamp,best_effort_timestamp_time -of json "$evidence/observation-fixture.mp4" > "$evidence/fixture-pts.json"
+          ffmpeg -v error -i "$evidence/observation-fixture.mp4" -map 0:v:0 -vf 'scale=1:1,format=rgb24' -fps_mode passthrough -f rawvideo -threads 1 "$evidence/fixture.rgb"
+          python3 - "$evidence" <<'PY'
+          from pathlib import Path
+          import json, sys
+          p=Path(sys.argv[1])
+          raw=(p/"fixture.rgb").read_bytes()
+          assert len(raw)%3==0
+          ids=[list(raw[i:i+3]) for i in range(0,len(raw),3)]
+          (p/"fixture-rgb.json").write_text(json.dumps(ids,indent=2))
+          print("Actual original fixture frame RGB:",ids)
+          PY
+      - name: Same-host targeted P3N versus candidate and genuine full candidate gate
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/f11-regression-evidence"
+          # Collect all four outcomes, preserving the real command status
+          # instead of accidentally accepting tee's exit code.
+          set +e
+          (cd p3n-baseline && pnpm exec vitest run src/v4/observations/observations.test.ts) 2>&1 | tee "$evidence/p3n-observations.log"
+          base=("${PIPESTATUS[@]}")
+          (cd candidate && pnpm exec vitest run src/v4/observations/observations.test.ts) 2>&1 | tee "$evidence/candidate-observations.log"
+          targeted=("${PIPESTATUS[@]}")
+          (cd candidate && pnpm exec vitest run src/v4/delivery) 2>&1 | tee "$evidence/candidate-delivery.log"
+          delivery=("${PIPESTATUS[@]}")
+          (cd candidate && pnpm test) 2>&1 | tee "$evidence/candidate-full.log"
+          full=("${PIPESTATUS[@]}")
+          set -e
+          printf 'baseline_test=%s baseline_tee=%s candidate_targeted=%s candidate_tee=%s delivery=%s delivery_tee=%s candidate_full=%s full_tee=%s\n' "${base[0]}" "${base[1]}" "${targeted[0]}" "${targeted[1]}" "${delivery[0]}" "${delivery[1]}" "${full[0]}" "${full[1]}" | tee "$evidence/actual-exits.txt"
+          test "${base[0]}" -eq 0
+          test "${base[1]}" -eq 0
+          test "${targeted[0]}" -eq 0
+          test "${targeted[1]}" -eq 0
+          test "${delivery[0]}" -eq 0
+          test "${delivery[1]}" -eq 0
+          test "${full[0]}" -eq 0
+          test "${full[1]}" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: f11-regression-${{ matrix.os }}
+          path: ${{ runner.temp }}/f11-regression-evidence/
+          if-no-files-found: warn
+          retention-days: 7
