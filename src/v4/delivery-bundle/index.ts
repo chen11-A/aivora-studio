@@ -6,6 +6,7 @@ import { checkAbort, fingerprint, flushFile, LOCAL_INPUT_OPTIONS, runMedia } fro
 import { compileSubtitles, compileVoiceTracks, exportAss, exportSrt, parseAss, parseSrt } from "../subtitles";
 import { compileDialogueDucking, ticksPerFrame, type RenderPlan } from "../timeline";
 import type { OverlayPlan } from "../overlay/domain";
+import type {LanguagePictureReview} from "../production/language-picture";
 import {
   digest, ordinal, validateManifest, validateRequest, type BundleBody, type DeliveryBundleManifest,
   type DeliveryBundleRequest, type FileEvidence, type LanguageEvidence, type PictureEvidence, type PictureBasisEvidence, type SourceEvidence, type VideoFormat,
@@ -24,6 +25,40 @@ async function decodedPictureHash(path: string, tools: MediaTools, signal?: Abor
   const actual = /^SHA256=([a-f0-9]{64})\s*$/i.exec(result.trim());
   if (!actual) throw new Error("无法计算实际解码画面摘要。");
   return actual[1]!.toLowerCase();
+}
+/** Compare actual decoded source-window pictures. A copy/remux with new audio
+ * is not a distinct picture. Different pixels are NOT evidence of lip sync. */
+async function verifyManualPicture(review:LanguagePictureReview,plan:RenderPlan,local:ResolveMedia,tools:MediaTools,signal?:AbortSignal){
+  const inspect=async(r:LanguagePictureReview["original"])=>{
+    const path=await local(r.assetId),probe=await probeMedia(path,tools,signal,{requireUniformVideoDimensions:true});
+    const v=probe.video;if(!v||v.startTick!==0||ticksPerFrame(v.frameRate)!==ticksPerFrame(plan.frameRate)||r.sourceInTick%ticksPerFrame(v.frameRate)||r.sourceOutTick%ticksPerFrame(v.frameRate)||r.sourceOutTick>probe.durationTick)throw Error("语种回片必须使用与当前剪辑相同的实际帧率、完整源帧及零起始时间戳。");
+    // Coded dimensions alone are insufficient. The production renderer fits
+    // display aspect (DAR) and may autorotate; eligibility is deliberately
+    // limited to real square pixels without rotation/reflection matrices.
+    let frames=0,streams=0;
+    await runMedia(tools.ffprobePath,["-v","error",...LOCAL_INPUT_OPTIONS,"-select_streams",String(v.streamIndex),"-show_frames","-show_streams",
+      "-show_entries","frame=sample_aspect_ratio:frame_side_data=side_data_type,rotation:stream=sample_aspect_ratio:stream_tags=rotate:stream_side_data=side_data_type,rotation",
+      "-of","compact=p=1:nk=0",path],signal,line=>{
+      if(/side_data_type=Display Matrix(?:\||$)/i.test(line)||/(?:^|[|:])(?:rotation|rotate)=/i.test(line))throw Error("语种回片不支持显示旋转、翻转或显示矩阵。");
+      if(line.startsWith("frame|")){frames++;if(!/(?:^|\|)sample_aspect_ratio=1:1(?:\||$)/.test(line))throw Error("语种回片只支持实际逐帧方形像素（SAR 1:1）。");}
+      if(line.startsWith("stream|")){streams++;if(!/(?:^|\|)sample_aspect_ratio=1:1(?:\||$)/.test(line))throw Error("语种回片只支持方形像素视频流（SAR 1:1）。");}
+    });
+    if(frames!==v.frameCount||streams!==1)throw Error("语种回片实际显示几何依据不完整。");
+    return {path,probe,v,range:r};
+  };
+  // Sequential reads ensure cancellation or a rejection has no sibling
+  // FFmpeg process left holding a private staged file during cleanup.
+  const original=await inspect(review.original),candidate=await inspect(review.candidate);
+  if(original.v.width!==candidate.v.width||original.v.height!==candidate.v.height||review.candidate.sourceInTick!==0||review.candidate.sourceOutTick!==candidate.probe.durationTick)throw Error("语种回片真实尺寸或完整帧数不一致。");
+  const hashWindow=async({path,v,range}:Awaited<ReturnType<typeof inspect>>)=>{
+    const step=ticksPerFrame(v.frameRate),start=range.sourceInTick/step,end=range.sourceOutTick/step;
+    const result=await runMedia(tools.ffmpegPath,["-hide_banner","-loglevel","error","-nostdin",...LOCAL_INPUT_OPTIONS,"-i",path,"-map",`0:${v.streamIndex}`,"-an","-sn","-dn","-vf",`trim=start_frame=${start}:end_frame=${end}`,"-c:v","rawvideo","-pix_fmt","yuv420p","-threads","1","-fps_mode","passthrough","-f","hash","-hash","sha256","pipe:1"],signal);
+    const hash=/^SHA256=([a-f0-9]{64})\s*$/i.exec(result.trim())?.[1]?.toLowerCase();
+    if(!hash)throw Error("无法核实语种回片的实际解码画面。");return hash;
+  };
+  const originalDecodedSha256=await hashWindow(original),candidateDecodedSha256=await hashWindow(candidate);
+  if(originalDecodedSha256===candidateDecodedSha256)throw Error("回片与原窗口解码画面完全相同；仅换音频不是语种画面回片。");
+  return {...review,originalDecodedSha256,candidateDecodedSha256};
 }
 async function checkVideo(path: string, format: VideoFormat, audioSamples: number | null, tools: MediaTools, signal?: AbortSignal) {
   const probe = await probeMedia(path, tools, signal), v = probe.video;
@@ -99,7 +134,7 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
   try {
     await mkdir(filesRoot);
     const inventory = new Map(request.assets.map(asset => [asset.id, asset]));
-    const requestedIds = [...new Set(request.variants.flatMap(v => [...v.plan.videoSpans, ...v.plan.audioSpans, ...(v.overlay?.clips??[])].map(span => span.assetId)))];
+    const requestedIds = [...new Set(request.variants.flatMap(v => [...[...v.plan.videoSpans, ...v.plan.audioSpans, ...(v.overlay?.clips??[])].map(span => span.assetId),...(v.manualPictureReviews??[]).map(review=>review.original.assetId)]))];
     const sources = new Map<string, SourceEvidence & { path:string; copy:string; kind:"video"|"audio"|"image"; durationTick:number }>();
     // Capture exact approved source bytes before any long rendering.
     for (const [index, assetId] of requestedIds.entries()) {
@@ -125,6 +160,8 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
     for (const [index, v] of request.variants.entries()) {
       checkAbort(signal);
       const plan = v.plan, format = videoFormat(plan);
+      const manualPictureReviews:NonNullable<LanguageEvidence["manualPictureReviews"]>=[];
+      for(const review of v.manualPictureReviews??[])manualPictureReviews.push(await verifyManualPicture(review,plan,local,tools,signal));
       const subtitle = compileSubtitles(v.subtitles, plan);
       const srt = exportSrt(subtitle), ass = exportAss(subtitle, { width: plan.width, height: plan.height });
       // Only claim selected voice placements when the actual finalized timeline contains them.
@@ -193,7 +230,7 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
         audioMode: plan.audioMode, nativeAudio, cleanME: false, ...(dialogueDucking ? { dialogueDucking: { ...dialogueDucking, ranges: dialogueDucking.ranges.map(range=>({...range})) } } : {}), subtitleCueCount: subtitle.cues.length,
         subtitleWarnings: subtitle.issues.filter(i => i.severity === "warning").map(({ code, lineId, message }) => ({ code, lineId, message })),
         voiceEvidence: { declaredLines: expectedVoices.length, verifiedPlacements: expectedVoices.length, spokenContentVerified: false },
-        independentTracks, mp4: await fileInfo(filesRoot, prefix + "film.mp4", signal),
+        independentTracks,...(manualPictureReviews.length?{manualPictureReviews}:{}), mp4: await fileInfo(filesRoot, prefix + "film.mp4", signal),
         pcmMix: await fileInfo(filesRoot, prefix + "mix.wav", signal), srt: await fileInfo(filesRoot, prefix + "subtitles.srt", signal),
         ass: await fileInfo(filesRoot, prefix + "subtitles.ass", signal),
       });

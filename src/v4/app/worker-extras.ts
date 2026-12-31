@@ -1,3 +1,7 @@
+import {languagePictureBasis,languagePictureReviewSchema} from "../production/language-picture";
+import {prepareFixedWindowAdoption} from "../production/guided-adoption";
+import {currentDirectorProposal} from "../film";
+import {canonicalJson} from "../core/json";
 import {assertPlannedStageRangeCurrent} from "../stage/planning";
 import {saveContinuityReference,reviewContinuity,openContinuityReference,continuityReceiptDigest} from "./continuity-reference";
 import {listSpeechReview,suggestSpeechReview} from "./speech-review";
@@ -102,6 +106,9 @@ export class WorkerExtras{
     const doc=snapshot.production.subtitleDocuments.find(item=>item.episodeId===episodeId)?.document;
     if(!episodeId||!doc||!doc.lines.length)throw new Error("请先为当前分集建立已锚定字幕。");
     if(!request.languages.length||new Set(request.languages).size!==request.languages.length)throw new Error("请选择有效语种。");
+    const reviews=languagePictureReviewSchema.array().parse(request.manualPictureReviews??[]);
+    if(new Set(reviews.map(r=>r.language+"\0"+r.shotId)).size!==reviews.length||new Set(reviews.map(r=>r.candidate.takeId)).size!==reviews.length||reviews.some(r=>!request.languages.includes(r.language)))throw Error("语种回片确认重复或不属于本次语种。");
+    for(const review of reviews)if(canonicalJson(review)!==canonicalJson({...languagePictureBasis(snapshot,review.language,review.candidate.takeId),manualReviewed:true}))throw Error("语种回片原片、配音或修订依据已变化，请重新确认。");
     const basePlan=compileTimeline(snapshot.timeline);
     // A stale V2 basis still blocks export. Recompile the same confirmed
     // picture document per language because native audio ownership may change.
@@ -112,15 +119,23 @@ export class WorkerExtras{
     const variants=request.languages.map(language=>{
       if(doc.lines.some(line=>!line.variants.some(variant=>variant.language===language)))throw new Error(`${language} 缺少人工字幕版本，未自动替换。`);
       if(voiceLines.some(line=>!line.variants.some(variant=>variant.language===language&&variant.voice)))throw new Error(`${language} 缺少已绑定的实际配音；不自动删除已有对白。`);
-      const subtitles=selectSubtitleLanguage(doc,language);
+      let subtitles=selectSubtitleLanguage(doc,language);
       const voices=compileVoiceTracks(subtitles,basePlan,snapshot.assets);
       if(existingVoice&&!voices.length)throw new Error(`${language} 存在旧配音轨但无当前配音，未静默覆盖。`);
       const mixed=voices.length?asMixed(snapshot.timeline):snapshot.timeline;
-      const timeline=voices.length?{...mixed,tracks:[...mixed.tracks.filter(track=>!track.id.startsWith("subtitle-voice:")),...voices]}:snapshot.timeline;
+      let timeline=voices.length?{...mixed,tracks:[...mixed.tracks.filter(track=>!track.id.startsWith("subtitle-voice:")),...voices]}:snapshot.timeline;
+      const manualPictureReviews=reviews.filter(r=>r.language===language);
+      for(const review of manualPictureReviews){
+        const prior=snapshot.production.takes.find(t=>t.id===review.original.takeId)!,take=snapshot.production.takes.find(t=>t.id===review.candidate.takeId)!;
+        const lines=currentDirectorProposal(snapshot.film)!.shots.find(s=>s.id===review.shotId)!.lines;
+        const changed=prepareFixedWindowAdoption(timeline,subtitles,prior,take,lines,snapshot.assets,true);
+        timeline=changed.timeline;subtitles=changed.document!;
+      }
       const plan=compileTimeline(timeline);
-      return {language,plan,subtitles,...(currentOverlay?{overlay:compileOverlay(currentOverlay.document,plan)}:{})};
+      return {language,plan,subtitles,...(currentOverlay?{overlay:compileOverlay(currentOverlay.document,plan)}:{}),...(manualPictureReviews.length?{manualPictureReviews}:{})};
     });
     const selected=new Set(variants.flatMap(variant=>[...variant.plan.videoSpans,...variant.plan.audioSpans,...(variant.overlay?.clips??[])].map(span=>span.assetId)));
+    for(const review of reviews)selected.add(review.original.assetId);
     const issues=await repo.verifyAssets();
     if(issues.some(issue=>selected.has(issue.assetId)))throw new Error("交付所用实际素材已改变。");
     const assets=snapshot.assets.filter(asset=>selected.has(asset.id)).map(({id,sha256,byteLength})=>({id,sha256,byteLength}));

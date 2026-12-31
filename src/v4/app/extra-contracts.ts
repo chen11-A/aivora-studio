@@ -1,3 +1,4 @@
+import type {LanguagePictureReview} from "../production/language-picture";
 import type {ContinuityReceipt,ContinuityStatus} from "./continuity-basis";
 import type {StageGuideManifest,StageGuideRange} from "../stage-export";
 import type {ObservationManifest,ObservationRecord} from "../observations";
@@ -40,7 +41,7 @@ export type ExtraDesktopRequest =
  | ({kind:"dispatchDirectorCandidate";requestId:string;preparationId:string}&Identity)
  | ({kind:"cancelDirectorCandidate";requestId:string;preparationId:string}&Identity)
  | ({kind:"finalizeDirectorDraft";draftId:string}&Identity)
- | ({kind:"portableDelivery";languages:string[]}&Identity)
+ | ({kind:"portableDelivery";languages:string[];manualPictureReviews?:LanguagePictureReview[]}&Identity)
  | ({kind:"referenceInspect";requireTransparency:boolean}&Identity)
  | ({kind:"referenceConsistency"}&Identity)
  | ({kind:"referenceSheet";inspectionDigests:string[];requireTransparency:boolean}&Identity)

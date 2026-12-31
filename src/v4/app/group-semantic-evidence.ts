@@ -4,7 +4,7 @@ import type {MediaTools} from "../media";
 import {probeMedia} from "../media";
 import {checkAbort,fingerprint,LOCAL_INPUT_OPTIONS,runMedia,runMediaBuffer} from "../media/process";
 import {frameToTick,TICKS_PER_SECOND} from "../timeline";
-import {nativeFrameEvidence,nativeFrames,type Native} from "./group-cuts";
+import {evidenceFitFilter,nativeFrameEvidence,nativeFrames,type Native} from "./group-cuts";
 import type {Snapshot} from "./contracts";
 import {GROUP_SEMANTIC_LIMITS as limits,type GroupSemanticRequest,type SemanticSample,type SemanticSampleSelection} from "./group-semantic-contract";
 import {GROUP_CUT_LIMITS as sourceLimits} from "./group-cut-contract";
@@ -88,7 +88,7 @@ export async function prepareSemanticEvidence(captured:string,staging:string,nat
  const pattern=join(staging,"sample-%03d.png"),clip=join(staging,"ordered-samples.mkv");
  let index=0,pending=false;
  const select=indices.map(n=>`eq(n\\,${n})`).join("+");
- const filter=`select=${select},metadata=mode=add:key=aivora.sample:value=1,metadata=mode=print:key=aivora.sample:file=-:direct=1,scale=${limits.sampleWidth}:${limits.sampleHeight}:force_original_aspect_ratio=decrease,pad=${limits.sampleWidth}:${limits.sampleHeight}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24`;
+ const filter=`select=${select},metadata=mode=add:key=aivora.sample:value=1,metadata=mode=print:key=aivora.sample:file=-:direct=1,${evidenceFitFilter(limits.sampleWidth,limits.sampleHeight)}`;
  await runMedia(tools.ffmpegPath,[...localInput,"-n","-i",captured,"-map",`0:${native.streamIndex}`,"-an","-sn","-dn","-vf",filter,"-fps_mode","passthrough","-start_number","0","-c:v","png","-f","image2",pattern],signal,line=>{
   const header=/^frame:\s*(\d+)\s+pts:\s*(-?\d+)\s+pts_time:/.exec(line);
   if(header){

@@ -97,12 +97,19 @@ export async function captureGroupVideo(repo:Repo,asset:Snapshot["assets"][numbe
  return {captured,native,verifyLive};
 }
 
+/** Fit the original display aspect (including non-square pixels) before making
+ * the evidence raster square-pixel. Keeping the coded aspect then clearing SAR
+ * would distort anamorphic originals in both evidence and the model input. */
+export function evidenceFitFilter(width:number,height:number){
+ return `scale=w='max(1,round(min(${width},${height}*dar)))':h='max(1,round(min(${height},${width}/dar)))',pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24`;
+}
+
 async function writeSheet(path:string,output:string,native:Native,tileFrames:number[],tools:MediaTools,signal:AbortSignal){
  const columns=Math.min(4,tileFrames.length),rows=Math.ceil(tileFrames.length/columns);
  const select=tileFrames.map(n=>`eq(n\\,${n})`).join("+");
  // Print selected decoded frame PTS before tiling. This proves the sheet
  // contains the exact adjacent frames and allows overlapping pairs to share tiles.
- const filter=`select=${select},metadata=mode=add:key=aivora.selected:value=1,metadata=mode=print:key=aivora.selected:file=-:direct=1,scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24,tile=${columns}x${rows}:nb_frames=${tileFrames.length}`;
+ const filter=`select=${select},metadata=mode=add:key=aivora.selected:value=1,metadata=mode=print:key=aivora.selected:file=-:direct=1,${evidenceFitFilter(160,90)},tile=${columns}x${rows}:nb_frames=${tileFrames.length}`;
  let index=0,pending=false;
  await runMedia(tools.ffmpegPath,[...localArgs,"-n","-i",path,"-map",`0:${native.streamIndex}`,"-an","-sn","-dn","-vf",filter,"-frames:v","1","-update","1","-c:v","png","-f","image2",output],signal,line=>{
   const header=/^frame:\s*(\d+)\s+pts:\s*(-?\d+)\s+pts_time:/.exec(line);

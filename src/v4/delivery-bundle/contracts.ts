@@ -4,13 +4,14 @@ import { canonicalJson } from "../core/json";
 import { compileDialogueDucking, DUCK_GAIN_DB, DUCK_ATTACK_SAMPLES, DUCK_RELEASE_SAMPLES, frameToTick, validateAudioOwnership, validateTransitions, validateVideoTiming, type RenderPlan } from "../timeline";
 import { compileOverlay, type OverlayPlan } from "../overlay/domain";
 import type { SubtitleDocument } from "../subtitles";
+import {languagePictureReviewSchema,type LanguagePictureReview} from "../production/language-picture";
 
 export interface DeliveryBundleRequest {
   projectId: string;
   episodeId: string;
   revision: number;
   assets: readonly { id: string; sha256: string; byteLength: number }[];
-  variants: readonly { language: string; plan: RenderPlan; subtitles: SubtitleDocument; overlay?: OverlayPlan }[];
+  variants: readonly { language: string; plan: RenderPlan; subtitles: SubtitleDocument; overlay?: OverlayPlan; manualPictureReviews?:readonly LanguagePictureReview[] }[];
   /** Active effects outside the supplied finalized plan must be declared, not silently discarded. */
   unsupportedFeatures?: readonly string[];
 }
@@ -26,6 +27,7 @@ const span = z.object({ clipId: id, assetId: id, sourceInTick: integer, sourceOu
   timelineStartTick: integer, timelineEndTick: positive, gain: z.number().finite().min(0).max(2) }).strict();
 const audioSpan = span.extend({ pan: z.number().finite().min(-1).max(1).optional(), role: z.enum(["dialogue", "ambience", "sfx", "music"]).optional() }).strict();
 const nativeSpan = span.extend({ participation: z.enum(["native-mix", "clean-ambient"]) }).strict();
+const manualPictureEvidence=languagePictureReviewSchema.extend({originalDecodedSha256:sha,candidateDecodedSha256:sha}).strict();
 const variant = z.object({
   language, planDigest: sha, subtitleDigest: sha, pictureId: id, pictureBasisDigest: sha, decodedPictureSha256: sha,
   format, samples48k: positive, audioMode: z.enum(["native", "tracks", "mixed"]),
@@ -37,6 +39,7 @@ const variant = z.object({
   subtitleCueCount: integer, subtitleWarnings: z.array(z.object({ code: id, lineId: id, message: id }).strict()),
   voiceEvidence: z.object({ declaredLines: integer, verifiedPlacements: integer, spokenContentVerified: z.literal(false) }).strict(),
   independentTracks: z.array(z.object({ trackId: id, spans: z.array(audioSpan).min(1), wav: file }).strict()),
+  manualPictureReviews:z.array(manualPictureEvidence).min(1).optional(),
 }).strict();
 const rate = z.object({ num: positive, den: positive }).strict();
 const retime = z.discriminatedUnion("kind", [
@@ -98,6 +101,8 @@ export function validateRequest(request: DeliveryBundleRequest): void {
     language.parse(v.language);
     if (languages.has(v.language.toLowerCase()) || v.subtitles.language !== v.language) throw new Error("交付语种与字幕版本不一致或重复。");
     languages.add(v.language.toLowerCase());
+    const reviews=languagePictureReviewSchema.array().parse(v.manualPictureReviews??[]);
+    if(new Set(reviews.map(r=>r.shotId)).size!==reviews.length||reviews.some(r=>r.projectId!==request.projectId||r.episodeId!==request.episodeId||r.revision!==request.revision||r.language!==v.language||assets.get(r.original.assetId)!==r.original.sha256||assets.get(r.candidate.assetId)!==r.candidate.sha256||r.voices.some(voice=>assets.get(voice.assetId)!==voice.sha256)))throw Error("语种回片确认与交付范围或素材不一致。");
     for (const span of v.plan.videoSpans) validateVideoTiming(span,v.plan.frameRate);
     validateTransitions(v.plan); validateAudioOwnership(v.plan); compileDialogueDucking(v.plan);
     if (v.overlay) {
@@ -205,6 +210,7 @@ export function validateManifest(value: unknown): DeliveryBundleManifest {
   if (new Set(manifest.sources.map(s => s.id)).size !== manifest.sources.length ||
       new Set(manifest.variants.map(v => v.language.toLowerCase())).size !== manifest.variants.length) throw new Error("交付清单身份重复。");
   const baked = manifest.schema==="aivora-multilingual-delivery-v2";
+  if (!baked && manifest.variants.some(v=>v.manualPictureReviews)) throw Error("旧交付版本无语种回片依据。");
   if (!baked && manifest.variants.some(v=>v.dialogueDucking)) throw new Error("旧交付版本不支持对白优先包络。");
   if (manifest.picturePolicy !== (baked?"decoded-yuv420p-sha256-plus-baked-picture-basis":"decoded-yuv420p-sha256-plus-exact-source-cut-basis")) throw new Error("交付画面策略与清单版本不一致。");
   const sources=new Map(manifest.sources.map(s=>[s.id,s]));
@@ -229,6 +235,25 @@ export function validateManifest(value: unknown): DeliveryBundleManifest {
     if (!p || p.basisDigest !== v.pictureBasisDigest || p.decodedPictureSha256 !== v.decodedPictureSha256 ||
         digest(p.format) !== digest(v.format)) throw new Error("多语画面共享依据不一致。");
     if(baked)validateBakedAudio(v,p,sources);
+    const reviews=v.manualPictureReviews??[];
+    if(new Set(reviews.map(r=>r.shotId)).size!==reviews.length)throw Error("语种回片镜头重复。");
+    for(const r of reviews){
+      const cut=p.basis?.cuts.find(c=>c.clipId===r.clipId);
+      if(r.projectId!==manifest.projectId||r.episodeId!==manifest.episodeId||r.revision!==manifest.revision||r.language!==v.language||
+        r.originalDecodedSha256===r.candidateDecodedSha256||r.original.assetId===r.candidate.assetId||!cut||cut.shotId!==r.shotId||cut.takeId!==r.candidate.takeId||cut.assetId!==r.candidate.assetId||
+        cut.sourceInTick!==r.candidate.sourceInTick||cut.sourceOutTick!==r.candidate.sourceOutTick||cut.timelineStartTick!==r.timelineStartTick||cut.timelineEndTick!==r.timelineEndTick||
+        cut.retime||p.basis?.transitions.some(t=>t.leftClipId===cut.clipId||t.rightClipId===cut.clipId)||v.nativeAudio.some(a=>a.clipId===cut.clipId))throw Error("语种回片与实际交付画面范围不一致。");
+      for(const input of [r.original,r.candidate]){
+        sourceBound(sources,input.assetId,input.sourceOutTick,"video",input.sha256);
+        if(input.sourceOutTick-input.sourceInTick!==r.timelineEndTick-r.timelineStartTick)throw Error("语种回片源区间不等长。");
+      }
+      if(new Set(r.voices.map(voice=>voice.lineId)).size!==r.voices.length)throw Error("语种回片配音依据重复。");
+      for(const voice of r.voices){
+        const asset=sourceBound(sources,voice.assetId,voice.sourceOutTick,undefined,voice.sha256);
+        if(asset.kind!=="audio"||voice.timelineStartTick<r.timelineStartTick||voice.timelineStartTick+voice.sourceOutTick-voice.sourceInTick>r.timelineEndTick||
+          v.independentTracks.flatMap(track=>track.spans).filter(s=>s.assetId===voice.assetId&&s.sourceInTick===voice.sourceInTick&&s.sourceOutTick===voice.sourceOutTick&&s.timelineStartTick===voice.timelineStartTick&&s.role==="dialogue"&&s.gain===1).length!==1)throw Error("语种回片配音不对应实际交付音轨。");
+      }
+    }
     const trackIds = new Set<string>();
     for (const [j, track] of v.independentTracks.entries()) {
       checkPath(track.wav, path + "track-" + ordinal(j) + ".wav");
