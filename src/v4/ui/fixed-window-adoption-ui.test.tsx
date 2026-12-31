@@ -24,6 +24,9 @@ it("actual candidate button keeps ordinary adoption separate and requires subtit
  const fixed=(name:string)=>button(name,"固定窗口换用（保留声音与剪点）");
  try{
   await render(snapshot);
+  const unverified = container.querySelector<HTMLSelectElement>('select[aria-label="网页回片"]')!;
+  expect(Array.from(unverified.options).filter(o=>o.value && o.disabled)).toHaveLength(3);
+  expect(unverified.textContent).toContain("缺少有效摘要，无法认领");
   expect(fixed("new").disabled).toBe(false);expect(fixed("long").disabled).toBe(true);expect(row("long").textContent).toContain("不等长");
   confirm.mockReturnValueOnce(false);await React.act(async()=>fixed("new").click());expect(edit).not.toHaveBeenCalled();
   confirm.mockReturnValueOnce(true);await React.act(async()=>fixed("new").click());

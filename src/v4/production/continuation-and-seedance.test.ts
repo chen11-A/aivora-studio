@@ -484,6 +484,8 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
       image_url:{url:`data:image/png;base64,${Buffer.from(frame.bytes).toString("base64")}`},
     });
     expect(after.production.takeSelections.find(s=>s.shotId===prior.shotId)?.takeId).toBe(prior.id);
+    expect(postBodies[2]).not.toContain("翻书时手指停在夹层信封上");
+    expect(postBodies[2]).not.toContain("书页夹层细节未突出");
     expect(retakePlan.prompt).not.toContain("翻书时手指停在夹层信封上");
     expect(retakePlan.prompt).not.toContain("书页夹层细节未突出");
     expect(retakePlan.revisionCardIds).toEqual([]);

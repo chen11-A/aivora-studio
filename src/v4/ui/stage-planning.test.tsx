@@ -47,12 +47,13 @@ it("approved screenplay → genuine provisional same-scene blocking → explicit
  const source=(id:string)=>join(path,"project",s.assets.find(a=>a.id===id)!.relativePath);
  const pcm=async(name:string)=>{const p=join(path,name+".wav");await renderPcm(compileTimeline(s.timeline),source,p,tools);return ff(["-i",p,"-c:a","pcm_f32le","-f","f32le","-"]);};
  try{
-  await edit({type:"editScript",scriptText:texts.join("")});
+  await edit({type:"editScript",scriptText:texts.join("\n")});
   const sceneId="room",episodeId=s.episodes[0]!.id;
   await edit({type:"setFilmOutline",outline:{id:"outline",scriptRevision:s.film.scriptRevision,
    scenes:[{id:sceneId,episodeId,title:"室内",locationId:"location"},{id:"garden",episodeId,title:"庭院",locationId:"garden-location"}],
    entities:[{id:"a",kind:"character",name:"阿宁"},{id:"b",kind:"character",name:"阿明"},{id:"c",kind:"character",name:"小陈"},{id:"door",kind:"prop",name:"门"},{id:"table",kind:"prop",name:"桌"},{id:"key",kind:"prop",name:"钥匙"},{id:"location",kind:"location",name:"室内"},{id:"garden-location",kind:"location",name:"庭院"}],
-   beats:texts.map((text,i)=>({id:"beat-"+i,sceneId:i<3?sceneId:"garden",kind:i===2?"dialogue":"action",text,sourceStart:texts.slice(0,i).join("").length,sourceEnd:texts.slice(0,i+1).join("").length,
+   beats:texts.map((text,i)=>({id:"beat-"+i,sceneId:i<3?sceneId:"garden",kind:i===2?"dialogue":"action",
+    text:i===2?text.slice("阿明：".length):text,sourceStart:texts.slice(0,i).join("").length+i,sourceEnd:texts.slice(0,i+1).join("").length+i,
     ...(i===2?{speakerId:"b"}:{}),characterIds:i===0?["a"]:i===1?["a","b"]:i===2?["b"]:["c"],props:i===0?["door","table"]:i===2?["table","key"]:[]}))
   }});
   const refs=["blue","green"].map(c=>join(path,c+".png"));

@@ -21,7 +21,8 @@ export function ManualReturn({snapshot,shotId,disabled,add}:{
     order:order.trim(),sha256:asset?.sha256});
   const ambiguous=asset && videos.some(a=>a.id!==asset.id && a.name===asset.name);
   const duplicate=asset && snapshot.production.takes.some(t=>t.assetId===asset.id);
-  const ready=!!asset?.sha256 && !!order.trim() && receipt.trim()===order.trim() && !duplicate;
+  const hasDigest=(value:unknown):value is string=>typeof value==="string" && /^[\da-f]{64}$/i.test(value);
+  const ready=hasDigest(asset?.sha256) && !!order.trim() && receipt.trim()===order.trim() && !duplicate;
   return <details><summary>网页手工交接与认领</summary>
     <p>仅核对本机清单。请在服务商页面核对账户、项目、历史指令、首尾图顺序、时长和点数，保留任务号。网页与 API 分开计费，不会自动转发或重试。</p>
     <select aria-label="网页渠道" value={channel} onChange={e=>{setChannel(e.target.value);setOrder("");setFile("");setReceipt("");setReview("");}}>
@@ -29,7 +30,7 @@ export function ManualReturn({snapshot,shotId,disabled,add}:{
     <input placeholder="本镜原任务号" value={order} onChange={e=>{setOrder(e.target.value);setReview("");}}/>
     <select aria-label="网页回片" value={file} onChange={e=>{setFile(e.target.value);setReceipt("");setReview("");}}>
       <option value="">先导入，再按摘要选片</option>
-      {videos.map(a=><option key={a.id} value={a.id}>{a.name} · {a.sha256.slice(0,12)}</option>)}</select>
+      {videos.map(a=><option key={a.id} disabled={!hasDigest(a.sha256)} value={a.id}>{a.name} · {hasDigest(a.sha256)?a.sha256.slice(0,12):"缺少有效摘要，无法认领"}</option>)}</select>
     <input placeholder="回片对应的网页任务号" value={receipt} onChange={e=>{setReceipt(e.target.value);setReview("");}}/>
     <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{ticket}</pre>
     {ambiguous&&<p>存在同名视频，不能按文件名或顺序认领。请逐一核对内容与摘要。</p>}

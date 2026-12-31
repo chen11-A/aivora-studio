@@ -125,8 +125,13 @@ export function revisionCurrent(content: Context, card: DirectorRevisionCard) {
 }
 export function activeRevisionCards(content: Context, shotId: string) {
   const eligible = (content.film.revisionCards ?? []).filter(card => card.shotId === shotId &&
-    card.disposition !== "reject" && card.category !== "audio" &&
-    (!card.scope || card.scope === "performance" || card.scope === "camera") &&
+    card.category !== "audio" && (card.scope === "performance" || card.scope === "camera") &&
+    // A project context also exists on legacy notes. Only an explicit use of a
+    // technique or a repair of an identified observation can instruct a model.
+    (card.techniqueId
+      ? card.scope === "performance" && !card.disposition && !card.evidence && !card.observationRecordId
+      : card.disposition === "repair" && !!card.evidence && !!card.observationRecordId &&
+        card.observationRecordId === card.evidence.recordId && !!card.protections?.trim()) &&
     !localOnlyScope(card.issueSummary + "\n" + card.actionInstruction) && revisionCurrent(content, card));
   return eligible.map(card => ({ ...card, actionInstruction: card.protections ?
     card.actionInstruction + "。必须保留：" + card.protections : card.actionInstruction }));
