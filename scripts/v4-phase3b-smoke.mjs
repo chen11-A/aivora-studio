@@ -5,11 +5,12 @@ import {join,resolve} from "node:path";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {_electron as electron} from "playwright-core";
+import {makeCutMotionFixture} from "./v4-cut-motion-fixture.mjs";
 const root=await mkdtemp(join(tmpdir(),"aivora-v4-p3b-"));
 const evidence=resolve("artifacts/v4-smoke/phase3b");await mkdir(evidence,{recursive:true});
 const profile=join(root,"profile"),ffmpeg=process.env.AIVORA_V4_FFMPEG||"ffmpeg",ffprobe=process.env.AIVORA_V4_FFPROBE||"ffprobe";
 const paths=[join(root,"guide-8s.mp4"),join(root,"guide-12s.mp4"),join(root,"alternate-8s.mp4")];
-const variable=join(root,"variable-original.mkv");
+const variable=join(root,"variable-original.mkv"),groupSource=join(root,"group-motion.mp4");
 const script="阿宁：你好。\r\n阿宁拿起钥匙走向门口。\r\n";
 function run(bin,args){const result=spawnSync(bin,args,{encoding:"utf8",windowsHide:true,timeout:180000});if(result.status!==0)throw Error(`${bin}: ${result.error??result.stderr??result.status}`);return result.stdout;}
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -17,7 +18,8 @@ const readJson=async path=>JSON.parse(await readFile(path,"utf8"));
 try{
  for(const [i,path] of paths.entries())run(ffmpeg,["-v","error","-f","lavfi","-i",`testsrc2=s=320x180:r=30:d=${i===1?12:8}`,"-vf",`hue=h=${i*45}`,"-c:v","libx264","-threads","2","-pix_fmt","yuv420p",path]);
  run(ffmpeg,["-v","error","-threads","1","-filter_threads","1","-f","lavfi","-i","nullsrc=s=32x32:r=10:d=0.8","-vf","geq=lum=30+N*20:cb=128:cr=128,setpts=PTS+if(gte(N\\,3)\\,2\\,0)","-fps_mode","vfr","-c:v","libx264","-crf","0","-pix_fmt","yuv420p","-f","matroska",variable]);
- const originalHash=sha(await readFile(variable));
+ makeCutMotionFixture(ffmpeg,groupSource);
+ const groupHash=sha(await readFile(groupSource)),originalHash=sha(await readFile(variable));
  const app=await electron.launch({args:["--use-angle=swiftshader",resolve("out-v4/main/index.js")],env:{...process.env,AIVORA_V4_USER_DATA:profile,AIVORA_V4_FFMPEG:ffmpeg,AIVORA_V4_FFPROBE:ffprobe},timeout:60000});
  try{
   const page=await app.firstWindow();page.setDefaultTimeout(60000);
@@ -43,7 +45,7 @@ try{
   await page.screenshot({path:join(evidence,"local-story-request.png")});
   await page.getByRole("button",{name:"确认故事节拍"}).click();await status("确认故事节拍完成");
   await stage("角色场景");
-  await choose(paths);await page.getByRole("button",{name:"导入视频",exact:true}).click();await status("导入视频完成");
+  await choose([...paths,groupSource]);await page.getByRole("button",{name:"导入视频",exact:true}).click();await status("导入视频完成");
   await page.getByText("变帧率 VFR 素材（可选工作副本）",{exact:true}).click();
   await choose([variable]);await page.getByRole("button",{name:"检查原始视频帧率"}).click();
   const vfr=page.getByTestId("vfr-review");await vfr.getByText(/实测变帧率/).waitFor();assert.equal(await vfr.getByRole("button",{name:"生成 CFR 工作副本"}).isEnabled(),false);
@@ -65,6 +67,36 @@ try{
   assert.equal(await first.count(),1);assert.equal(await second.count(),1);
   await first.getByRole("combobox",{name:"对白 采用视频"}).selectOption({label:"guide-8s.mp4"});await status("采用镜头完成");
   await second.getByRole("combobox",{name:"动作 采用视频"}).selectOption({label:"guide-12s.mp4"});await status("采用镜头完成");
+  // Actual app cut review: motion fixture contains two known hard cuts and an intentional flash false positive.
+  const beforeCuts=(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+  await page.getByText("长视频按镜头分段登记（候选）",{exact:true}).click();
+  const group=page.locator("details.batch-panel").filter({has:page.getByRole("combobox",{name:"镜头组原片"})});
+  await group.getByRole("combobox",{name:"镜头组原片"}).selectOption({value:beforeCuts.assets.find(a=>a.sha256===groupHash).id});
+  await group.getByRole("button",{name:"分析切点候选",exact:true}).click();
+  await group.getByText(/已扫描 288 个原片帧.*共 3 个候选/).waitFor({timeout:90000});
+  for(const n of [120,210,240])await group.getByText(new RegExp("精确对应项目源帧 "+n+"$")).waitFor();
+  assert.equal(await group.getByRole("button",{name:"登记 0 个候选片段"}).isEnabled(),false);
+  await page.waitForFunction(()=>{const img=document.querySelector('img[alt="切点前后真实原片相邻画面对照"]');return img?.complete&&img.naturalWidth===640&&img.naturalHeight===180;});
+  const cache=join(profile,(await readdir(profile)).find(n=>n.startsWith("preview-session-")));
+  const cutUrl=await group.getByRole("img",{name:"切点前后真实原片相邻画面对照"}).getAttribute("src");
+  assert.match(cutUrl,/^aivora-preview:\/\/local\//);
+  const cutReceipt=await app.evaluate(async({net},url)=>{const response=await net.fetch(url);return {status:response.status,bytes:Buffer.from(await response.arrayBuffer()).toString("base64")};},cutUrl);
+  assert.equal(cutReceipt.status,200);const cutSha=sha(Buffer.from(cutReceipt.bytes,"base64"));assert.ok((await Promise.all((await readdir(cache)).filter(n=>n.endsWith(".png")).map(async n=>sha(await readFile(join(cache,n)))))).includes(cutSha));
+  await group.screenshot({path:join(evidence,"group-cut-motion.png")});
+  await group.getByRole("button",{name:"清除切点证据"}).click();
+  await group.getByRole("img",{name:"切点前后真实原片相邻画面对照"}).waitFor({state:"detached"});
+  let revoked=0;for(let i=0;i<30&&revoked!==404;i++){revoked=await app.evaluate(async({net},url)=>(await net.fetch(url)).status,cutUrl);if(revoked!==404)await new Promise(resolve=>setTimeout(resolve,50));}
+  assert.equal(revoked,404);
+  assert.deepEqual((await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot,beforeCuts);
+  assert.equal(sha(await readFile(groupSource)),groupHash);
+  assert.equal(sha(await readFile(join(canonicalProject,beforeCuts.assets.find(a=>a.sha256===groupHash).relativePath))),groupHash);
+  await group.getByRole("combobox",{name:"镜头组原片"}).selectOption({value:beforeCuts.assets.find(a=>a.provenance?.kind==="vfr-cfr").id});
+  await group.getByRole("button",{name:"分析切点候选",exact:true}).click();
+  await group.getByText(/已扫描 30 个原片帧/).waitFor({timeout:90000});
+  await group.getByText(/当前分析的是已明确导入的 CFR 工作副本，不是 VFR 原片/).waitFor();
+  await group.getByRole("button",{name:"清除切点证据"}).click();
+  assert.deepEqual((await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot,beforeCuts);
+  await group.locator("summary").click();
   await first.getByText(/视频候选 1/).click();
   await first.getByRole("combobox",{name:"新增视频候选素材"}).selectOption({label:"alternate-8s.mp4"});
   await first.getByRole("button",{name:"加入视频候选",exact:true}).click();await status("加入视频候选完成");

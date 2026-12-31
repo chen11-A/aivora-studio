@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import * as React from "react";
 import {createRoot} from "react-dom/client";
-import {generateKeyPairSync,randomUUID,sign} from "node:crypto";
-import {mkdtempSync,rmSync} from "node:fs";
+import {generateKeyPairSync,randomUUID,sign,createHash} from "node:crypto";
+import {spawnSync} from "node:child_process";
+import {mkdtempSync,rmSync,readFileSync,existsSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it,vi} from "vitest";
@@ -13,14 +14,21 @@ import type {OperatorTrust,OperatorChallenge,SignedOperatorStatement} from "../p
 import type {OperatorWorkerRequest} from "./operator-worker";
 import type {WorkerRequest,WorkerResponse,WorkerEnvelope,WorkerEvent,Snapshot,DesktopRequest,DesktopResponse,RevisionEdit} from "./contracts";
 import {DirectorRequestPreview} from "../ui/StoryReview";
+import {renderPcm} from "../media";
+import {compileTimeline} from "../timeline";
 
 const mocked=vi.hoisted(()=>({trust:undefined as OperatorTrust|undefined}));
 vi.mock("./operator-trust",async importOriginal=>({...await importOriginal<typeof import("./operator-trust")>(),loadOperatorTrust:()=>{
  if(!mocked.trust)throw Error("no trusted operator");return mocked.trust;
 }}));
 type Envelope=WorkerEnvelope|{id:string;operator:OperatorWorkerRequest};
-type Scenario="ok"|"wrong-response-tier"|"cancel-inflight"|"cancel-comm-loss"|"unsigned"|"bad-signature"|"wrong-org"|"expired"|"paid"|"low-balance"|"changed-key"|"stale"|"cancel"|"wrong-receipt"|"wrong-body"|"private-wrong-body"|"no-trust"|"default";
+type Scenario="group-cuts"|"ok"|"wrong-response-tier"|"cancel-inflight"|"cancel-comm-loss"|"unsigned"|"bad-signature"|"wrong-org"|"expired"|"paid"|"low-balance"|"changed-key"|"stale"|"cancel"|"wrong-receipt"|"wrong-body"|"private-wrong-body"|"no-trust"|"default";
 const secret="synthetic-test-not-a-real-credential";
+const cutTools={ffmpegPath:process.env.AIVORA_V4_FFMPEG||"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE||"ffprobe"};
+const localFfmpeg=(args:string[])=>{
+ const result=spawnSync(cutTools.ffmpegPath,["-nostdin","-v","error","-threads","1","-filter_threads","1",...args],{windowsHide:true,maxBuffer:8*1024*1024,timeout:60000});
+ if(result.status!==0)throw result.error??Error(result.stderr.toString());return result.stdout;
+};
 async function fixture(scenario:Scenario){
  vi.resetModules();
  const dir=mkdtempSync(join(tmpdir(),"aivora-operator-")),ledgerPath=join(dir,"provider-dispatch.v1.sqlite");
@@ -71,10 +79,26 @@ async function fixture(scenario:Scenario){
  const edit=(edit:RevisionEdit)=>send({kind:"edit",...at(),edit,operationId:randomUUID()});
  await edit({type:"editScript",scriptText:"她走。她停。"});
  const episodeId=latest.production.activeEpisodeId!,scriptRevision=latest.film.scriptRevision;
- await edit({type:"setFilmOutline",outline:{id:"outline",scriptRevision,scenes:[{id:"scene",episodeId,title:"房间"}],entities:[],
-  beats:[{id:"b1",sceneId:"scene",kind:"action",text:"她走。",sourceStart:0,sourceEnd:3},{id:"b2",sceneId:"scene",kind:"action",text:"她停。",sourceStart:3,sourceEnd:6}]}});
+ await edit({type:"setFilmOutline",outline:{id:"outline",scriptRevision,scenes:[{id:"scene",episodeId,title:"房间"}],entities:scenario==="group-cuts"?[{id:"actor",kind:"character",name:"她"}]:[],
+  beats:[{id:"b1",sceneId:"scene",kind:"action",text:"她走。",sourceStart:0,sourceEnd:3,...(scenario==="group-cuts"?{characterIds:["actor"]}:{})},{id:"b2",sceneId:"scene",kind:"action",text:"她停。",sourceStart:3,sourceEnd:6}]}});
  await edit({type:"proposeDirector"});
  await edit({type:"adoptDirectorProposal",proposalId:latest.film.proposals[0]!.id});
+ if(scenario==="group-cuts"){
+  const shots=latest.film.proposals[0]!.shots;expect(shots).toHaveLength(2);
+  const source=join(dir,"group-motion.mp4"),audio=join(dir,"marker.wav");
+  // Diagnostic motion and non-musical PCM only. No provider-created media.
+  localFfmpeg(["-f","lavfi","-i","testsrc2=s=160x90:r=30:d=1","-f","lavfi","-i","testsrc=s=160x90:r=30:d=1","-filter_complex_threads","1","-filter_complex","[0:v]format=yuv420p[a];[1:v]format=yuv420p[b];[a][b]concat=n=2:v=1:a=0","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",source]);
+  localFfmpeg(["-f","lavfi","-i","aevalsrc=if(lt(n\\,24000)\\,0.125\\,-0.125):s=48000:d=2","-c:a","pcm_s16le",audio]);
+  await send({kind:"import",...at(),paths:[source]});
+  const video=latest.assets.find(a=>a.kind==="video")!;
+  await edit({type:"addShotTake",shotId:shots[0]!.id,assetId:video.id});
+  await edit({type:"adoptShotTake",takeId:latest.production.takes.at(-1)!.id});
+  // This synthetic picture has no native audio: explicitly mute it before independent mixing.
+  await edit({type:"setVideoAudio",clipId:latest.timeline.tracks.find(t=>t.kind==="video")!.clips[0]!.id,audio:{participation:"mute"}});
+  await edit({type:"setShotLock",shotId:shots[0]!.id,locked:true});
+  await send({kind:"import",...at(),paths:[audio],mediaKind:"audio"});
+  await edit({type:"addAudio",assetId:latest.assets.find(a=>a.kind==="audio")!.id,timelineStartTick:0,audioRole:"ambience",gain:1});
+ }
  let localCredential={accountId:"fixture-account",credentialRevision:"fixture-revision",secret};
  let issued:SignedOperatorStatement|undefined,challenge:OperatorChallenge|undefined;
  function signFor(c:OperatorChallenge){
@@ -196,3 +220,52 @@ it.each(["cancel-inflight","cancel-comm-loss"] as Scenario[])("actual started sy
   try{expect(ledger.find(input.requestId)?.state).toBe(scenario==="cancel-inflight"?"uncertain":"candidate");}finally{ledger.close();}
  }finally{await f.cleanup();}
 },30000);
+
+
+it("actual private operator lease and local read-only group cut jobs have independent cancellation domains",async()=>{
+ const f=await fixture("group-cuts");
+ try{
+  const before=f.snap,asset=before.assets.find(a=>a.kind==="video")!,episodeId=before.production.activeEpisodeId!;
+  const resolveMedia=(id:string)=>join(f.dir,"project",before.assets.find(a=>a.id===id)!.relativePath);
+  const hash=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
+  const sourceHashes=before.assets.map(a=>hash(readFileSync(resolveMedia(a.id))));
+  const pcm=async(name:string)=>{
+   const path=join(f.dir,name+".wav");
+   await renderPcm(compileTimeline(before.timeline),resolveMedia,path,cutTools);
+   return localFfmpeg(["-i",path,"-map","0:a:0","-c:a","pcm_f32le","-f","hash","-hash","sha256","-"]).toString().trim();
+  };
+  const oldPcm=await pcm("baseline");
+  const preview=await f.main.preview({kind:"previewDirectorRequest",...f.at()});
+  if(preview.kind!=="directorRequestPreview"||!preview.prepared)throw Error("missing synthetic operator lease");
+  const dispatch={kind:"dispatchDirectorCandidate" as const,...f.at(),requestId:preview.prepared.requestId,preparationId:preview.prepared.preparationId};
+  expect(f.gets).toBe(1);expect(f.posts).toBe(0);
+  const cut=(requestId:string)=>({kind:"groupCuts" as const,...f.at(),episodeId,assetId:asset.id,requestId,outputPath:join(f.dir,requestId+".png")});
+  const first=cut("cancelled-cut"),flight=f.send(first);void flight.catch(()=>{});
+  expect(await f.send({kind:"releaseGroupCuts",...f.at(),requestId:first.requestId})).toEqual({kind:"cancelled"});
+  await expect(flight).rejects.toThrow();expect(existsSync(first.outputPath)).toBe(false);
+  // An ordinary public preview still returns the exact Worker-prepared lease:
+  // cancelling local cut evidence must not revoke or rebuild operator authority.
+  const unchanged=await f.send({kind:"previewDirectorRequest",...f.at()});
+  if(unchanged.kind!=="directorRequestPreview")throw Error("operator preview lost");
+  expect(unchanged.prepared).toEqual(preview.prepared);
+  // A public worker dispatch without private attested execution still cannot spend.
+  await expect(f.send(dispatch)).rejects.toThrow("缺少本次");
+  expect(f.posts).toBe(0);
+  // Reverse direction: actual private operator cancellation must not abort a new local decode.
+  const second=cut("surviving-cut"),running=f.send(second);
+  expect(await f.main.cancel({...dispatch,kind:"cancelDirectorCandidate"})).toEqual({kind:"cancelled"});
+  const result=await running;
+  if(result.kind!=="groupCuts")throw Error("cut work aborted by unrelated authority");
+  expect(result.review.nativeFrameCount).toBe(60);expect(result.review.sourceSha256).toBe(asset.sha256);
+  const closed=await f.send({kind:"previewDirectorRequest",...f.at()});
+  if(closed.kind!=="directorRequestPreview")throw Error("ordinary preview");
+  expect(closed.prepared).toBeUndefined();
+  await expect(f.main.dispatch(dispatch)).rejects.toThrow();
+  expect(f.gets).toBe(1);expect(f.posts).toBe(0);expect(f.snap).toEqual(before);
+  expect(f.snap.production.takeSelections.some(s=>s.locked)).toBe(true);
+  expect(await pcm("after")).toBe(oldPcm);
+  expect(before.assets.map(a=>hash(readFileSync(resolveMedia(a.id))))).toEqual(sourceHashes);
+  if(existsSync(f.ledgerPath)){const ledger=new DispatchLedger(f.ledgerPath);try{expect(ledger.find(dispatch.requestId)).toBeUndefined();}finally{ledger.close();}}
+  console.log(JSON.stringify({operatorPrivateEnvelope:true,localCutCancelNoOperatorRevoke:true,exactPreparedLeaseRetained:true,publicUnauthorizedPost:0,privateOperatorCancelNoCutAbort:true,actualDecodedFrames:result.review.nativeFrameCount,projectLockPcmSourceUnchanged:true,syntheticGet:1,syntheticPost:0,realProviderCalls:0}));
+ }finally{await f.cleanup();}
+},60000);

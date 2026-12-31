@@ -1,6 +1,7 @@
 import {OperatorMain} from "./operator-main";
 import {loadOperatorTrust,operatorLaunchEnabled,readSignedOperatorFile,assertProtectedOperatorRuntime} from "./operator-trust";
 import {SpeechAuditionPreviewSession} from "./speech-audition-preview";
+import {GroupCutPreviewSession} from "./group-cut-preview";
 import {copyContinuityPreview} from "./continuity-preview";
 import { finishLocalShutdown } from "./local-shutdown";
 import { bundledSubtitleFontPath } from "./linux-fontconfig";
@@ -34,6 +35,7 @@ let activeDirectory: string | undefined;
 let lastProject:LastProject|undefined;
 let activeProjectId:string|undefined,activeRevision:number|undefined;
 const speechAudition=new SpeechAuditionPreviewSession({send,cancel:request=>worker?.connected?worker.request(request):undefined,publish:path=>publishPreview(path,"audio/wav"),revoke:revokePreview});
+const groupCuts=new GroupCutPreviewSession({send,cancel:request=>worker?.connected?worker.request(request):undefined,publish:path=>publishPreview(path,"image/png"),revoke:revokePreview});
 const lastProjectFile=join(app.getPath("userData"),"last-v4-project.json");
 let previewRoot: string;
 let quitting = false;
@@ -102,7 +104,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (!request || typeof request !== "object") throw new Error("无效操作。");
   const win = mainWindow!;
   if(["new","open","reopen","close","edit","import","importScript","saveProviderAccount","removeProviderAccount","chooseProviderRoute","clearProviderRoute","configureMediaTools","resetMediaTools"].includes(request.kind))operatorMain.invalidate();
-  if(["new","open","reopen","close"].includes(request.kind))speechAudition.release();
+  if(["new","open","reopen","close"].includes(request.kind)){speechAudition.release();groupCuts.release();}
   let response: WorkerResponse;
   switch (request.kind) {
     case "checkMediaTools":{
@@ -213,6 +215,10 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       response = await send({ ...request, path: selected.filePaths[0] });
       break;
     }
+    case "groupCuts":
+      if(request.projectId!==activeProjectId||request.revision!==activeRevision)throw Error("工程已发生变化，请刷新后重试。");
+      return groupCuts.prepare(request,previewRoot);
+    case "releaseGroupCuts":groupCuts.release(request);return {kind:"cancelled"};
     case "speechAudition":
       if(request.projectId!==activeProjectId||request.revision!==activeRevision)throw Error("工程已发生变化，请刷新后重试。");
       return speechAudition.prepare(request,previewRoot);
@@ -293,7 +299,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   }
   if (response.kind === "project") {
     if (activeDirectory !== response.directory) { invalidatePreviews();localComfyReview=undefined; }
-    if(activeProjectId!==response.snapshot.project.id||activeRevision!==response.snapshot.revision)speechAudition.release();
+    if(activeProjectId!==response.snapshot.project.id||activeRevision!==response.snapshot.revision){speechAudition.release();groupCuts.release();}
     activeDirectory = response.directory;
     activeProjectId=response.snapshot.project.id;activeRevision=response.snapshot.revision;
     if(lastProject?.directory!==activeDirectory||lastProject.projectId!==activeProjectId){
@@ -301,7 +307,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       try{await persistLastProject(lastProjectFile,next);lastProject=next;}catch{lastProject=next;return {...response,lastProjectWarning:"工程仍已保存，但最近项目记录未能写入；重新启动后请手动打开。"};}
     }
   } else if (response.kind === "closed") {
-    activeDirectory = undefined;activeProjectId=undefined;activeRevision=undefined;localComfyReview=undefined;speechAudition.release();
+    activeDirectory = undefined;activeProjectId=undefined;activeRevision=undefined;localComfyReview=undefined;speechAudition.release();groupCuts.release();
     invalidatePreviews();
   } else if(response.kind==="continuityReference"){
     const {path,...rest}=response,cache=join(previewRoot,randomUUID()+".png");
@@ -331,6 +337,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
     const { path, ...rest } = response;
     return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4", response.kind === "preview") };
   }
+  if(response.kind==="groupCuts")throw Error("切点回执缺少当前预览会话。");
   if(response.kind==="speechAudition")throw Error("试听回执缺少当前预览会话。");
   return response;
 }
@@ -360,7 +367,7 @@ app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
   if (quitting) return;
   event.preventDefault();
-  quitting = true;speechAudition.release();operatorMain.invalidate();
+  quitting = true;speechAudition.release();groupCuts.release();operatorMain.invalidate();
   void finishLocalShutdown(
     () => worker?.shutdown(),
     () => previewRoot ? rm(previewRoot, { recursive: true, force: true }) : undefined,

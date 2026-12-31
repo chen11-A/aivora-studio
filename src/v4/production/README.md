@@ -46,6 +46,8 @@ the proven SQLite transaction and global provider ledger.
 
 参照 [OpenTimelineIO 的 source_range / available_range](https://opentimelineio.readthedocs.io/en/latest/tutorials/time-ranges.html)，保留单份原始媒体及其真实可用区间。一个 `registerShotGroup` 命令提交同一集当前导演方案中的两个或更多镜头、按源区间递增的稳定候选 ID 和原视频 SHA-256。每个半开源区间必须在已登记视频实测时长内，不重叠；允许剪掉中间未使用的画面。组成员持久化同一 group ID 和人工切点依据。不复制、不改写原片，不自动采用、解锁或改时间线；用户可独立选择其中某镜头，锁定及旧剧本基准仍然生效。登记、重做与明确采用组成员时核对实际原始媒体摘要。人工切点不是模型理解剧情、说话人或表演质量的证据，原始视频未被重新生成。
 
+同一面板可显式分析已导入的短原片（≤60秒、3600实际帧、256MiB、约4K像素数量；90秒操作上限）。使用 [FFmpeg scdet](https://ffmpeg.org/ffmpeg-filters.html#scdet) 默认阈值10，逐帧核对 FFprobe 原生 PTS、源 SHA 和实际相邻画面；超过12个只展示分数最高的12个，明确总数。闪光可能误报、渐变可能漏报，未发现候选不代表没有切点；分数不是置信度，不做目标 beat 匹配。VFR 原片须先走已有明确 CFR 工作副本流程，候选仅对应所选副本。只有真实 PTS 和现有项目源帧采样都精确对应时显示项目帧，否则不舍入。证据是可取消、绑定当前修订与分集的私有只读预览，不填充或修改人工区间、不登记/采用候选；不影响原片、锁定视频、配音和时间线。更长原片或无法分析的素材仍可使用原人工流程。
+
 - Omni 参考图从实际采用的 CAS 素材读取，`media/<sha>.media` 不具有图片格式语义；通过原始 SHA-256、真实 PNG/JPEG 签名和 FFprobe 静态帧解码确定正式 MIME。无不支持格式的回退或转码。
 
 ### 已有字幕及实际配音的原地控制回片采用
