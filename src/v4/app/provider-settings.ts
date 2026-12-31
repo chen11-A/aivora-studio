@@ -2,6 +2,7 @@ import { safeStorage } from "electron";
 import { readFile, writeFile, rename, mkdir, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import type { OperatorTrust } from "../providers/operator-promo";
 import {
   discoverModels,
   RuntimeStore,
@@ -75,6 +76,48 @@ export class ProviderSettingsStore {
 
   get runtimeStore(): RuntimeStore | null {
     return this.runtime;
+  }
+
+  /** Private main-only credential lookup for the one reviewed director route.
+   * Never returned by the public settings view or renderer IPC. */
+  operatorCredential(trust: OperatorTrust) {
+    return this.enqueue(async () => {
+      if (this.runtime) {
+        const route = this.runtime.listRoutes().find((r) => r.task === "director");
+        const account = route ? this.runtime.findAccount(route.accountId) : undefined;
+        if (
+          !this.isSecure() ||
+          !account ||
+          !route ||
+          account.scope.provider !== "openai" ||
+          account.scope.remoteProjectId !== trust.projectId ||
+          account.scope.credentialRevision !== route.credentialRevision ||
+          route.modelId !== trust.model.id
+        ) {
+          throw Error("当前导演账户不是独立操作员批准项目/模型，或系统密钥库不可用。");
+        }
+        const secret = this.decrypt(account.keyCipher);
+        if (!secret.trim()) throw Error("当前批准账户没有真实密钥。");
+        return { accountId: account.scope.accountId, credentialRevision: account.scope.credentialRevision, secret };
+      }
+      const state = await this.loadJson();
+      const route = state.routes.find((r) => r.task === "director");
+      const account = state.accounts.find((a) => a.scope.accountId === route?.accountId);
+      if (
+        !this.isSecure() ||
+        !account ||
+        !route ||
+        account.scope.provider !== "openai" ||
+        account.scope.remoteProjectId !== trust.projectId ||
+        account.scope.credentialRevision !== route.credentialRevision ||
+        route.modelId !== trust.model.id
+      ) {
+        throw Error("当前导演账户不是独立操作员批准项目/模型，或系统密钥库不可用。");
+      }
+      const secret = this.decrypt(account.keyCipher);
+      if (!secret.trim()) throw Error("当前批准账户没有真实密钥。");
+      return { accountId: account.scope.accountId, credentialRevision: account.scope.credentialRevision, secret };
+    });
   }
 
   /** Controlled Main-process single-use credential resolution; never serialized to Renderer/MCP/SQLite. */
@@ -184,8 +227,6 @@ export class ProviderSettingsStore {
   }
 
   async request(request: ProviderSettingsRequest): Promise<ProviderSettingsView> {
-    // Run slow HTTP model discovery OUTSIDE the write lock so concurrent account switches/deletions
-    // take effect immediately and invalidate stale in-flight discovery responses (F12 gate).
     if (request.kind === "discoverProviderModels") {
       return this.discoverOutsideLock(request.accountId);
     }

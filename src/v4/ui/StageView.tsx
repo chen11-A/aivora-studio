@@ -2,18 +2,18 @@ import { Box } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
-import { sampleStageContributors, sampleStageFrame } from "../stage";
-import type { RenderPlan } from "../timeline";
-import { ticksToSeconds } from "../timeline";
+import { sampleStageContributors, sampleStageFrame, type SceneSample } from "../stage";
+import { assertCurrentStagePlan, plannedStageBinding, stagePlanningContext } from "../stage/planning";
+import { ticksToSeconds, type RenderPlan } from "../timeline";
 import { initialStage } from "./stage-draft";
 export { StageInspector } from "./StageInspector";
 
-type Sample = NonNullable<ReturnType<typeof sampleStageFrame>>;
+type Sample = SceneSample & { frame: number };
 type Vec = [number, number, number];
 
 const STAGE_PALETTE = ["#e09f3e", "#5ec299", "#94a3b8"] as const;
 
-function ThreePreview({ sample }: { sample: Sample }) {
+export function ThreePreview({ sample }: { sample: Sample }) {
   const host = useRef<HTMLDivElement>(null);
   const [fallback, setFallback] = useState(false);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -79,6 +79,15 @@ function ThreePreview({ sample }: { sample: Sample }) {
             ? new THREE.SphereGeometry(0.5, 12, 8).scale(x, y, z)
             : new THREE.BoxGeometry(x, y, z);
       mesh(geom, color, item.position, item.rotation);
+      if (item.shape === "capsule") {
+        const a = new THREE.Vector3(...item.position);
+        const b = new THREE.Vector3(0, 0, Math.max(x, z) * 1.7).applyEuler(new THREE.Euler(...item.rotation)).add(a);
+        const lineGeometry = new THREE.BufferGeometry().setFromPoints([a, b]);
+        const material = new THREE.LineBasicMaterial({ color: "#f8fafc" });
+        geometry.push(lineGeometry);
+        materials.push(material);
+        scene.add(new THREE.Line(lineGeometry, material));
+      }
     });
 
     const draw = () => {
@@ -170,9 +179,14 @@ function ProjectedStage({ sample }: { sample: Sample }) {
         g.dispose();
       };
       sample.landmarks.forEach((item) => shape(item.size, item.position, [0, 0, 0], "#6b7280", "box"));
-      sample.objects.forEach((item, index) =>
-        shape(item.size, item.position, item.rotation, STAGE_PALETTE[index % STAGE_PALETTE.length]!, item.shape),
-      );
+      sample.objects.forEach((item, index) => {
+        shape(item.size, item.position, item.rotation, STAGE_PALETTE[index % STAGE_PALETTE.length]!, item.shape);
+        if (item.shape === "capsule") {
+          const a = new THREE.Vector3(...item.position);
+          const b = new THREE.Vector3(0, 0, Math.max(item.size[0], item.size[2]) * 1.7).applyEuler(new THREE.Euler(...item.rotation)).add(a);
+          line(a, b, "#f8fafc", 2);
+        }
+      });
       ctx.font = "12px sans-serif";
       ctx.fillStyle = "#a3acb9";
       ctx.fillText("Canvas 透视投影 · WebGL 不可用", 12, 20);
@@ -236,6 +250,28 @@ export function StageView({
   const sceneId = sample?.sceneId ?? snapshot.shots.find((shot) => shot.id === (span?.shotId ?? span?.clipId))?.sceneId;
   const scene = sceneId ? snapshot.stage.worlds.find((item) => item.sceneId === sceneId) : undefined;
   if (!sceneId) return <div className="monitor-empty">先采用视频镜头，才有可同步的场次时间。</div>;
+  if (!sample && scene?.planning) {
+    try {
+      if (!span) throw Error("当前实际剪辑不存在");
+      const binding = plannedStageBinding(snapshot, scene, span.clipId);
+      return (
+        <div className="monitor-empty">
+          <strong>批准的场次调度尚未关联当前素材</strong>
+          <p>当前同镜头等长 1× 源区间可关联，不证明回片动作与计划一致。其它声音与剪点不变。</p>
+          <button disabled={busy} onClick={() => edit({ type: "setStageBinding", binding }, "按批准计划关联实际媒体")}>
+            按批准计划关联实际媒体
+          </button>
+        </div>
+      );
+    } catch (error) {
+      return (
+        <div className="monitor-empty">
+          <strong>批准的 3D 调度需要核对关联</strong>
+          <p>{error instanceof Error ? error.message : String(error)}</p>
+        </div>
+      );
+    }
+  }
   if (!sample) {
     return (
       <div className="monitor-empty">
@@ -291,6 +327,14 @@ export function StageView({
       </div>
     );
   }
+  let oldPlan = false;
+  if (scene?.planning) {
+    try {
+      assertCurrentStagePlan(scene, stagePlanningContext(snapshot, scene.sceneId));
+    } catch {
+      oldPlan = true;
+    }
+  }
   return (
     <div
       className="stage-view"
@@ -303,7 +347,7 @@ export function StageView({
     >
       <ThreePreview sample={sample} />
       <div className="stage-overlay">
-        3D 剧本驱动代理 · 机位：{sample.camera.name} · FOV {sample.camera.fov}°
+        3D 本地代理 · 机位：{sample.camera.name} · FOV {sample.camera.fov}°{oldPlan ? " · 历史调度" : ""}
         <br />
         主帧 {sample.frame} · 源时刻 {ticksToSeconds(sample.sourceTick).toFixed(3)}s · 场次表演 {ticksToSeconds(sample.performanceTick).toFixed(3)}s
       </div>

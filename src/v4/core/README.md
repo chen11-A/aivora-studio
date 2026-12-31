@@ -109,3 +109,5 @@ canonical, and mixed durable/manual batch undo retains only the independently ow
 Tests exercise real FFmpeg media import, corruption, actual SQLite registration/undo/reopen and
 rollback on invalid managed path. This does not imply real paid job dispatch or automatic
 provider recovery from an actual account.
+
+Actual adopted V1 tail reference exports now write a v2 manifest with a one-time receipt ID. The project-owned SQLite `continuity_receipts` table records only that original canonical receipt SHA-256, after successful local extraction and byte verification, independently of edit/Undo revision. Opening a user-selected `manifest.json` requires its original digest in this same project and verifies the sibling PNG and current source/placement; it never registers a receipt from imported JSON. Missing v1/unknown/backup records cannot be re-proven by their self-asserted image SHA. Trusted but changed placement is historical, and damaged files are rejected without deleting originals. Reopening does not re-render, adopt, or authorize a model.

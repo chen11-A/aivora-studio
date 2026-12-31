@@ -3,6 +3,8 @@ import { useState } from "react";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
 import { groupShotOptions, validateShotGroup } from "../app/shot-group";
 import { frameToTick, ticksToSeconds } from "../timeline";
+import { GroupCutReview } from "./GroupCutReview";
+import { GroupSemanticReview } from "./GroupSemanticReview";
 
 export function ShotGroupPanel({
   snapshot,
@@ -24,6 +26,7 @@ export function ShotGroupPanel({
   const asset = snapshot.assets.find((item) => item.id === assetId && item.kind === "video");
   const frameTick = frameToTick(1, snapshot.timeline.frameRate);
   const maxFrame = Math.floor((asset?.durationTick ?? 0) / frameTick);
+  const selected = shots.filter((shot) => ranges[shot.id] !== undefined).map((shot) => shot.id);
   const rows = shots
     .filter((shot) => ranges[shot.id] !== undefined)
     .map((shot) => ({
@@ -60,7 +63,7 @@ export function ShotGroupPanel({
 
   async function autoDetectCuts() {
     if (!asset) return;
-    const chosenIds = Object.keys(ranges).length >= 2 ? shots.filter((s) => ranges[s.id] !== undefined).map((s) => s.id) : shots.map((s) => s.id);
+    const chosenIds = selected.length >= 2 ? selected : shots.map((s) => s.id);
     setDetecting(true);
     setDetectNote("");
     setReviewed(false);
@@ -92,7 +95,7 @@ export function ShotGroupPanel({
     <details className="panel batch-panel">
       <summary>长视频按镜头分段登记（候选）</summary>
       <p className="hint">
-        同一已导入原片可分配给多个当前分集镜头。支持 FFmpeg 自动检测切点并预填，必须人工核对后登记为独立候选；不裁毁原片、不自动采用候选。
+        同一已导入原片可分配给多个当前分集镜头。手动核对切点，登记一次即可形成独立候选；不裁毁原片、不采用候选、不改变锁定状态。切点依据为人工复核，不代表模型已识别剧情或镜头匹配。
       </p>
       <label className="field">
         已导入原片
@@ -123,13 +126,22 @@ export function ShotGroupPanel({
         <>
           <div className="row between wrap">
             <p className="hint tabular">
-              实际时长 {ticksToSeconds(asset.durationTick!).toFixed(3)}s · 项目时间格 {snapshot.timeline.frameRate.num}/{snapshot.timeline.frameRate.den} FPS · 结束帧最多 {maxFrame}（不含）
+              实际时长 {ticksToSeconds(asset.durationTick!).toFixed(3)}s · 项目时间格 {snapshot.timeline.frameRate.num}/{snapshot.timeline.frameRate.den} FPS · 结束帧最多 {maxFrame}（不含）。使用项目时间格换算原片时间，不假定原片帧率相同。
             </p>
             <button disabled={busy || detecting} onClick={() => void autoDetectCuts()}>
               <Scissors size={14} strokeWidth={1.75} aria-hidden="true" /> 自动检测切点 (FFmpeg)
             </button>
           </div>
           {detectNote && <small>{detectNote}</small>}
+          <GroupCutReview key={asset.id} snapshot={snapshot} assetId={asset.id} busy={busy || detecting} />
+          <GroupSemanticReview
+            key={`${snapshot.project.id}:${snapshot.revision}:${snapshot.production.activeEpisodeId}:${asset.id}:${selected.join("|")}`}
+            snapshot={snapshot}
+            assetId={asset.id}
+            shotIds={selected}
+            maxFrame={maxFrame}
+            busy={busy || detecting}
+          />
           {shots.map((shot, index) => {
             const range = ranges[shot.id];
             const locked = snapshot.production.takeSelections.some((item) => item.shotId === shot.id && item.locked);

@@ -1,6 +1,7 @@
 import { ArrowRight, Film, Video } from "lucide-react";
 import { useState } from "react";
 import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
+import { emptySceneRemovalIssue } from "../core/scene-removal";
 import { ticksToSeconds } from "../timeline";
 import { FilmAssets } from "./FilmAssets";
 import { ReferenceQCPanel } from "./ReferenceQCPanel";
@@ -34,7 +35,7 @@ export function AssetsStageView({
           <p>管理多视角角色/场景/道具参考、固定配音音色与原始视频素材库；原始媒体字节严格只读留存。</p>
         </div>
         <button className="primary" onClick={onNextStage}>
-          分镜 <ArrowRight size={14} strokeWidth={1.75} aria-hidden="true" />
+          分镜<ArrowRight size={14} strokeWidth={1.75} aria-hidden="true" />
         </button>
       </div>
       <VfrPanel
@@ -58,16 +59,34 @@ export function AssetsStageView({
             场次 <span>{episodeScenes.length}</span>
           </h2>
           <div>
-            {episodeScenes.map((scene, index) => (
-              <div className="list-item" key={scene.id}>
-                <span className="index">{String(index + 1).padStart(2, "0")}</span>
-                <div>
-                  <strong>{scene.title}</strong>
-                  <small className="tabular">{snapshot.shots.filter((shot) => shot.sceneId === scene.id).length} 个镜头</small>
+            {episodeScenes.map((scene, index) => {
+              const issue = emptySceneRemovalIssue(snapshot, scene.id);
+              const count = snapshot.shots.filter((shot) => shot.sceneId === scene.id).length;
+              return (
+                <div className="list-item" key={scene.id}>
+                  <span className="index">{String(index + 1).padStart(2, "0")}</span>
+                  <div>
+                    <strong>{scene.title}</strong>
+                    <small className="tabular">{count} 个镜头</small>
+                    {issue && count === 0 && <small>{issue}</small>}
+                  </div>
+                  {!issue && (
+                    <button
+                      aria-label={`删除空场次 ${scene.title}`}
+                      disabled={busy || rendering}
+                      onClick={() => {
+                        if (window.confirm(`删除空场次「${scene.title}」？不会删除任何镜头或素材，可撤销。`)) {
+                          edit({ type: "removeEmptyScene", sceneId: scene.id }, "删除空场次");
+                        }
+                      }}
+                    >
+                      删除空场
+                    </button>
+                  )}
                 </div>
-              </div>
-            ))}
-            {snapshot.scenes.length === 0 && <p className="hint">尚无场次，请添加场次。</p>}
+              );
+            })}
+            {episodeScenes.length === 0 && <p className="hint">当前分集尚无场次，请添加场次。</p>}
           </div>
           <div className="row add-row">
             <input aria-label="新场次名称" placeholder="新场次名称" value={sceneTitle} onChange={(e) => setSceneTitle(e.target.value)} />
@@ -88,7 +107,7 @@ export function AssetsStageView({
               本地视频 <span>{videoAssets.length}</span>
             </h2>
             <button className="primary" disabled={busy} onClick={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision }, "导入视频")}>
-              <Video size={14} strokeWidth={1.75} aria-hidden="true" /> 导入视频
+              <Video size={14} strokeWidth={1.75} aria-hidden="true" />导入视频
             </button>
           </div>
           <div>

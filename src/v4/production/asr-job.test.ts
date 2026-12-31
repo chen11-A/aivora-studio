@@ -51,7 +51,8 @@ describe("ASR production binding bridge actual approved local WAV with injected 
    ]}]}]};
    let late=false;
    const transport=vi.fn(async(_url:string,_init:RequestInit)=>{
-     if(late)edit(repo,{type:"setEpisodeSubtitles",episodeId:"e",document:{...doc,lines:[{...doc.lines[0]!,variants:[{...doc.lines[0]!.variants[0]!,text:"另一个人工版本",revision:2}]}]}});
+     // Actual text-only manual edit detaches the earlier voice binding, retaining its asset and placement.
+     if(late)edit(repo,{type:"setEpisodeSubtitles",episodeId:"e",document:{...doc,lines:[{...doc.lines[0]!,variants:[{...doc.lines[0]!.variants[0]!,text:"另一个人工版本",revision:2,voice:undefined}]}]}});
      return Response.json({...raw,id:late?"late-response":"response"});
    });
    const proof:CreditEvidence={requestId:job.request.id,billingScope:"fixture",proofId:"fixture",availableMicrosUsd:100,boundMicrosUsd:10,expiresAt:2000,funding:"provider-enforced-credits-only"};
@@ -75,8 +76,12 @@ describe("ASR production binding bridge actual approved local WAV with injected 
    const stale=await dispatchSpeechAlignmentJob(repo,next,{...deps,approval:{...deps.approval!,requestId:next.request.id},verifyCreditOnly:()=>({...proof,requestId:next.request.id})});
    expect(stale.status).toBe("stale");expect(stale.review).toBe("unreviewed");
    expect(repo.listSpeechEvidence().map(e=>e.status)).toEqual(["stale","stale"]);
-   expect(repo.snapshot().production.subtitleDocuments[0]?.document.lines[0]?.variants[0]?.text).toBe("另一个人工版本");
-   expect(repo.snapshot().timeline).toEqual(timeline);
+   const revised=repo.snapshot();
+   expect(revised.production.subtitleDocuments[0]?.document.lines[0]?.variants[0]).toEqual(
+     {language:"zh",text:"另一个人工版本",manual:true,revision:2});
+   expect(revised.timeline).toEqual(timeline);
+   expect(revised.assets).toEqual(before.assets);expect(readFileSync(repo.resolveAssetPath(voice.id))).toEqual(bytes);
+   expect(transport).toHaveBeenCalledTimes(2);
   }finally{repo.close();ledger.close();rmSync(root,{recursive:true,force:true});}
  },30000);
 });

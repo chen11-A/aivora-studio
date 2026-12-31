@@ -1,10 +1,12 @@
 import { AudioWaveform, Cloud, Scissors } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
+import type { SpeechAuditionRequest, SpeechAuditionSelection } from "../app/speech-audition-contract";
 import { currentDirectorProposal } from "../film";
-import { compileSubtitles, selectSubtitleLanguage, setSubtitleVariant, type SubtitleDocument } from "../subtitles";
+import { compileSubtitles, isSubtitleVoiceTrack, selectSubtitleLanguage, setSubtitleVariant, type SubtitleDocument } from "../subtitles";
 import { secondsToTicks, ticksToSeconds, type RenderPlan, type TimelineClip } from "../timeline";
 import { SpeechReview } from "./SpeechReview";
+import { VoiceAudition } from "./VoiceAudition";
 
 export function SubtitlePanel({
   snapshot,
@@ -15,6 +17,8 @@ export function SubtitlePanel({
   edit,
   exportSrt,
   act,
+  programmePlayback,
+  onAuditionStart,
 }: {
   snapshot: Snapshot;
   plan: RenderPlan;
@@ -24,6 +28,8 @@ export function SubtitlePanel({
   edit(command: RevisionEdit, description: string): void;
   exportSrt(): void;
   act?(request: DesktopRequest, description: string): Promise<void>;
+  programmePlayback?: number;
+  onAuditionStart?(): void;
 }) {
   const episodeId = snapshot.production.activeEpisodeId;
   const document: SubtitleDocument = snapshot.production.subtitleDocuments.find((item) => item.episodeId === episodeId)?.document ?? {
@@ -44,9 +50,36 @@ export function SubtitlePanel({
   const [voiceAsset, setVoiceAsset] = useState("");
   const [voiceEnd, setVoiceEnd] = useState("");
   const [alignNote, setAlignNote] = useState("");
+  const [audition, setAudition] = useState<{ scope: string; request: SpeechAuditionRequest }>();
+
+  const scope = JSON.stringify([snapshot.project.id, snapshot.revision, episodeId, lineId, lang, voiceAsset, voiceEnd, clip?.id, programmePlayback]);
+  useEffect(() => setAudition((old) => (old?.scope === scope ? old : undefined)), [scope]);
+
+  const chooseAudition = (selection: SpeechAuditionSelection) => {
+    onAuditionStart?.();
+    setAudition({
+      scope,
+      request: {
+        kind: "speechAudition",
+        projectId: snapshot.project.id,
+        revision: snapshot.revision,
+        requestId: crypto.randomUUID(),
+        selection,
+      },
+    });
+  };
 
   const line = shot?.lines.find((item) => item.beatId === beatId);
   const currentLine = document.lines.find((item) => item.id === lineId);
+  const variant = currentLine?.variants.find((v) => v.language === lang.trim());
+  const candidate = snapshot.assets.find((a) => a.id === voiceAsset && a.kind === "audio");
+  let candidateEnd = 0;
+  try {
+    candidateEnd = voiceEnd.trim() ? secondsToTicks(Number(voiceEnd)) : (candidate?.durationTick ?? 0);
+  } catch {
+    /* invalid edit input */
+  }
+  const selectedScope = episodeId && currentLine ? { episodeId, lineId: currentLine.id, language: lang.trim() } : undefined;
   const sourceStart = start === "" ? (clip?.sourceInTick ?? 0) / frameTick : Number(start);
   const sourceEnd = end === "" ? (clip?.sourceOutTick ?? 0) / frameTick : Number(end);
   const apply = (next: SubtitleDocument, description: string) => {
@@ -116,7 +149,13 @@ export function SubtitlePanel({
         setSubtitleVariant(
           document,
           currentLine.id,
-          { language: lang.trim(), text: translation, revision: old ? old.revision + 1 : 0, manual: true, voice: old?.voice },
+          {
+            language: lang.trim(),
+            text: translation,
+            revision: old ? old.revision + 1 : 0,
+            manual: true,
+            voice: old?.text === translation ? old.voice : undefined,
+          },
           old?.revision,
         ),
         "保存字幕语言版本",
@@ -139,11 +178,7 @@ export function SubtitlePanel({
         revision: snapshot.revision,
         assetId: asset.id,
         expectedText: currentLine.sourceText,
-        placement: {
-          timelineStartTick: 0,
-          clipDurationTick: asset.durationTick,
-          sourceInTick: 0,
-        },
+        placement: { timelineStartTick: 0, clipDurationTick: asset.durationTick, sourceInTick: 0 },
       });
       if (res.kind === "localSpeechAligned") {
         setAlignNote(
@@ -158,10 +193,15 @@ export function SubtitlePanel({
   };
 
   return (
-    <details className="panel subtitle-panel">
+    <details
+      className="panel subtitle-panel"
+      onToggle={(e) => {
+        if (!e.currentTarget.open) setAudition(undefined);
+      }}
+    >
       <summary>字幕 · {compiled.cues.length} 个当前语言时间段</summary>
       <p className="hint">
-        人工字幕锚定当前采用视频的源帧，裁切和拆分时自动重新映射。支持提取短段 WAV、绑定角色配音与低置信度自动降级的本地逐词能量对齐。
+        人工字幕锚定当前采用视频的源帧，裁切和拆分时自动重新映射。文字是计划对白或人工录入，并非已证实的实际发声/口型。当前语言字幕会烧录到视频预览和 MP4。
       </p>
 
       {!!shot?.lines.length && clip ? (
@@ -267,6 +307,10 @@ export function SubtitlePanel({
             </div>
           )}
 
+          {currentLine?.variants.some((v) => v.language === lang.trim() && v.voice) && (
+            <small>改动这段文字后，旧录音会保留在素材库，不会自动作为新版配音；请听过后重新绑定。</small>
+          )}
+
           {currentLine && (
             <div className="row wrap">
               <label className="field">
@@ -293,6 +337,17 @@ export function SubtitlePanel({
                 />
               </label>
               <button disabled={busy || !voiceAsset} onClick={saveVoice}>绑定实际配音</button>
+              <button
+                disabled={busy || !variant || !selectedScope || !candidate || candidateEnd <= 0 || candidateEnd > (candidate.durationTick ?? 0)}
+                onClick={() => {
+                  if (selectedScope && candidate) chooseAudition({ ...selectedScope, mode: "candidate", assetId: candidate.id, sourceOutTick: candidateEnd });
+                }}
+              >
+                试听待绑定音频
+              </button>
+              {variant?.voice && selectedScope && (
+                <button disabled={busy} onClick={() => chooseAudition({ ...selectedScope, mode: "bound" })}>试听当前绑定音频</button>
+              )}
               <button disabled={busy || !voiceAsset} onClick={() => void runLocalAlign()}>
                 <AudioWaveform size={14} strokeWidth={1.75} aria-hidden="true" /> 本地能量对齐
               </button>
@@ -316,6 +371,7 @@ export function SubtitlePanel({
                   <Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> AI 角色配音
                 </button>
               )}
+              <small className="hint">独立试听当前支持可精确核验的短 PCM WAV；其它导入格式仍可按原流程绑定。</small>
             </div>
           )}
 
@@ -348,7 +404,7 @@ export function SubtitlePanel({
             <p className="hint" role={issue.severity === "error" ? "alert" : undefined} key={index}>{issue.message}</p>
           ))}
 
-          <p className="hint">语言切换不自动替换已采用声音。配音必须重新核对时长及声音所有权。</p>
+          <p className="hint">语言切换不自动替换已采用声音。配音必须重新核对时长及声音所有权，原生混音和外部对白重叠时禁止应用。</p>
           <div className="row wrap">
             <button
               disabled={busy || !document.lines.some((item) => item.variants.some((variant) => variant.language === document.language && variant.voice))}
@@ -367,8 +423,23 @@ export function SubtitlePanel({
         </>
       )}
 
+      {snapshot.timeline.tracks.some((t) => t.kind === "audio" && isSubtitleVoiceTrack(t.id)) && (
+        <button
+          disabled={busy}
+          onClick={() => {
+            if (window.confirm("移除当前分集所有已应用的字幕配音轨？保留素材、字幕配音绑定及其它音轨，可撤销。")) {
+              edit({ type: "clearAppliedSubtitleVoiceTracks" }, "移除已应用的字幕配音轨");
+            }
+          }}
+        >
+          移除已应用的字幕配音轨
+        </button>
+      )}
+
       {!!document.wordHighlightApprovals?.length && (
-        <p className="hint">{document.wordHighlightApprovals.length} 条人工逐词高亮审批；失效时保留普通文字。SRT 为普通字幕。</p>
+        <p className="hint">
+          {document.wordHighlightApprovals.length} 条人工逐词高亮审批；预览及导出重新核实实际语音和字幕依据，失效时保留普通文字。SRT 为普通字幕。
+        </p>
       )}
       <SpeechReview
         key={`${snapshot.project.id}:${snapshot.revision}:${episodeId}:${currentLine?.id ?? "all"}`}
@@ -376,7 +447,14 @@ export function SubtitlePanel({
         lineId={currentLine?.id}
         busy={busy}
         edit={edit}
+        onAudition={(record) => {
+          if (episodeId) chooseAudition({ episodeId, lineId: record.lineId, language: record.language, mode: "evidence", recordId: record.recordId });
+        }}
+        onAuditionSelectionChanged={() => setAudition((old) => (old?.request.selection.mode === "evidence" ? undefined : old))}
       />
+      {audition?.scope === scope && (
+        <VoiceAudition key={audition.request.requestId} request={audition.request} onClose={() => setAudition(undefined)} onPlay={onAuditionStart} />
+      )}
       {error && <p role="alert">{error}</p>}
     </details>
   );

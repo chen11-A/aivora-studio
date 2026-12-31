@@ -17,7 +17,12 @@
    references and explicit recognized speaker-name line labels. Ambiguous prose attribution is
    a review item, even when the character's name appears somewhere in the source.
    assembleFilmOutline requires every approved chunk in order and uses the existing FilmOutline
-   validator. confirmOutlineSpeakers requires every ambiguous beat explicitly reviewed and permits
+   validator. Contextual evidence range coverage does not prove all action text was extracted.
+   The assembled candidate includes a derived actionTextReview, shared with the existing outline
+   confirmation UI: uniquely located literal excerpts may cover a shared wide quote; uncovered
+   nonblank source ranges and ambiguous/paraphrased actions are nonblocking review advice, not
+   a claim of missing events or narrative completeness. No dialogue-prefix check is replaced.
+   confirmOutlineSpeakers requires every ambiguous beat explicitly reviewed and permits
    a correction to another known character. The caller must present the candidate for reviewer
    approval before issuing the existing setFilmOutline command; creative expansions are separate.
 4. compileDirectorRequest binds the exact approved outline, selected reference asset digests and
@@ -54,3 +59,65 @@ Tests cover long Unicode source, missing/reversed source/tail/beat, wrong speake
 stale scope, explicit ambiguous speaker correction, impossibly short planned timing, provider
 request serialization with fixture capability only, and real SQLite/animatic entry.
 No actual provider requests or artist viewing were performed.
+
+
+## Long-outline application session (F02)
+
+The existing desktop story-review commands now use one revision-bound OutlineSession.
+Only the next nonblank approved chunk can prepare an exact provider request; whitespace
+is accounted locally. Earlier decoded identity records and the last scene are provisional
+continuation context, not new human approvals. Same-ID conflicts and ambiguous duplicate
+names are stopped for review, never silently merged. Each request requires its own immutable
+provider request ID, actual capability, trusted approval and enforced credit-only proof
+through the existing adapters and shared ledger. Confirming segmentation or a previous
+chunk cannot authorize the next body; no fallback model, implicit retry, or account
+lookup is introduced.
+
+The shipped composition has **no** trusted model/credit authority, so the real panel
+remains local-only and exposes no generation control. The worker rejects attempts to
+invoke the dispatch command directly. Only trusted backend composition may supply
+dependencies; tests instantiate that exact worker handler with a synthetic authority
+and injected HTTP responses, never an environment flag, renderer credential/proof or
+production fake account. The UI's actual candidate review and confirmation path is
+exercised against SQLite with that internal injected transport. It is not a real provider
+or production online-generation acceptance.
+
+A session keeps validated chunk results and the assembled outline candidate in memory.
+No partial result updates the project. The complete candidate exposes literal review
+advice, proposed expansions (not persisted as story facts) and mandatory explicit
+speaker choices for ambiguous attributions. Confirmation invokes the original
+`setFilmOutline` command at the same expected project revision. Old media, adopted
+takes, locks, voices, timeline and history are preserved. Changing revision invalidates
+the session. Each preparation has a separate opaque backend lease; targeted cancel
+revokes that lease permanently, even before a queued dispatch starts. Repeated preview
+can create a fresh lease, but it cannot revive an older queued approval/dispatch: the
+backend must freshly authorize the new lease and the exact provider request. Recreating
+the identical approved scope in the same revision keeps the stable deterministic
+attempt ID: an existing global ledger record
+blocks dispatch again. Closing the session before confirmation discards its
+unconfirmed in-memory candidate; no automatic replay or recovery of possibly billed
+provider tasks is claimed. A future real accounting/recovery authority remains required
+before production online dispatch.
+
+
+## Rich director review application session (F02)
+
+The existing director panel now uses DirectorSession and the same rich compiler/decoder,
+not the former simplified three-field planning protocol. The actual prepared request
+also includes each beat's minimum frame estimate from the existing timing contract.
+Current image references are offered as immutable metadata only; the model must select
+necessary versions, not every mother/variant. Only trusted injected backend authority
+can prepare an executable request. The deployed Worker remains preview-only.
+Prepared request ID is stable but cancel checks the exact local lease, and no lease
+can create funding authority or bypass the application ledger.
+
+The durable candidate's optional review records the offered catalog digest and exact
+planned references per namespaced project shot, plus proposed expansions as distinct
+guidance. The original add/adoptDirectorProposal commands retain their separation.
+Old manual proposals and immutable reference records are preserved without migration.
+Actual new adoption or a new read-only batch review checks selected current reference
+versions; unchosen catalog entries becoming historical do not invalidate other
+shots. Existing adopted plan preview can still display its immutable planned image
+(first only, or honest placeholder). No automatic reference upload or provider
+generation is implied. The tests use injected text responses, real managed PNG/PCM/
+video and SQLite, and actual animatic rendering with a decoded color witness.

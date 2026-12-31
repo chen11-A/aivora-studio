@@ -9,6 +9,7 @@ export interface ProviderAccountScope {
   readonly credentialRevision: string;
   readonly billingScope: string;
   readonly remoteProjectId: string;
+  readonly organizationId?:string;
 }
 export interface ProviderModelListing {
   readonly id: string;
@@ -95,8 +96,14 @@ export async function discoverModels(
         ? { "x-goog-api-key": credential }
         : volc
           ? { Authorization: `Bearer ${credential}` }
-          : { Authorization: `Bearer ${credential}`, "OpenAI-Project": account.remoteProjectId };
+          : {
+              Authorization: `Bearer ${credential}`,
+              "OpenAI-Project": account.remoteProjectId,
+              ...(account.organizationId ? { "OpenAI-Organization": account.organizationId } : {}),
+            };
       const response = await transportOnce(deps, signal, url.toString(), headers, "GET");
+      if (!google && !volc && account.organizationId && response.headers.get("openai-organization") !== account.organizationId)
+        throw Error("OpenAI 模型目录未证明批准的组织归属。");
       let raw: unknown;
       try { raw = await response.json(); } catch { throw new Error("模型目录响应不是有效 JSON。"); }
       if (signal.aborted) throw new Error("请求已取消。");

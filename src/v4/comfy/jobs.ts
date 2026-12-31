@@ -8,7 +8,7 @@ import { canonicalJson } from "../core/json";
 import { type ComfyNetworkDependencies,checkScope,localJson,localRequest,jsonBody,MAX_FILE } from "./network";
 import { inspectComfy } from "./inspect";
 import { ComfyLedger,type ComfyReceipt } from "./ledger";
-import { sha256,parsePrepared,validateComfyWorkflow,type PreparedComfyJob,type ComfyBinding,type ComfyWorkflow,type ComfyTarget } from "./workflow";
+import { sha256,parsePrepared,validateComfyWorkflow,validateControlVideoTiming,type PreparedComfyJob,type ComfyBinding,type ComfyWorkflow,type ComfyTarget } from "./workflow";
 
 export interface ComfyJobDependencies extends ComfyNetworkDependencies{
   readonly ledger:ComfyLedger;
@@ -53,7 +53,7 @@ function requireCurrent(job:PreparedComfyJob,deps:ComfyJobDependencies):void{
 }
 function result(job:PreparedComfyJob,nativeId:string|null,kind:Extract<ComfyJobResult,{message:string}>["kind"],message:string):ComfyJobResult{return {kind,jobId:job.id,nativeId,message};}
 function ext(mime:ComfyBinding["mimeType"]):string{return mime==="image/png"?"png":mime==="image/jpeg"?"jpg":"mp4";}
-async function readBinding(job:PreparedComfyJob,binding:ComfyBinding,deps:ComfyJobDependencies):Promise<Buffer>{
+async function readBinding(job:PreparedComfyJob,binding:ComfyBinding,deps:ComfyJobDependencies,g:ComfyWorkflow):Promise<Buffer>{
   requireCurrent(job,deps);
   const path=await deps.resolveAsset(binding.assetId);
   const info=await stat(path);
@@ -63,6 +63,7 @@ async function readBinding(job:PreparedComfyJob,binding:ComfyBinding,deps:ComfyJ
   if(bytes.length!==info.size||sha256(bytes)!==binding.sha256)throw new Error("引用素材摘要已改变。");
   if(binding.mimeType==="video/mp4"){
     if(!probe.video||bytes.length<16||bytes.toString("ascii",4,8)!=="ftyp")throw new Error("控制视频不是实际 MP4。");
+    validateControlVideoTiming(g,job.outputNodeId,binding.nodeId,probe.video);
   }else if(!probe.image||!(binding.mimeType==="image/png"?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):
     bytes[0]===255&&bytes[1]===216&&bytes[bytes.length-2]===255&&bytes[bytes.length-1]===217))throw new Error("引用素材不是实际指定类型图片。");
   requireCurrent(job,deps);
@@ -107,7 +108,7 @@ export async function submitComfyJob(job:PreparedComfyJob,deps:ComfyJobDependenc
   const sources:{binding:ComfyBinding;bytes:Buffer}[]=[];
   let total=0;
   for(const binding of job.bindings){
-    const bytes=await readBinding(job,binding,deps);total+=bytes.length;
+    const bytes=await readBinding(job,binding,deps,g);total+=bytes.length;
     if(total>MAX_INPUT)throw new Error("本次引用素材总大小超过本地上限。");
     sources.push({binding,bytes});
   }
@@ -212,6 +213,12 @@ export async function pollComfyJob(job:PreparedComfyJob,deps:ComfyJobDependencie
 }
 function cancelableNativeId(receipt:ComfyReceipt):string|null{
   return receipt.state==="accepted"&&receipt.native_id&&UUID.test(receipt.native_id)?receipt.native_id:null;
+}
+/** Read-only local receipt; no server query or inference of remote state. */
+export function inspectComfyRecovery(job:PreparedComfyJob,deps:ReceiptScope){
+  const receipt=scoped(job,deps);
+  if(receipt.native_id!==null&&!UUID.test(receipt.native_id))throw Error("Worker 已受理任务身份无效。");
+  return {state:receipt.state,nativeId:receipt.native_id};
 }
 /** Read-only inspection shares the exact receipt and native-ID checks of cancellation. */
 export function inspectComfyCancellation(job:PreparedComfyJob,deps:ReceiptScope):string|null {

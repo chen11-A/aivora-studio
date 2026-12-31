@@ -1,6 +1,8 @@
 import { currentAssetCandidates, currentDirectorProposal } from "../film";
 import { compileTimeline,type TimelineDocument } from "../timeline";
 import { stageGuideBasis } from "../stage-export";
+import { assertPlannedStageRangeCurrent } from "../stage/planning";
+import { prepareGuidedAdoption,prepareFixedWindowAdoption } from "../production/guided-adoption";
 import { byId } from "../film/validation";
 import { validateSubtitleDocument } from "../subtitles";
 import { canonicalJson, detached } from "./json";
@@ -363,6 +365,10 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
               (variant.revision !== prior.revision + 1 || (prior.manual && !variant.manual))) {
             throw new Error("字幕语言修订已变化或受人工编辑保护。");
           }
+          if (prior?.voice && prior.text !== variant.text && variant.voice &&
+              canonicalJson(prior.voice) === canonicalJson(variant.voice)) {
+            throw new Error("台词已改变，请保存新文字后重新绑定已核对的录音；不沿用旧版配音。");
+          }
         }
       }
       const record = { episodeId: command.episodeId, document: detached(command.document) };
@@ -382,11 +388,33 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
       if (!take) throw new Error("镜头候选不存在。");
       requireCurrentBasis(content, take); validateTake(content, take);
       if(take.staleReason)throw Error("该回片已过期，不能直接采用。");
-      if(take.stageGuide&&stageGuideBasis(content.stage,compileTimeline(content.timeline as unknown as TimelineDocument),{startFrame:take.stageGuide.range.startFrame,endFrame:take.stageGuide.range.endFrame},{width:take.stageGuide.options.width,height:take.stageGuide.options.height,revision:take.stageGuide.options.revision})!==take.stageGuide.basisSha256)
-        throw Error("舞台指导依据已变化，不能直接采用旧回片。");
+      if(take.stageGuide){
+        const input=content as unknown as ProjectContent<TimelineDocument>,render=compileTimeline(input.timeline);
+        assertPlannedStageRangeCurrent(input,render,take.stageGuide.range);
+        if(stageGuideBasis(content.stage,render,take.stageGuide.range,take.stageGuide.options)!==take.stageGuide.basisSha256)
+          throw Error("舞台指导依据已变化，不能直接采用旧回片。");
+      }
       const selection = p.takeSelections.find((entry) => entry.shotId === take.shotId);
       if (selection?.locked && selection.takeId !== take.id) throw new Error("镜头已锁定。");
-      if (command.timeline !== undefined) {
+      if(command.fixedWindow!==undefined&&command.fixedWindow!==true)throw Error("固定窗口采用必须明确确认。");
+      if(command.fixedWindow&&take.stageGuide)throw Error("控制回片保留其已验证的专用采用合同。");
+      if(take.stageGuide||command.fixedWindow){
+        if(shotEpisode(content,take.shotId)!==p.activeEpisodeId)throw Error("候选不属于当前分集。");
+        const record=p.subtitleDocuments.find(item=>item.episodeId===p.activeEpisodeId);
+        const shot=currentDirectorProposal(content.film)!.shots.find(item=>item.id===take.shotId)!;
+        const timeline=content.timeline as unknown as TimelineDocument;
+        let prepared:ReturnType<typeof prepareGuidedAdoption>;
+        if(command.fixedWindow){
+          const prior=p.takes.find(item=>item.id===selection?.takeId);
+          if(!prior||prior.id===take.id||prior.shotId!==take.shotId||prior.staleReason||prior.scriptRevision!==take.scriptRevision||
+            prior.outlineId!==take.outlineId||prior.proposalId!==take.proposalId)throw Error("固定窗口需要同一当前镜头已采用的真实候选。");
+          if(p.episodeOverlays?.some(item=>item.episodeId===p.activeEpisodeId&&item.document.clips.length))throw Error("当前分集有绑定主画面的叠加轨，请先明确处理叠加依据，不自动改写。");
+          prepared=prepareFixedWindowAdoption(timeline,record?.document,prior,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);
+        }else prepared=prepareGuidedAdoption(timeline,record?.document,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);
+        if(command.timeline!==undefined&&canonicalJson(command.timeline)!==canonicalJson(prepared.timeline))throw Error("固定窗口或控制回片不能附带其它剪辑修改。");
+        content.timeline=detached(prepared.timeline) as unknown as T;
+        if(record&&prepared.document)record.document=detached(prepared.document);
+      }else if (command.timeline !== undefined) {
         const placements = videoPlacements(command.timeline).filter((clip) => (clip.shotId ?? clip.id) === take.shotId);
         if (shotEpisode(content, take.shotId) !== p.activeEpisodeId || !placements.some((clip) =>
           clip.assetId === take.assetId && (clip.takeId === undefined || clip.takeId === take.id) && clip.sourceInTick >= take.sourceInTick && clip.sourceOutTick <= take.sourceOutTick)) {

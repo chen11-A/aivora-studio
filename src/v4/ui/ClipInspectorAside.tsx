@@ -1,4 +1,3 @@
-import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useState } from "react";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
 import { isRetimed, type RenderPlan, type TimelineClip } from "../timeline";
@@ -18,6 +17,8 @@ export function ClipInspectorAside({
   busy,
   rendering,
   shotName,
+  orderAt,
+  moveTo,
   edit,
 }: {
   mode: "video" | "stage";
@@ -31,10 +32,13 @@ export function ClipInspectorAside({
   busy: boolean;
   rendering: string;
   shotName(id: string): string;
+  orderAt(target: number, from?: number): string[] | undefined;
+  moveTo(target: number, from?: number, follow?: boolean): void;
   edit(command: RevisionEdit, description: string): void;
 }) {
   const [rollDelta, setRollDelta] = useState("1");
   const [trimDraft, setTrimDraft] = useState<{ id: string; revision: number; start: string; end: string }>();
+  const [moveDraft, setMoveDraft] = useState<{ id: string; revision: number; value: string }>();
 
   const selectedSpan = plan.videoSpans.find((span) => span.clipId === selected?.id);
   const sourceLabel = selected ? snapshot.assets.find((a) => a.id === selected.assetId)?.name : undefined;
@@ -56,22 +60,8 @@ export function ClipInspectorAside({
     (Number(start) * frameTick !== trimmedStart || Number(end) * frameTick !== trimmedEnd);
 
   const adjacentTransition = (id: string) => plan.transitions.some((item) => item.leftClipId === id || item.rightClipId === id);
-
-  function canMove(direction: -1 | 1) {
-    const target = selectedIndex + direction;
-    if (selectedIndex < 0 || target < 0 || target >= clips.length) return false;
-    const ids = clips.map((clip) => clip.id);
-    [ids[target], ids[selectedIndex]] = [ids[selectedIndex]!, ids[target]!];
-    return plan.transitions.every((item) => ids.indexOf(item.rightClipId) === ids.indexOf(item.leftClipId) + 1);
-  }
-
-  function move(direction: -1 | 1) {
-    const target = selectedIndex + direction;
-    if (!canMove(direction)) return;
-    const ids = clips.map((clip) => clip.id);
-    [ids[target], ids[selectedIndex]] = [ids[selectedIndex]!, ids[target]!];
-    edit({ type: "reorder", clipIds: ids }, "调整镜头顺序");
-  }
+  const targetValue = moveDraft?.id === selected?.id && moveDraft?.revision === snapshot.revision ? moveDraft.value : String(selectedIndex + 1);
+  const targetOrdinal = targetValue.trim() === "" ? NaN : Number(targetValue) - 1;
 
   return (
     <aside className="panel inspector">
@@ -101,13 +91,53 @@ export function ClipInspectorAside({
             应用裁切
           </button>
           <div className="row">
-            <button disabled={busy || !canMove(-1)} onClick={() => move(-1)}>
-              <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" /> 前移
+            <button
+              disabled={busy || !orderAt(selectedIndex - 1)}
+              onClick={() => {
+                moveTo(selectedIndex - 1);
+                setMoveDraft(undefined);
+              }}
+            >
+              ← 前移
             </button>
-            <button disabled={busy || !canMove(1)} onClick={() => move(1)}>
-              后移 <ArrowRight size={14} strokeWidth={1.75} aria-hidden="true" />
+            <button
+              disabled={busy || !orderAt(selectedIndex + 1)}
+              onClick={() => {
+                moveTo(selectedIndex + 1);
+                setMoveDraft(undefined);
+              }}
+            >
+              后移 →
             </button>
           </div>
+          {clips.length > 1 && (
+            <div className="row wrap">
+              <label className="row">
+                移到第
+                <input
+                  aria-label="片段目标序位"
+                  type="number"
+                  style={{ width: 68 }}
+                  min="1"
+                  max={clips.length}
+                  step="1"
+                  value={targetValue}
+                  disabled={busy}
+                  onChange={(e) => setMoveDraft({ id: selected.id, revision: snapshot.revision, value: e.target.value })}
+                />
+                位
+              </label>
+              <button
+                disabled={busy || !orderAt(targetOrdinal)}
+                onClick={() => {
+                  moveTo(targetOrdinal);
+                  setMoveDraft(undefined);
+                }}
+              >
+                移动到序位
+              </button>
+            </div>
+          )}
           {selectedSpan && (
             <RetimePanel
               clip={selected}
@@ -160,6 +190,9 @@ export function ClipInspectorAside({
               )}
             </div>
           </details>
+          <p className="hint">
+            重排仅改变成片顺序，原场次、参考与素材不变。源定位字幕及其已应用配音跟随镜头，普通独立音轨保持原时刻；裁切或重排均可单步撤销。
+          </p>
         </>
       ) : (
         <p className="hint">先在分镜页为镜头采用本地视频。</p>

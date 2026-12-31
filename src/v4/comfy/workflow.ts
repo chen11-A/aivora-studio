@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../core/json";
 import type { TrustedComfyInstance } from "./network";
+import type { MediaProbe } from "../media";
 import { loopback } from "./network";
 
 export interface ComfyTarget{readonly projectId:string;readonly targetId:string;readonly revision:string}
@@ -109,6 +110,42 @@ function graphCheck(g:ComfyWorkflow,bindings:readonly ComfyBinding[],out:string)
       throw new Error("本轮视频输出仅接受明确 MP4（auto/H264）配置。");
   }
   return output.class_type==="SaveImage"?"image":"video";
+}
+/** Smallest native 4n+1 generation length that retains every approved edit frame. */
+export function vaceTailHoldFrames(editFrames:number):number {
+  if(!Number.isSafeInteger(editFrames)||editFrames<1)throw new Error("控制指导片编辑帧数无效。");
+  return (5-editFrames%4)%4;
+}
+/** The reviewed direct VACE path consumes frames, not timestamps. Never silently
+ * truncate, pad, retime or count reference-latent frames as the guide. */
+export function validateControlVideoTiming(raw:unknown,outputNodeId:string,controlNodeId:string,video:Pick<NonNullable<MediaProbe["video"]>,"frameCount"|"frameRate">):void{
+  const g=workflow(raw);
+  const nodeFrom=(value:unknown,kind:string,slot=0):[string,ComfyNode]=>{
+    if(!link(value)||value[1]!==slot||g[value[0]]?.class_type!==kind)throw new Error("控制视频最终输出必须使用可核对帧时序的 VACE 解码与编码链。");
+    return [value[0],g[value[0]]!];
+  };
+  const [,create]=nodeFrom(g[outputNodeId]?.inputs.video,"CreateVideo");
+  const [,decode]=nodeFrom(create.inputs.images,"VAEDecode");
+  const latent=decode.inputs.samples;
+  const trim=link(latent)&&g[latent[0]]?.class_type==="TrimVideoLatent"?nodeFrom(latent,"TrimVideoLatent")[1]:undefined;
+  const [,sampler]=nodeFrom(trim?trim.inputs.samples:latent,"KSampler");
+  const [vaceId,vace]=nodeFrom(sampler.inputs.latent_image,"WanVaceToVideo",2);
+  const [extractId,extract]=nodeFrom(vace.inputs.control_video,"GetVideoComponents");
+  if(!direct(extract.inputs.video,controlNodeId)||!direct(sampler.inputs.positive,vaceId,0)||!direct(sampler.inputs.negative,vaceId,1))
+    throw new Error("控制视频未驱动最终输出的 VACE 采样链。");
+  if((vace.inputs.reference_image!==undefined&&!trim)||
+     (trim&&!direct(trim.inputs.trim_amount,vaceId,3)&&!(vace.inputs.reference_image===undefined&&trim.inputs.trim_amount===0)))
+    throw new Error("请按 VACE 的原生参考帧裁切值移除参考 latent，不得改变控制片时序。");
+  const length=vace.inputs.length;
+  if(typeof length!=="number"||!Number.isSafeInteger(length)||length!==video.frameCount)
+    throw new Error(`控制片实际 ${video.frameCount} 帧，VACE 长度 ${typeof length==="number"?length:"未明确"}；继续会截断或补帧，请调整工作流长度，不要改变已批准的剪辑范围。`);
+  // VACE encodes ((length - 1) // 4) + 1 temporal latent frames; 4n+1
+  // is the reviewed native cadence, and one clip requires one latent batch.
+  if((length-1)%4!==0||vace.inputs.batch_size!==1)
+    throw new Error("直接 VACE 控制片需要 4n+1 帧和单批次，不能自动改动指导片。");
+  const fps=create.inputs.fps;
+  if(typeof fps==="number"?fps!==video.frameRate.num/video.frameRate.den:!direct(fps,extractId,2))
+    throw new Error(`控制片实际帧率 ${video.frameRate.num}/${video.frameRate.den}，输出帧率或 FPS 连线不匹配，不能静默改变动作节奏。`);
 }
 export function jobFingerprint(job:Omit<PreparedComfyJob,"id">):string{return sha256(canonicalJson(job));}
 export function prepareComfyJob(instance:TrustedComfyInstance,target:ComfyTarget,attemptId:string,raw:unknown,bindings:readonly ComfyBinding[],outputNodeId:string):PreparedComfyJob{

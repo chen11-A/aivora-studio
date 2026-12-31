@@ -23,15 +23,16 @@ export function approveLocalCancel(profile:string,jobId:string):LocalCancelScope
   const ledgerPath=join(dir,"comfy-jobs.v1.sqlite");
   return {ledgerPath,identity:fileIdentity(ledgerPath),jobId};
 }
+export function openScopedJobLedger(scope:LocalCancelScope,readOnly:boolean){
+  const now=fileIdentity(scope.ledgerPath);
+  if(now.dev!==scope.identity.dev||now.ino!==scope.identity.ino)throw Error("本机任务账本已替换，请重新授权。");
+  return new ComfyLedger(scope.ledgerPath,readOnly);
+}
 type Prepared={id:string;revision:number;requestId:string;nativeId:string;expires:number};
 export class LocalCancellation {
   private prepared?:Prepared;
   constructor(private readonly repo:Repo,private readonly scope:LocalCancelScope) {}
-  private open(readOnly:boolean){
-    const now=fileIdentity(this.scope.ledgerPath);
-    if(now.dev!==this.scope.identity.dev||now.ino!==this.scope.identity.ino)throw Error("本机任务账本已替换，请重新授权。");
-    return new ComfyLedger(this.scope.ledgerPath,readOnly);
-  }
+  private open(readOnly:boolean){return openScopedJobLedger(this.scope,readOnly);}
   private inspect(ledger:ComfyLedger,jobId:string){
     if(jobId!==this.scope.jobId)throw Error("本次启动未授权取消该镜头任务。");
     const local=this.repo.snapshot().production.jobs.find(j=>j.id===jobId);

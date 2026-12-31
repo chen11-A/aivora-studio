@@ -1,14 +1,24 @@
-import { FolderOutput } from "lucide-react";
-import { useMemo } from "react";
-import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
-import type { NleHandoffFormat } from "../delivery";
+import { useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import type { DesktopRequest, DesktopResponse, HandoffFormat, RevisionEdit, Snapshot } from "../app/contracts";
 import { isRetimed, ticksToSeconds, type RenderPlan, type TimelineClip } from "../timeline";
 import { AudioInspector } from "./AudioInspector";
+import { HandoffPanel } from "./HandoffPanel";
 import { ObservationHistory, ObservationPanel } from "./ObservationPanel";
 import { OverlayPanel } from "./OverlayPanel";
 import { PortableDelivery } from "./PortableDelivery";
 import { StageGuidePanel } from "./StageGuidePanel";
 import { SubtitlePanel } from "./SubtitlePanel";
+
+type DraggedClip = {
+  clipId: string;
+  projectId: string;
+  revision: number;
+  episodeId: string | null | undefined;
+  frame: number;
+  selectedId: string | undefined;
+};
+type DropEdge = "before" | "after";
+const CLIP_DRAG = "application/x-aivora-clip";
 
 interface Props {
   snapshot: Snapshot;
@@ -24,17 +34,21 @@ interface Props {
   frameTick: number;
   mode: "video" | "stage";
   overlayStale: boolean;
+  blockedSubtitles: boolean;
+  blockedOverlay: boolean;
+  programmePlayback: number;
   rendering: string;
   busy: boolean;
-  handoffFormat: NleHandoffFormat;
-  setHandoffFormat(fmt: NleHandoffFormat): void;
   handoff?: Extract<DesktopResponse, { kind: "handoff" }>;
   scrub(frame: number): void;
   locate(frame: number): void;
   pauseVideo(): void;
+  pauseForAudition(): void;
+  orderAt(target: number, from?: number): string[] | undefined;
+  moveTo(target: number, from?: number, follow?: boolean): void;
   edit(edit: RevisionEdit, description: string): void;
-  act(request: DesktopRequest, description: string): Promise<void>;
-  render(kind: "preview" | "export" | "handoff", autoplay?: boolean, handoffFormat?: NleHandoffFormat): Promise<void>;
+  act?(request: DesktopRequest, description: string): Promise<void>;
+  render(kind: "preview" | "export" | "handoff", autoplay?: boolean, format?: HandoffFormat): Promise<void>;
   importOverlay(kind: "reference" | "video"): void;
   importAudio(): void;
   subtitleExport(): void;
@@ -60,6 +74,72 @@ export function EditorTimelineAndDrawers(props: Props) {
   const cursorPct = plan.totalFrames ? ((frame + 0.5) / plan.totalFrames) * 100 : 0;
   const markers = useMemo(() => Array.from({ length: 6 }, (_, i) => (duration * i) / 5), [duration]);
   const overlayRecord = snapshot.production.episodeOverlays?.find((item) => item.episodeId === snapshot.production.activeEpisodeId);
+
+  const dragged = useRef<DraggedClip | undefined>(undefined);
+  const [dropMark, setDropMark] = useState<{ clipId: string; edge: DropEdge }>();
+  const clearDrag = () => {
+    dragged.current = undefined;
+    setDropMark(undefined);
+  };
+  useLayoutEffect(() => {
+    dragged.current = undefined;
+    setDropMark(undefined);
+  }, [snapshot.project.id, snapshot.revision, snapshot.production.activeEpisodeId]);
+
+  const canDrag = !props.busy && !props.rendering && clips.length > 1;
+  function beginDrag(event: DragEvent<HTMLButtonElement>, clipId: string) {
+    if (!canDrag) {
+      event.preventDefault();
+      return;
+    }
+    props.pauseVideo();
+    dragged.current = {
+      clipId,
+      projectId: snapshot.project.id,
+      revision: snapshot.revision,
+      episodeId: snapshot.production.activeEpisodeId,
+      frame,
+      selectedId: selected?.id,
+    };
+    event.dataTransfer.setData(CLIP_DRAG, clipId);
+    event.dataTransfer.effectAllowed = "move";
+  }
+
+  function dropAt(event: DragEvent<HTMLButtonElement>, clipId: string) {
+    const drag = dragged.current;
+    if (!canDrag || !drag || drag.projectId !== snapshot.project.id || drag.revision !== snapshot.revision || drag.episodeId !== snapshot.production.activeEpisodeId) {
+      return;
+    }
+    const from = clips.findIndex((clip) => clip.id === drag.clipId);
+    const index = clips.findIndex((clip) => clip.id === clipId);
+    if (from < 0 || index < 0) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const edge: DropEdge = event.clientX < bounds.left + bounds.width / 2 ? "before" : "after";
+    const boundary = index + (edge === "after" ? 1 : 0);
+    const target = boundary - (from < boundary ? 1 : 0);
+    if (props.orderAt(target, from)) return { drag, from, target, edge };
+  }
+
+  function dragOver(event: DragEvent<HTMLButtonElement>, clipId: string) {
+    const intent = dropAt(event, clipId);
+    if (intent) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      setDropMark((old) => (old?.clipId === clipId && old.edge === intent.edge ? old : { clipId, edge: intent.edge }));
+    } else {
+      event.dataTransfer.dropEffect = "none";
+      setDropMark(undefined);
+    }
+  }
+
+  function dropClip(event: DragEvent<HTMLButtonElement>, clipId: string) {
+    const intent = dropAt(event, clipId);
+    const own = intent && event.dataTransfer.getData(CLIP_DRAG) === intent.drag.clipId;
+    clearDrag();
+    if (!own || !intent) return;
+    event.preventDefault();
+    props.moveTo(intent.target, intent.from, intent.drag.frame === frame && intent.drag.selectedId === selected?.id);
+  }
 
   return (
     <>
@@ -102,8 +182,20 @@ export function EditorTimelineAndDrawers(props: Props) {
                   aria-label={`时间线 ${props.shotName(clip.id)}`}
                   data-start-frame={span.outputStartFrame}
                   data-output-frames={span.outputFrames}
+                  draggable={canDrag}
+                  data-drop-edge={dropMark?.clipId === clip.id ? dropMark.edge : undefined}
+                  onDragStart={(event) => beginDrag(event, clip.id)}
+                  onDragOver={(event) => dragOver(event, clip.id)}
+                  onDragLeave={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                      setDropMark((old) => (old?.clipId === clip.id ? undefined : old));
+                    }
+                  }}
+                  onDrop={(event) => dropClip(event, clip.id)}
+                  onDragEnd={clearDrag}
                   style={{ flexBasis: `${((span.timelineEndTick - span.timelineStartTick) / plan.totalTicks) * 100}%` }}
                   onClick={() => {
+                    if (dragged.current) return;
                     props.setSelectedClip(clip.id);
                     if (!props.rendering) props.locate(span.outputStartFrame);
                   }}
@@ -124,6 +216,7 @@ export function EditorTimelineAndDrawers(props: Props) {
             {!clips.length && <p className="hint" style={{ padding: "8px 12px" }}>镜头采用后自动生成主轨。</p>}
           </div>
         </div>
+        {clips.length > 1 && <small className="hint">拖动主轨镜头到另一镜头的左半或右半，沿高亮边缘插入；原场次、素材和已锁采用版本不变。</small>}
         {overlayRecord && (
           <div className="track-row">
             <span className="track-title">V2{props.overlayStale ? " !" : ""}</span>
@@ -157,7 +250,10 @@ export function EditorTimelineAndDrawers(props: Props) {
           .filter((track) => track.kind === "audio")
           .map((track) => (
             <div className="track-row" key={track.id}>
-              <span className="track-title">A·{audioRoleLabels[track.clips[0]?.audioRole ?? ""] ?? "音轨"}</span>
+              <span className="track-title">
+                A·{audioRoleLabels[track.clips[0]?.audioRole ?? ""] ?? "音轨"}
+                {track.muted && <small>静音</small>}
+              </span>
               <div className="track" data-testid="audio-track">
                 {track.clips.map((clip) => (
                   <button
@@ -171,6 +267,7 @@ export function EditorTimelineAndDrawers(props: Props) {
                     onClick={() => props.locate(Math.floor(clip.timelineStartTick / frameTick))}
                   >
                     <strong>{snapshot.assets.find((asset) => asset.id === clip.assetId)?.name}</strong>
+                    {(track.muted || clip.muted) && <small>静音</small>}
                   </button>
                 ))}
                 <i className="playhead" style={{ left: `${cursorPct}%` }} />
@@ -189,6 +286,8 @@ export function EditorTimelineAndDrawers(props: Props) {
           edit={props.edit}
           exportSrt={props.subtitleExport}
           act={props.act}
+          programmePlayback={props.programmePlayback}
+          onAuditionStart={props.pauseForAudition}
         />
         <AudioInspector
           snapshot={snapshot}
@@ -211,31 +310,16 @@ export function EditorTimelineAndDrawers(props: Props) {
           importMedia={props.importOverlay}
           act={props.act}
         />
-        <details className="panel qc-panel">
-          <summary>可编辑交付（OTIO）</summary>
-          <p className="hint">
-            支持导出 OTIO、FCPXML 1.10、Premiere XML 与剪映本地草稿（全相对路径自包含媒体包）。含叠化、变速、混音、V2 或字幕时自动执行本地确定性预烘焙并归档原始素材，绝不静默丢弃效果。商业剪辑客户端实机导入尚未在 CI 中测试。
-          </p>
-          <div className="row wrap">
-            <select aria-label="NLE 交接格式" value={props.handoffFormat} onChange={(e) => props.setHandoffFormat(e.target.value as NleHandoffFormat)}>
-              <option value="all">全部格式（OTIO + FCPXML + Premiere + 剪映）</option>
-              <option value="otio">OpenTimelineIO (.otio)</option>
-              <option value="fcpxml">Final Cut / DaVinci (.fcpxml)</option>
-              <option value="premiere">Premiere Pro (.premiere.xml)</option>
-              <option value="jianying">剪映专业版 (draft_content.json)</option>
-            </select>
-            <button disabled={!!props.rendering || !plan.totalFrames || props.overlayStale} onClick={() => void props.render("handoff", false, props.handoffFormat)}>
-              <FolderOutput size={14} strokeWidth={1.75} aria-hidden="true" /> 导出可编辑素材包
-            </button>
-          </div>
-          {props.handoff && (
-            <p className="tabular" data-testid="handoff-result">
-              修订 {props.handoff.revision} · {props.handoff.result.mediaCount} 个主轨素材
-              {props.handoff.result.baked ? ` · 已本地预烘焙（${props.handoff.result.bakedEffects?.join("、")}）` : " · 原片硬切直出"} ·{" "}
-              {props.handoff.result.directory} · 客户端未验证
-            </p>
-          )}
-        </details>
+        <HandoffPanel
+          plan={plan}
+          snapshot={snapshot}
+          blockedSubtitles={props.blockedSubtitles}
+          blockedOverlay={props.blockedOverlay}
+          overlayStale={props.overlayStale}
+          busy={props.busy || !!props.rendering}
+          receipt={props.handoff}
+          onExport={(format) => void props.render("handoff", false, format)}
+        />
         {props.mode === "stage" && <StageGuidePanel snapshot={snapshot} plan={plan} frame={frame} busy={props.busy || !!props.rendering} />}
         {selected?.takeId &&
           !isRetimed(selected.retime) &&

@@ -1,48 +1,30 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync,
-} from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, detached } from "./json";
-import { schema, observationSchema, speechEvidenceSchema, generatedVoiceSchema } from "./repository-schema";
+import { schema, observationSchema, speechEvidenceSchema, generatedVoiceSchema, directorDraftSchema, continuityReceiptSchema } from "./repository-schema";
+import { DirectorDraftStore } from "./director-draft";
+import { ContinuityReceiptStore } from "./continuity-receipts";
 import { initialFilm } from "./film-state";
 import { initialStage } from "./stage-state";
 import { applyJobCommand, initialProduction } from "./production-state";
 import { applyMutation, assertText, durableJobOwnsAsset, type Mutation, validateContent } from "./model";
-import { resolveManagedMedia, verifyManagedMedia } from "./media";
+import { resolveManagedMedia, verifyFixedSources, verifyManagedMedia } from "./media";
 import { fileDigest, verifyVfrProvenance } from "./provenance";
 import { buildStoredObservation, observationAtSnapshot, type StoredObservation, type VisionObservationVerification } from "./observation-state";
-import { buildStoredSpeechEvidence, speechEvidenceAtSnapshot, suggestSpeechCue, type SpeechEvidenceBinding, type SpeechLedgerReceipt,
-  type StoredSpeechEvidence } from "./speech-state";
+import { buildStoredSpeechEvidence, speechEvidenceAtSnapshot, suggestSpeechCue, type SpeechEvidenceBinding, type SpeechLedgerReceipt, type StoredSpeechEvidence } from "./speech-state";
 import { isVoiceBindingCurrent, validateGeneratedVoice, type GeneratedVoiceRecord, type GeneratedVoiceCandidate } from "./voice-candidate";
 import type { TranscriptionResult } from "../speech-align/adapter";
 import type { ObservationBasis, ObservationManifest, ObservationRecord, ObservationResponse } from "../observations/contracts";
-import type {
-  AssetVerificationIssue,
-  ProjectAsset,
-  ProjectCommandRequest,
-  ProjectContent,
-  ProjectInput,
-  ProjectSnapshot,
-  TimelineValidator,
-} from "./types";
+import type { AssetVerificationIssue, ProjectAsset, ProjectCommandRequest, ProjectContent, ProjectInput, ProjectSnapshot, TimelineValidator } from "./types";
 
 export const PROJECT_DB_FILENAME = "project.v4.sqlite";
 const SCHEMA_VERSION = 1 as const;
 const APPLICATION_ID = 0x41493430; // "AI40", separate from old project files.
 
-interface StateRow {
-  revision: number;
-  cursor: number;
-  content: string;
-  has_redo: number;
-}
-
-interface HistoryRow {
-  forward_json: string;
-  inverse_json: string;
-}
+interface StateRow { revision: number; cursor: number; content: string; has_redo: number; }
+interface HistoryRow { forward_json: string; inverse_json: string; }
 
 function configureDatabase(database: DatabaseSync): void {
   database.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
@@ -77,13 +59,8 @@ function fingerprint(value: unknown): string {
 }
 
 function readState(database: DatabaseSync): StateRow {
-  const row = database.prepare(`
-    SELECT revision,cursor,content,
-      EXISTS(SELECT 1 FROM history WHERE position > state.cursor) AS has_redo
-    FROM state WHERE singleton = 1
-  `).get() as unknown as StateRow | undefined;
-  if (!row || !Number.isSafeInteger(row.revision) || !Number.isSafeInteger(row.cursor) ||
-    row.revision < 0 || row.cursor < 0 || typeof row.content !== "string") {
+  const row = database.prepare("SELECT revision,cursor,content,EXISTS(SELECT 1 FROM history WHERE position > state.cursor) AS has_redo FROM state WHERE singleton = 1").get() as unknown as StateRow | undefined;
+  if (!row || !Number.isSafeInteger(row.revision) || !Number.isSafeInteger(row.cursor) || row.revision < 0 || row.cursor < 0 || typeof row.content !== "string") {
     throw new Error("工程状态不存在或已损坏。");
   }
   return row;
@@ -92,13 +69,7 @@ function readState(database: DatabaseSync): StateRow {
 function snapshotFrom<T>(row: StateRow): ProjectSnapshot<T> {
   const content = JSON.parse(row.content) as ProjectContent<T>;
   content.production.episodeOverlays ??= [];
-  return {
-    ...content,
-    schemaVersion: SCHEMA_VERSION,
-    revision: row.revision,
-    canUndo: row.cursor > 0,
-    canRedo: row.has_redo === 1,
-  };
+  return { ...content, schemaVersion: SCHEMA_VERSION, revision: row.revision, canUndo: row.cursor > 0, canRedo: row.has_redo === 1 };
 }
 
 /**
@@ -117,6 +88,14 @@ export class ProjectRepository<Timeline> {
     return Number(row?.data_version ?? 0);
   }
 
+  continuityReceipts(): ContinuityReceiptStore {
+    return new ContinuityReceiptStore(this.database);
+  }
+
+  directorDrafts(): DirectorDraftStore {
+    return new DirectorDraftStore(this.database, body => transaction(this.database, body));
+  }
+
   snapshot(): ProjectSnapshot<Timeline> {
     return snapshotFrom<Timeline>(readState(this.database));
   }
@@ -126,7 +105,7 @@ export class ProjectRepository<Timeline> {
       throw new Error("工程命令无效。");
     }
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
-    if (!["renameProject", "setProjectIntent", "setCharacterVoice", "reorderProjectShots", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "addAssets", "addImportedAssetCandidate", "replaceTimeline",
+    if (!["renameProject", "setProjectIntent", "setCharacterVoice", "reorderProjectShots", "editScript", "addEpisode", "addScene", "removeEmptyScene", "addShot", "addAsset", "addAssets", "addImportedAssetCandidate", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate", "addDirectorRevisionCard",
       "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
       "addShotTake", "registerShotGroup", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
@@ -158,6 +137,7 @@ export class ProjectRepository<Timeline> {
       if (command.type === "adoptShotTake") {
         const take = mutation.content.production.takes.find((take) => take.id === command.takeId);
         if (take?.group) this.verifyGroupSource(mutation.content, take.assetId, take.group.sourceSha256);
+        if(command.fixedWindow) verifyFixedSources(this.projectDir,content,command.takeId);
       }
       if (command.type === "addAsset" || command.type === "addAssets") {
         const existingIds = new Set(content.assets.map((asset) => asset.id));
@@ -374,6 +354,7 @@ export class ProjectRepository<Timeline> {
     verifyVfrProvenance(this.projectDir, asset);
   }
 
+
   private traverseHistory(
     direction: "undo" | "redo",
     expectedRevision: number,
@@ -406,6 +387,7 @@ export class ProjectRepository<Timeline> {
       if (mutation.type === "adoptShotTake") {
         const take = result.content.production.takes.find((take) => take.id === mutation.takeId);
         if (take?.group) this.verifyGroupSource(result.content, take.assetId, take.group.sourceSha256);
+        if(mutation.fixedWindow) verifyFixedSources(this.projectDir,content,mutation.takeId);
       }
       // No source file deletion on undo. Recovered/missing media can be diagnosed without corrupting history.
       const nextCursor = direction === "undo" ? row.cursor - 1 : row.cursor + 1;
@@ -481,6 +463,8 @@ export function openProject<Timeline>(
     database.exec(observationSchema);
     database.exec(speechEvidenceSchema);
     database.exec(generatedVoiceSchema);
+    database.exec(directorDraftSchema);
+    database.exec(continuityReceiptSchema);
     return new ProjectRepository(root, database, validateTimeline);
   } catch (error) {
     database.close();

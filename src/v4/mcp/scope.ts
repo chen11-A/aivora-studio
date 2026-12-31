@@ -5,7 +5,7 @@ import { isAbsolute } from "node:path";
 import { openProject, type ProjectAsset } from "../core";
 import { compileTimeline, type TimelineDocument } from "../timeline";
 
-export type ProjectScope = { projectPath: string; projectId: string; allowEdits: boolean; output?: OutputScope; localCancel?:LocalCancelScope };
+export type ProjectScope = { projectPath: string; projectId: string; allowEdits: boolean; output?: OutputScope; localCancel?:LocalCancelScope; localRecovery?:LocalCancelScope };
 
 /** Scope is fixed by the trusted local process launcher, never by an MCP request. */
 export function parseScope(args: readonly string[]): ProjectScope {
@@ -13,7 +13,7 @@ export function parseScope(args: readonly string[]): ProjectScope {
   let projectId: string | undefined;
   let allowEdits = false;
   let output: OutputScope | undefined;
-  let profile:string|undefined, cancelJob:string|undefined;
+  let profile:string|undefined, cancelJob:string|undefined,recoverJob:string|undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--project" && projectPath === undefined) projectPath = args[++i];
@@ -21,15 +21,19 @@ export function parseScope(args: readonly string[]): ProjectScope {
     else if (arg === "--output-directory" && output === undefined) output = approveOutput(args[++i] ?? "");
     else if (arg === "--comfy-user-data-directory" && profile === undefined) profile=args[++i]??"";
     else if (arg === "--allow-local-comfy-cancel-job" && cancelJob === undefined) cancelJob=args[++i]??"";
+    else if (arg === "--allow-local-comfy-recover-job" && recoverJob === undefined) recoverJob=args[++i]??"";
     else if (arg === "--allow-edits" && !allowEdits) allowEdits = true;
     else throw new Error("MCP 启动参数无效。");
   }
   if (!projectPath || !isAbsolute(projectPath) || !projectId || !projectId.trim()) {
     throw new Error("请从本地明确指定 v4 工程的绝对路径和工程 ID。");
   }
-  if((profile===undefined)!==(cancelJob===undefined))throw Error("本机取消必须同时批准桌面数据目录和单个工程任务 ID。");
-  const localCancel=profile!==undefined&&cancelJob!==undefined?approveLocalCancel(profile,cancelJob):undefined;
-  return { projectPath: realpathSync(projectPath), projectId, allowEdits, output, localCancel };
+  const job=cancelJob??recoverJob;
+  if((profile===undefined)!==(job===undefined)||(cancelJob!==undefined&&recoverJob!==undefined&&cancelJob!==recoverJob))
+    throw Error("本机任务操作必须批准同一桌面数据目录中的单个工程任务 ID。");
+  const approved=profile!==undefined&&job!==undefined?approveLocalCancel(profile,job):undefined;
+  return { projectPath: realpathSync(projectPath), projectId, allowEdits, output,
+    ...(cancelJob!==undefined?{localCancel:approved}:{}),...(recoverJob!==undefined?{localRecovery:approved}:{}) };
 }
 
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {

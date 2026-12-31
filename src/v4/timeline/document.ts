@@ -40,6 +40,8 @@ export interface TimelineClip {
   /** Independent audio clip role, required in mixed mode. */
   readonly audioRole?: AudioRole;
   readonly gain?: number;
+  /** Independent audio clip mute; gain remains the authored value. */
+  readonly muted?: true;
   /** Independent stereo balance; -1 left, 0 unchanged, +1 right. */
   readonly pan?: number;
 }
@@ -47,6 +49,8 @@ export interface TimelineClip {
 export interface TimelineTrack {
   readonly id: string;
   readonly kind: "video" | "audio";
+  /** Independent audio track mute; does not overwrite individual clip gain/mute. */
+  readonly muted?: true;
   readonly clips: readonly TimelineClip[];
 }
 
@@ -177,7 +181,7 @@ export function validateAudioPan(value: number | undefined): number {
 }
 
 function nativeAudioFor(clip: TimelineClip, mode: AudioMode): ActiveNativeAudio | undefined {
-  if (clip.audioRole !== undefined || clip.gain !== undefined || clip.pan !== undefined) throw new Error("画面原声必须使用片段 audio 设置");
+  if (clip.audioRole !== undefined || clip.gain !== undefined || clip.pan !== undefined || clip.muted !== undefined) throw new Error("画面原声必须使用片段 audio 设置");
   if (mode !== "mixed") {
     if (clip.audio !== undefined) throw new Error("逐片段原声控制必须明确选择 mixed 音频模式");
     return mode === "native" ? Object.freeze({ participation: "native-mix", gain: 1 }) : undefined;
@@ -269,6 +273,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
   for (const track of document.tracks) {
     requireId(track.id, "轨道 ID", trackIds);
     if (!Array.isArray(track.clips)) throw new TypeError("轨道缺少片段数组");
+    if (track.muted !== undefined && (track.kind !== "audio" || track.muted !== true)) throw new Error("静音只支持独立音轨，必须明确启用或省略");
     if (track.kind === "video") {
       videoTracks += 1;
       if (videoTracks > 1) throw new Error("Phase 0 仅支持一个主画面轨道");
@@ -304,7 +309,9 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
           if (clip.audio !== undefined || clip.shotId !== undefined || clip.originClipId !== undefined || clip.takeId !== undefined || clip.retime !== undefined || clip.transitionIn !== undefined) throw new Error("音轨片段不能设置画面专用属性");
           const span = requireClipSpan(clip, track.id, clipIds);
           const pan = validateAudioPan(clip.pan);
-          return { ...span, gain: audioGain(clip.gain ?? 1), ...(pan !== 0 ? { pan } : {}),
+          const gain = audioGain(clip.gain ?? 1);
+          if (clip.muted !== undefined && clip.muted !== true) throw new Error("片段静音必须明确启用或省略");
+          return { ...span, gain: track.muted || clip.muted ? 0 : gain, ...(pan !== 0 ? { pan } : {}),
             ...(clip.audioRole !== undefined ? { role: clip.audioRole } : {}) };
         })
         .sort((a: AudioRenderSpan, b: AudioRenderSpan) => a.timelineStartTick - b.timelineStartTick);

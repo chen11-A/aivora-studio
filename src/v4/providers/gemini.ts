@@ -6,6 +6,8 @@ import {
 } from "./contracts";
 import { DispatchLedger } from "./ledger";
 
+import type {OperatorPromoEvidence} from "./operator-promo";
+
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
 export interface ExecutionDependencies {
   readonly ledger: DispatchLedger;
@@ -15,6 +17,8 @@ export interface ExecutionDependencies {
   // A backend-only budget authority. Default absence denies all remote dispatch.
   // Never construct this from a renderer flag or a displayed credit balance.
   readonly verifyCreditOnly?: (request: PreparedRequest) => CreditEvidence | null;
+  /** Only the OpenAI director adapter may consume this independently signed human proof. */
+  readonly verifyOperatorPromoOnly?: (request: PreparedRequest) => OperatorPromoEvidence | null;
   readonly resolveCredential: (scope: ProviderScope) => string | null;
   readonly transport: Transport;
   readonly signal?: AbortSignal;
@@ -86,18 +90,21 @@ export async function executeDirector<T>(request: PreparedRequest, deps: Executi
   if (request.task !== "director") throw new Error("任务能力不匹配。");
   return execute(request, deps, parts => {
     const text = parts.filter(part => !part.thought).map(part => part.text ?? "").join("");
-    try { return validate(JSON.parse(text)); } catch { throw new Error("导演候选未通过本地结构或业务校验。"); }
+    try {
+      const payload:unknown=JSON.parse(text),payloadSha256=digest(canonicalJson(payload));
+      return {candidate:validate(payload),payloadSha256};
+    } catch { throw new Error("导演候选未通过本地结构或业务校验。"); }
   });
 }
 export async function executeImage(request: PreparedRequest, deps: ExecutionDependencies): Promise<ExecutionResult<ImageCandidate>> {
   if (request.task !== "image") throw new Error("任务能力不匹配。");
-  return execute(request, deps, parseImage);
+  return execute(request, deps, parts=>({candidate:parseImage(parts)}));
 }
 
 async function execute<T>(
   request: PreparedRequest,
   deps: ExecutionDependencies,
-  decode: (parts: z.infer<typeof responseSchema>["candidates"][number]["content"]["parts"]) => T,
+  decode: (parts: z.infer<typeof responseSchema>["candidates"][number]["content"]["parts"]) => {candidate:T;payloadSha256?:string},
 ): Promise<ExecutionResult<T>> {
   request = Object.freeze({ ...request, scope: Object.freeze({ ...request.scope }), target: Object.freeze({ ...request.target }) });
   verifiedBody(request);
@@ -123,6 +130,7 @@ async function execute<T>(
   const timer = setTimeout(() => own.abort(), deps.timeoutMs);
   let abortListener: (() => void) | undefined;
   let responseId: string | null = null;
+  let payloadSha256:string|null=null;
   let terminal: "candidate" | "stale" | "uncertain" = "uncertain";
   try {
     const interrupted = new Promise<never>((_resolve, reject) => {
@@ -159,16 +167,17 @@ async function execute<T>(
       terminal = "stale";
       return { kind: "stale", requestId: request.id, responseId: response.responseId };
     }
-    const candidate = decode(response.candidates[0]!.content.parts);
+    const decoded = decode(response.candidates[0]!.content.parts);
+    payloadSha256=decoded.payloadSha256??null;
     terminal = "candidate";
     return {
       kind: "candidate", requestId: request.id, scope: request.scope, target: request.target,
-      responseId: response.responseId, candidate,
+      responseId: response.responseId, candidate:decoded.candidate,
     };
   } finally {
     clearTimeout(timer);
     if (abortListener) signal.removeEventListener("abort", abortListener);
     // Successful media/text does NOT settle actual bill or release the upper bound.
-    deps.ledger.finish(request.id, terminal, responseId);
+    deps.ledger.finish(request.id, terminal, responseId, terminal==="candidate"?payloadSha256:null);
   }
 }

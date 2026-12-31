@@ -1,11 +1,13 @@
+import { OperatorWorkerAuthority, runOperatorRequest, type OperatorWorkerRequest } from "./operator-worker";
+import { LocalPreviewJobs, isLocalPreviewRequest } from "./local-preview-jobs";
 import { randomUUID } from "node:crypto";
 import { unlink, readFile, copyFile, open, writeFile } from "node:fs/promises";
 import {
   createProject, openProject, fixtureProjectInput, assertWritableDiskSpace, wrapWriteError,
   type ProjectRepository, type ProjectAsset,
 } from "../core";
-import { compileTimeline, type TimelineDocument } from "../timeline";
-import { ExactFramePreviewCache, exportMp4, type MediaTools } from "../media";
+import { compileTimeline, isRetimed, type TimelineDocument } from "../timeline";
+import { ExactFramePreviewCache, exportMp4, probeMedia, type MediaTools } from "../media";
 import { prepareBatchReview } from "../production/batch-review";
 import { hasWordHighlights } from "./word-highlight";
 import { prepareProductionComposition } from "./production-composition";
@@ -15,7 +17,7 @@ import { WorkerComfy, isComfyRequest } from "./worker-comfy";
 import type { ExtraWorkerRequest } from "./extra-contracts";
 import { compileRevisionCommand } from "./worker-edits";
 import { compileSubtitles, exportSrt } from "../subtitles";
-import { exportMultiNleHandoffPackage } from "../delivery/nle-handoff";
+import { exportHandoff } from "./handoff";
 import { inspectOutput } from "../qc";
 import { renderAnimatic } from "../animatic";
 import { buildAnimaticInput } from "./worker-animatic";
@@ -39,13 +41,17 @@ const emptyTimeline = (size?: "1080" | "360", aspectRatio: "16:9" | "9:16" = "16
     tracks: [{ id: "video-main", kind: "video", clips: [] }],
   };
 };
+
 let repository: Repo | undefined;
 let directory = "";
 let queue: Promise<unknown> = Promise.resolve();
-const extras=new WorkerExtras();
-const frameCache=new ExactFramePreviewCache();
-const comfy=new WorkerComfy(process.env.AIVORA_V4_COMFY_LEDGER??"");
+const operator = new OperatorWorkerAuthority();
+const extras = new WorkerExtras();
+const localPreviews = new LocalPreviewJobs();
+const frameCache = new ExactFramePreviewCache();
+const comfy = new WorkerComfy(process.env.AIVORA_V4_COMFY_LEDGER ?? "");
 let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff" | "extra"; controller: AbortController } | undefined;
+let lastDataVersion = -1;
 
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {
   const plan = compileTimeline(timeline);
@@ -66,25 +72,33 @@ function current(): Repo {
   if (!repository) throw new Error("请先打开或创建工程。");
   return repository;
 }
+
 function snapshotAt(projectId: string, revision: number): Snapshot {
   const snapshot = current().snapshot();
   if (snapshot.project.id !== projectId || snapshot.revision !== revision) throw new Error("工程已发生变化，请刷新后重试。");
   return snapshot;
 }
-let lastDataVersion = -1;
+
 function projectResponse(): WorkerResponse {
   const repo = current();
   lastDataVersion = repo.dataVersion();
-  const snapshot=repo.snapshot();
-  frameCache.setScope(snapshot.project.id,snapshot.revision);
+  const snapshot = repo.snapshot();
+  frameCache.setScope(snapshot.project.id, snapshot.revision);
+  localPreviews.invalidate(snapshot);
   return { kind: "project", directory, snapshot };
 }
-function stopRender(): void { activeRender?.controller.abort(); }
+
+function stopRender(): void {
+  activeRender?.controller.abort();
+}
 
 function replaceRepository(next: Repo, nextDirectory: string): void {
   stopRender();
   frameCache.clear();
+  operator.invalidate();
+  extras.setDirectorAuthority(undefined);
   extras.reset();
+  localPreviews.cancelAll();
   comfy.reset();
   repository?.close();
   repository = next;
@@ -92,7 +106,7 @@ function replaceRepository(next: Repo, nextDirectory: string): void {
   lastDataVersion = next.dataVersion();
 }
 
-function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerResponse {
+async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): Promise<WorkerResponse> {
   const repo = current();
   const snapshot = snapshotAt(request.projectId, request.revision);
   const edit = request.edit;
@@ -104,15 +118,23 @@ function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): WorkerR
     repo.redo(request.revision, request.operationId);
     return projectResponse();
   }
-  const command = compileRevisionCommand(repo, snapshot, edit);
+  const command = await compileRevisionCommand(
+    repo,
+    snapshot,
+    edit,
+    async (assetId) => !!(await probeMedia(repo.resolveAssetPath(assetId), tools)).audio,
+  );
   repo.execute({ expectedRevision: snapshot.revision, operationId: request.operationId, command });
   return projectResponse();
 }
 
 async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
   try {
-    if(isComfyRequest(request)){if(activeRender)throw Error("请先完成当前媒体操作。");return await comfy.execute(request,current(),tools);}
-    if(isExtraRequest(request))return await runExtra(request);
+    if (isComfyRequest(request)) {
+      if (activeRender) throw Error("请先完成当前媒体操作。");
+      return await comfy.execute(request, current(), tools);
+    }
+    if (isExtraRequest(request)) return await runExtra(request);
     switch (request.kind) {
       case "new": {
         assertWritableDiskSpace(request.directory);
@@ -137,13 +159,22 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
         return projectResponse();
       }
       case "open": {
-        const next=openProject(request.directory,validateTimeline);
-        if(request.expectedProjectId&&next.snapshot().project.id!==request.expectedProjectId){next.close();throw new Error("最近工程目录的实际工程身份已改变，请手动确认打开。");}
-        replaceRepository(next,request.directory);
+        const next = openProject(request.directory, validateTimeline);
+        if (request.expectedProjectId && next.snapshot().project.id !== request.expectedProjectId) {
+          next.close();
+          throw new Error("最近工程目录的实际工程身份已改变，请手动确认打开。");
+        }
+        replaceRepository(next, request.directory);
         return projectResponse();
       }
       case "close":
-        stopRender();frameCache.clear();extras.reset();comfy.reset();
+        stopRender();
+        frameCache.clear();
+        operator.invalidate();
+        extras.setDirectorAuthority(undefined);
+        extras.reset();
+        comfy.reset();
+        localPreviews.cancelAll();
         repository?.close();
         repository = undefined;
         directory = "";
@@ -168,24 +199,24 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       }
       case "edit":
         assertWritableDiskSpace(directory, 8 * 1024 * 1024);
-        return editProject(request);
+        return await editProject(request);
       case "prepareBatch": {
-        const snapshot=snapshotAt(request.projectId,request.revision);
-        return {kind:"batchReview",review:prepareBatchReview(snapshot,request.shotIds)};
+        const snapshot = snapshotAt(request.projectId, request.revision);
+        return { kind: "batchReview", review: prepareBatchReview(snapshot, request.shotIds) };
       }
       case "authorizeBatch":
-        snapshotAt(request.projectId,request.revision);
+        snapshotAt(request.projectId, request.revision);
         throw new Error("赠金-only 资金与模型能力未验证，禁止派发；未创建远程任务。");
       case "subtitleExport": {
         assertWritableDiskSpace(request.outputPath, 4 * 1024 * 1024);
-        const snapshot=snapshotAt(request.projectId,request.revision);
-        const document=snapshot.production.subtitleDocuments.find(item=>item.episodeId===snapshot.production.activeEpisodeId)?.document;
-        if(!document)throw new Error("当前分集尚无字幕。");
-        const plan=compileSubtitles(document,compileTimeline(snapshot.timeline));
-        if(plan.issues.some(issue=>issue.severity==="error"))throw new Error("字幕有未解决的锚点或时序错误，请先修正。");
-        if(!plan.cues.length)throw new Error("当前分集没有可导出字幕。");
-        await writeFile(request.outputPath,exportSrt(plan),{flag:"wx",encoding:"utf8"});
-        return {kind:"subtitleExport",projectId:snapshot.project.id,revision:snapshot.revision,path:request.outputPath,cueCount:plan.cues.length};
+        const snapshot = snapshotAt(request.projectId, request.revision);
+        const document = snapshot.production.subtitleDocuments.find((item) => item.episodeId === snapshot.production.activeEpisodeId)?.document;
+        if (!document) throw new Error("当前分集尚无字幕。");
+        const plan = compileSubtitles(document, compileTimeline(snapshot.timeline));
+        if (plan.issues.some((issue) => issue.severity === "error")) throw new Error("字幕有未解决的锚点或时序错误，请先修正。");
+        if (!plan.cues.length) throw new Error("当前分集没有可导出字幕。");
+        await writeFile(request.outputPath, exportSrt(plan), { flag: "wx", encoding: "utf8" });
+        return { kind: "subtitleExport", projectId: snapshot.project.id, revision: snapshot.revision, path: request.outputPath, cueCount: plan.cues.length };
       }
       case "importScript": {
         assertWritableDiskSpace(directory, 8 * 1024 * 1024);
@@ -198,12 +229,12 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       }
       case "reference": {
         const snapshot = snapshotAt(request.projectId, request.revision);
-        if (!snapshot.assets.some(asset => asset.id === request.assetId && asset.kind === "image")) throw new Error("参考图片不存在。");
+        if (!snapshot.assets.some((asset) => asset.id === request.assetId && asset.kind === "image")) throw new Error("参考图片不存在。");
         const source = current().resolveAssetPath(request.assetId);
         const file = await open(source, "r");
         const head = Buffer.alloc(8);
         try { await file.read(head, 0, head.length, 0); } finally { await file.close(); }
-        const mime = head.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? "image/png" : head[0] === 255 && head[1] === 216 ? "image/jpeg" : null;
+        const mime = head.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? "image/png" : head[0] === 255 && head[1] === 216 ? "image/jpeg" : null;
         if (!mime) throw new Error("参考图片格式不支持。");
         await copyFile(source, request.outputPath);
         return { kind: "reference", projectId: snapshot.project.id, revision: snapshot.revision, assetId: request.assetId, path: request.outputPath, mime };
@@ -218,9 +249,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       case "ingestReceipts": {
         assertWritableDiskSpace(directory, 8 * 1024 * 1024);
         const repo = current();
-        if (repo.snapshot().project.id !== request.projectId) {
-          throw new Error("待认领回执与当前打开工程身份不匹配。");
-        }
+        if (repo.snapshot().project.id !== request.projectId) throw new Error("待认领回执与当前打开工程身份不匹配。");
         const claimedIds = await ingestProjectReceipts(repo, request.receipts, tools);
         const snapshot = repo.snapshot();
         frameCache.setScope(snapshot.project.id, snapshot.revision);
@@ -235,12 +264,11 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
 }
 
 async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview" | "export" | "handoff" }>): Promise<WorkerResponse> {
-  // Capture a complete immutable plan and resolved source paths after earlier edits.
   await queue.catch(() => {});
   assertWritableDiskSpace(request.outputPath, request.kind === "frame" ? 4 * 1024 * 1024 : 32 * 1024 * 1024);
   const snapshot = snapshotAt(request.projectId, request.revision);
   const { plan, options, assetIds, subtitleNotes } = prepareProductionComposition(snapshot, {
-    speechEvidence:hasWordHighlights(snapshot)?current().listSpeechEvidence():undefined,
+    speechEvidence: hasWordHighlights(snapshot) ? current().listSpeechEvidence() : undefined,
     subtitleFontPath: process.env.AIVORA_V4_SUBTITLE_FONT,
     validateAppliedVoice: request.kind !== "frame",
     normalizeAudio: (request.kind === "preview" || request.kind === "export") && request.normalizeAudio,
@@ -262,23 +290,40 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
       return path;
     };
     if (request.kind === "frame") {
-      await frameCache.preview({projectId:snapshot.project.id,revision:snapshot.revision,plan,frame:request.frame,
-        resolveMedia:resolve,assets:snapshot.assets,outputPath:request.outputPath,tools,signal:controller.signal,options});
+      await frameCache.preview({
+        projectId: snapshot.project.id, revision: snapshot.revision, plan, frame: request.frame,
+        resolveMedia: resolve, assets: snapshot.assets, outputPath: request.outputPath, tools, signal: controller.signal, options,
+      });
       if (controller.signal.aborted) throw new Error("已取消帧预览。");
       return { kind: "frame", projectId: snapshot.project.id, revision: snapshot.revision, frame: request.frame, path: request.outputPath, subtitleNotes };
     }
-    // Integrity is checked for all referenced assets, not stale or unused candidates.
     const issues = await target.verifyAssets();
-    if (issues.some(issue => paths.has(issue.assetId))) throw new Error("工程素材校验发现问题，请检查原始素材是否完整。");
-    if(request.kind==="handoff"){
-      const result=await exportMultiNleHandoffPackage(plan,resolve,request.outputPath,tools,{
-        name:snapshot.project.title,
-        revision:snapshot.revision,
-        purpose:"production",
-        format:request.format??"all",
-        renderOptions:options,
-      },controller.signal);
-      return {kind:"handoff",projectId:snapshot.project.id,revision:snapshot.revision,result};
+    if (issues.some((issue) => paths.has(issue.assetId))) throw new Error("工程素材校验发现问题，请检查原始素材是否完整。");
+    if (request.kind === "handoff") {
+      const receipt = await exportHandoff({
+        format: request.format === undefined ? "otio" : request.format,
+        plan,
+        resolveMedia: resolve,
+        outputPath: request.outputPath,
+        tools,
+        assets: snapshot.assets,
+        signal: controller.signal,
+        renderOptions: options,
+        options: {
+          name: snapshot.project.title,
+          revision: snapshot.revision,
+          purpose: "production",
+          unsupportedFeatures: [
+            ...(options.subtitles ? ["烧录字幕"] : []),
+            ...(plan.videoSpans.some((span) => isRetimed(span.retime)) ? ["变速/定格"] : []),
+            ...(plan.transitions.length ? ["叠化"] : []),
+            ...(options.overlay?.clips.length ? ["V2 画中画"] : []),
+          ],
+        },
+      });
+      return receipt
+        ? { kind: "handoff", projectId: snapshot.project.id, revision: snapshot.revision, episodeId: snapshot.production.activeEpisodeId, ...receipt }
+        : { kind: "cancelled" };
     }
     const renderOpts = request.kind === "preview" ? { ...options, preferHardwareEncode: true } : options;
     const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal, renderOpts);
@@ -287,10 +332,16 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     }
     let qc; let qcError: string | undefined;
     try {
-      qc = await inspectOutput(output.path, tools, { purpose: "production", intentionalFreezes:plan.videoSpans.filter(span=>span.retime?.kind==="hold").map(span=>({startTick:span.timelineStartTick,endTick:span.timelineEndTick})), expected: { totalFrames: plan.totalFrames, totalTicks: plan.totalTicks, width: plan.width, height: plan.height, frameRate: plan.frameRate } }, controller.signal);
+      qc = await inspectOutput(output.path, tools, {
+        purpose: "production",
+        intentionalFreezes: plan.videoSpans.filter((span) => span.retime?.kind === "hold").map((span) => ({ startTick: span.timelineStartTick, endTick: span.timelineEndTick })),
+        expected: { totalFrames: plan.totalFrames, totalTicks: plan.totalTicks, width: plan.width, height: plan.height, frameRate: plan.frameRate },
+      }, controller.signal);
     } catch (error) { qcError = error instanceof Error ? error.message : String(error); }
-    return { kind: "export", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
-      durationTick: output.probe.durationTick, sha256: output.sha256, qc, qcError,loudness:output.loudness,subtitleNotes };
+    return {
+      kind: "export", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
+      durationTick: output.probe.durationTick, sha256: output.sha256, qc, qcError, loudness: output.loudness, subtitleNotes,
+    };
   } catch (error) {
     throw wrapWriteError(error);
   } finally {
@@ -305,7 +356,7 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
   await queue.catch(() => {});
   assertWritableDiskSpace(request.outputPath);
   const snapshot = snapshotAt(request.projectId, request.revision);
-  const prepared=buildAnimaticInput(snapshot,request.guideVoices);
+  const prepared = buildAnimaticInput(snapshot, request.guideVoices);
   if (activeRender) {
     if (activeRender.kind === "frame") activeRender.controller.abort();
     else throw new Error("正在渲染，完成或取消后再试。");
@@ -315,18 +366,17 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
   activeRender = job;
   const repo = current();
   try {
-    const {input,assetIds}=prepared;
-    const paths=new Map(assetIds.map(id=>[id,repo.resolveAssetPath(id)]));
+    const { input, assetIds } = prepared;
+    const paths = new Map(assetIds.map((id) => [id, repo.resolveAssetPath(id)]));
     const issues = await repo.verifyAssets();
-    if (issues.some(issue => paths.has(issue.assetId))) throw new Error("预演所用参考或临时对白素材校验失败。");
-    const output = await renderAnimatic(input, id => {
+    if (issues.some((issue) => paths.has(issue.assetId))) throw new Error("预演所用参考或临时对白素材校验失败。");
+    const output = await renderAnimatic(input, (id) => {
       const path = paths.get(id);
       if (!path) throw new Error("预演素材不存在。");
       return path;
     }, request.outputPath, tools, controller.signal);
     if (controller.signal.aborted) throw new Error("已取消故事卷预演。");
-    return { kind: "animatic", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
-      receipt: { basisDigest: output.basisDigest, shots: output.shots, audio: output.audio } };
+    return { kind: "animatic", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path, receipt: { basisDigest: output.basisDigest, shots: output.shots, audio: output.audio } };
   } catch (error) {
     throw wrapWriteError(error);
   } finally {
@@ -335,36 +385,60 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
   }
 }
 
-async function runExtra(request:ExtraWorkerRequest):Promise<WorkerResponse>{
-  const snapshot=snapshotAt(request.projectId,request.revision);
-  const context={repo:current(),directory,snapshot,tools};
-  if(!["stageGuide","observe","inspectVfr","normalizeVfr","portableDelivery","referenceInspect","referenceConsistency","referenceSheet","detectShotGroupCuts"].includes(request.kind))return extras.execute(request,context);
-  if(activeRender){
-    if(activeRender.kind==="frame")activeRender.controller.abort();
+const cancellableExtras = new Set([
+  "stageGuide", "observe", "continuityReference", "continuityCheck", "continuityOpen",
+  "inspectVfr", "normalizeVfr", "portableDelivery", "referenceInspect", "referenceConsistency",
+  "referenceSheet", "detectShotGroupCuts", "dispatchOutlineChunk", "dispatchDirectorCandidate", "finalizeDirectorDraft",
+]);
+const nonMutatingExtras = new Set([
+  "stageGuide", "observe", "continuityReference", "continuityCheck", "continuityOpen",
+  "portableDelivery", "referenceInspect", "referenceConsistency", "referenceSheet", "detectShotGroupCuts",
+]);
+
+async function runExtra(request: ExtraWorkerRequest): Promise<WorkerResponse> {
+  const snapshot = snapshotAt(request.projectId, request.revision);
+  const context = { repo: current(), directory, snapshot, tools };
+  if (!cancellableExtras.has(request.kind)) return extras.execute(request, context);
+  if (activeRender) {
+    if (activeRender.kind === "frame") activeRender.controller.abort();
     else throw new Error("正在渲染或处理媒体，请先完成或取消。");
   }
-  const controller=new AbortController();const job={kind:"extra" as const,controller};activeRender=job;
-  try{return await extras.execute(request,{...context,signal:controller.signal});}
-  finally{if(activeRender===job)activeRender=undefined;}
+  const controller = new AbortController();
+  const job = { kind: "extra" as const, controller };
+  activeRender = job;
+  try { return await extras.execute(request, { ...context, signal: controller.signal }); }
+  finally { if (activeRender === job) activeRender = undefined; }
 }
 
 const port = process.parentPort;
 if (!port) throw new Error("必须从 Electron utilityProcess 启动。");
-port.on("message", ({ data }: { data: WorkerEnvelope }) => {
-  const { id, request } = data;
+port.on("message", ({ data }: { data: WorkerEnvelope | { id: string; operator: OperatorWorkerRequest } }) => {
+  const { id } = data;
   const reply = (message: WorkerReply): void => { port.postMessage(message); };
   let result: Promise<WorkerResponse>;
-  if (request.kind === "cancelRender") {
-    stopRender();
-    result = Promise.resolve({ kind: "cancelled" });
-  } else if(request.kind==="stageGuide"||request.kind==="observe"||request.kind==="portableDelivery"||request.kind==="referenceInspect"||request.kind==="referenceConsistency"||request.kind==="referenceSheet"||request.kind==="detectShotGroupCuts"){result=queue.catch(()=>{}).then(()=>runExtra(request));
-  } else if (request.kind === "animatic") {
-    result = animatic(request);
-  } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export" || request.kind === "handoff") {
-    result = render(request);
+  if ("operator" in data) {
+    const task = () => runOperatorRequest(data.operator, operator, extras, snapshotAt, runExtra);
+    result = data.operator.kind === "operatorInvalidate" ? task() : queue.catch(() => {}).then(task);
+    if (data.operator.kind !== "operatorInvalidate") queue = result;
   } else {
-    result = queue.catch(() => {}).then(() => mutation(request));
-    queue = result;
+    const { request } = data;
+    if (request.kind === "cancelRender") {
+      stopRender();
+      result = Promise.resolve({ kind: "cancelled" });
+    } else if (isLocalPreviewRequest(request)) {
+      result = localPreviews.dispatch(request, current, tools);
+    } else if (request.kind === "cancelOutlineChunk" || request.kind === "cancelDirectorCandidate") {
+      result = runExtra(request);
+    } else if (nonMutatingExtras.has(request.kind)) {
+      result = queue.catch(() => {}).then(() => runExtra(request as ExtraWorkerRequest));
+    } else if (request.kind === "animatic") {
+      result = animatic(request);
+    } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export" || request.kind === "handoff") {
+      result = render(request);
+    } else {
+      result = queue.catch(() => {}).then(() => mutation(request));
+      queue = result;
+    }
   }
   void result.then(
     (response) => reply({ id, ok: true, response }),
@@ -372,5 +446,4 @@ port.on("message", ({ data }: { data: WorkerEnvelope }) => {
   );
 });
 
-// Accept requests only after all imports and the message listener are ready.
 port.postMessage({ ready: true });

@@ -1,3 +1,4 @@
+import {fixedOperatorModel} from "./operator-promo";
 import { canonicalJson } from "../core/json";
 import { z } from "zod";
 import { capabilityReason, digest, fundingReason, requestId, sameTarget, type ModelCapability, type PreparedRequest, type Target } from "./contracts";
@@ -21,6 +22,7 @@ function validImage(bytes: Uint8Array, type: string): boolean {
 export function prepareOpenAiRequest(cap:ModelCapability,target:Target,attemptId:string,input:OpenAiInput,now=Date.now()):PreparedRequest {
   const scope=cap.scope;
   if (scope.provider!=="openai"||scope.apiVersion!=="v1") throw new Error("当前不是正式 OpenAI API 账户。");
+  if(scope.operatorPromoOnly&&(input.task!=="director"||!scope.organizationId||!fixedOperatorModel(scope.model,scope.modelVersion)))throw Error("独立核证仅支持正式 OpenAI 标准文本导演。");
   const why=capabilityReason(cap,scope,input.task,now);
   if(why) throw new Error(why);
   if(![target.projectId,target.targetId,target.revision,attemptId,input.prompt].every(v=>typeof v==="string"&&v.trim())) throw new Error("生成请求缺少工程、修订、尝试标识或提示词。");
@@ -42,7 +44,7 @@ export function prepareOpenAiRequest(cap:ModelCapability,target:Target,attemptId
       return {type:"input_image",image_url:`data:${r.mimeType};base64,${b.toString("base64")}`,detail:"high"};
     });
     payload={model:scope.model,input:[{role:"user",content:[{type:"input_text",text:input.prompt},...media]}],
-      max_output_tokens:input.maxOutputTokens,text:{format:{type:"json_schema",name:"aivora_result",strict:true,schema:input.schema}},store:false};
+      max_output_tokens:input.maxOutputTokens,text:{format:{type:"json_schema",name:"aivora_result",strict:true,schema:input.schema}},store:false,...(scope.operatorPromoOnly?{service_tier:"default"}:{})};
   }
   const request={task:input.task,scope:Object.freeze({...scope}),target:Object.freeze({...target}),attemptId,body:canonicalJson(payload)};
   return Object.freeze({...request,id:requestId(request)});
@@ -61,7 +63,10 @@ export async function executeOpenAiText<T>(request:PreparedRequest,deps:Executio
     const messages=candidate.data.output.filter(o=>o.type==="message"&&o.role==="assistant");
     if(messages.length!==1||messages[0]?.status!=="completed"||messages[0]?.content?.some(p=>p.type!=="output_text"))throw new Error("结构化响应未完整结束或包含拒绝。");
     const text=messages[0].content?.map(p=>p.text??"").join("")??"";
-    try{return {value:validate(JSON.parse(text)),responseId:candidate.data.id};}
+    try{
+      const payload:unknown=JSON.parse(text),payloadSha256=digest(canonicalJson(payload));
+      return {value:validate(payload),responseId:candidate.data.id,payloadSha256};
+    }
     catch{throw new Error("返回未通过本地业务校验。");}
   });
 }
@@ -79,13 +84,15 @@ export async function executeOpenAiImage(request:PreparedRequest,deps:ExecutionD
 }
 async function execute<T>(
   request:PreparedRequest,deps:ExecutionDependencies,endpoint:"responses"|"images/generations",
-  decode:(raw:unknown,response:Response)=>{value:T;responseId:string},
+  decode:(raw:unknown,response:Response)=>{value:T;responseId:string;payloadSha256?:string},
 ):Promise<ExecutionResult<T>>{
   request=Object.freeze({...request,scope:Object.freeze({...request.scope}),target:Object.freeze({...request.target})});
   const {id,...payload}=request;
   if(requestId(payload)!==id||request.scope.provider!=="openai"||request.scope.apiVersion!=="v1")throw new Error("请求内容或供应商已变化。");
   const body=JSON.parse(request.body) as Record<string,unknown>;
-  const allowed=endpoint==="responses"?["model","input","max_output_tokens","text","store"]:["model","prompt","size","quality","n","output_format"];
+  const operator=request.scope.operatorPromoOnly===true;
+  if(operator&&(request.task!=="director"||!request.scope.organizationId||!fixedOperatorModel(request.scope.model,request.scope.modelVersion)||body.service_tier!=="default"))throw Error("独立核证必须明确标准服务档位。");
+  const allowed=endpoint==="responses"?["model","input","max_output_tokens","text","store",...(operator?["service_tier"]:[])]:["model","prompt","size","quality","n","output_format"];
   if(body.model!==request.scope.model||Object.keys(body).some(k=>!allowed.includes(k))||
       (endpoint==="responses"&&body.store!==false)||(endpoint==="images/generations"&&(body.n!==1||body.output_format!=="png"))) throw new Error("请求不是已批准的正式单次协议。");
   const now=deps.now??Date.now;
@@ -97,7 +104,7 @@ async function execute<T>(
   if(!current())throw new Error("账户或源修订不匹配。");
   if(deps.signal?.aborted)throw new Error("请求已取消，未派发。");
   if(!Number.isSafeInteger(deps.timeoutMs)||deps.timeoutMs<=0||deps.timeoutMs>2_147_483_647)throw new Error("超时设置无效。");
-  const proof=deps.verifyCreditOnly?.(request)??null;
+  const proof=(operator?deps.verifyOperatorPromoOnly?.(request):deps.verifyCreditOnly?.(request))??null;
   const why=fundingReason(request,deps.approval,proof,now());
   if(why||!proof)throw new Error(why??"无可信赠金证明。");
   const secret=deps.resolveCredential(request.scope);
@@ -108,19 +115,28 @@ async function execute<T>(
   if(deps.signal?.aborted)throw new Error("请求已取消，未派发。");
   deps.ledger.reserve(request,proof);
   let state:"candidate"|"stale"|"uncertain"="uncertain";
-  let responseId:string|null=null;
+  let responseId:string|null=null,payloadSha256:string|null=null;
   try{
     return await bounded(deps,async signal=>{
+      // The synchronous SQLite reservation may have waited for another writer.
+      // Recheck the single-use operator grant at the actual send boundary.
+      if(operator&&(!current()||fundingReason(request,deps.approval,proof,now())||signal.aborted))
+        throw Error("独立操作员授权在账本保留后已失效，未派发，禁止自动重试。");
       const response=await transportOnce(deps,signal,`https://api.openai.com/v1/${endpoint}`,{
         Authorization:`Bearer ${secret}`,"OpenAI-Project":request.scope.remoteProjectId,"Content-Type":"application/json",
+        ...(request.scope.organizationId?{"OpenAI-Organization":request.scope.organizationId}:{}),
       },"POST",request.body);
       responseId=response.headers.get("x-request-id");
+      if(request.scope.organizationId&&response.headers.get("openai-organization")!==request.scope.organizationId)
+        throw Error("OpenAI 响应组织不符，未采用结果。");
       const raw:unknown=await response.json();
+      if(operator&&(!raw||typeof raw!=="object"||(raw as {service_tier?:unknown}).service_tier!=="default"))throw Error("OpenAI 响应未证明标准服务档位，未采用结果并保留待核账本。");
       if(signal.aborted)throw new Error("请求已取消或超时。");
       const parsed=decode(raw,response); responseId=parsed.responseId;
       if(!current()){state="stale";return {kind:"stale",requestId:id,responseId};}
+      payloadSha256=parsed.payloadSha256??null;
       state="candidate";
       return {kind:"candidate",requestId:id,scope:request.scope,target:request.target,responseId,candidate:parsed.value};
     });
-  }finally{deps.ledger.finish(id,state,responseId);}
+  }finally{deps.ledger.finish(id,state,responseId,payloadSha256);}
 }

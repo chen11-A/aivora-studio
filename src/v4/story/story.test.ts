@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import { createProject } from "../core";
-import { compileAnimatic } from "../director";
+import { compileAnimatic,proposeDirector } from "../director";
 import { prepareRequest, type ModelCapability } from "../providers";
 import {
   segmentSource, approveSegmentation, accountWhitespaceChunk, sourceHash,
@@ -133,6 +133,34 @@ describe("source ingest and local structured director contract", () => {
     expect(() => decode(old)).toThrow(/基准|修订/u);
     expect(() => decodeOutlineResponse(request, response, approved(text + "新结局").scope)).toThrow("已变化");
   });
+  it("reports contextual action quotes which hide unextracted original text without guessing causal meaning",()=>{
+    const raw="她去门边找钥匙。口袋是空的。她只好翻窗出去。",source=approved(raw);
+    const known=[{id:"a",kind:"character" as const,name:"她"},{id:"door",kind:"location" as const,name:"门边"}];
+    const request=compileOutlineRequest(source,source.chunks[0]!.id,{episodes,knownEntities:known,maxOutputTokens:2048});
+    const run=(ranges:{start:number;end:number;text:string}[])=>{
+      const response:OutlineResponse={requestId:request.requestId,scriptRevision:"r1",sourceHash:source.sourceHash,chunkId:request.data.chunk.id,
+        entities:[],scenes:[{id:"s",episodeId:"e",title:"门边",locationId:"door"}],proposedExpansions:[],
+        beats:ranges.map((r,i)=>({id:"beat-"+i,sceneId:"s",kind:"action",text:r.text,evidence:{start:r.start,end:r.end,quote:raw.slice(r.start,r.end)},
+          speakerId:null,speakerEvidence:null,characterIds:["a"],props:[]}))};
+      return assembleFilmOutline(source,[decodeOutlineResponse(request,response,source.scope)],"review");
+    };
+    const missing=run([{start:0,end:22,text:raw.slice(0,8)}]);
+    expect(missing.actionTextReview).toEqual({unextractedRanges:[{start:8,end:22}],unlocatedBeatIds:[]});
+    expect(missing.requiresSpeakerReview).toBe(false);
+    const draft=proposeDirector(missing.outline,{id:"plan",frameRate});
+    expect(compileAnimatic(missing.outline,draft,frameRate)).toMatchObject({evidence:"planned",totalFrames:60});
+    for(const full of [
+      [{start:0,end:22,text:raw}],
+      [[0,8],[8,14],[14,22]].map(([start,end])=>({start:start!,end:end!,text:raw.slice(start,end)})),
+      [[0,8],[8,14],[14,22]].map(([start,end])=>({start:0,end:22,text:raw.slice(start,end)})),
+    ]){
+      const result=run(full);
+      expect(result.actionTextReview).toEqual({unextractedRanges:[],unlocatedBeatIds:[]});
+      expect(compileAnimatic(result.outline,proposeDirector(result.outline,{id:"plan",frameRate}),frameRate).evidence).toBe("planned");
+    }
+    expect(()=>run([{start:0,end:8,text:raw.slice(0,8)}])).toThrow("遗漏原文末尾");
+  });
+
   it("ambiguous prose speaker is flagged for explicit review instead of invented attribution certainty", () => {
     const raw = "甲看向乙。\n“走吧。”";
     const source = approved(raw), req = compileOutlineRequest(source, source.chunks[0]!.id, { episodes, maxOutputTokens: 1024 });

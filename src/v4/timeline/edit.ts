@@ -189,6 +189,7 @@ export function setVideoAudio(
 export function setAudioGain(
   document: TimelineDocument, trackId: string, clipId: string, gain: number,
 ): TimelineDocument {
+  if (!Number.isFinite(gain)) throw new RangeError("音量必须在 0 到 2 之间");
   compileTimeline(document);
   const track = getTrack(document, trackId);
   if (track.kind !== "audio" || !track.clips.some((item) => item.id === clipId)) {
@@ -197,6 +198,30 @@ export function setAudioGain(
   return updateTrack(document, track, track.clips.map((item) =>
     item.id === clipId ? { ...item, gain } : item,
   ));
+}
+
+
+/** Mute changes participation without overwriting the authored gain. Disabling
+ * mute removes the optional flag, preserving all previous clip/track choices. */
+function withMuted<T extends { readonly muted?: true }>(item: T, muted: boolean): T {
+  if (typeof muted !== "boolean") throw new Error("静音开关无效");
+  if (muted) return { ...item, muted: true };
+  const { muted: previous, ...rest } = item;
+  return previous === undefined ? item : rest as T;
+}
+export function setAudioClipMuted(document: TimelineDocument, trackId: string, clipId: string, muted: boolean): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "audio" || !track.clips.some(clip => clip.id === clipId)) throw new Error("独立音频片段不存在");
+  return updateTrack(document, track, track.clips.map(clip => clip.id === clipId ? withMuted(clip, muted) : clip));
+}
+export function setAudioTrackMuted(document: TimelineDocument, trackId: string, muted: boolean): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "audio") throw new Error("只能静音独立音轨");
+  const next = { ...document, tracks: document.tracks.map(item => item.id === trackId ? withMuted(item, muted) : item) };
+  compileTimeline(next); // restoring audible clips must recheck ownership/overlap
+  return next;
 }
 
 

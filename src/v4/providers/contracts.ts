@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {isOperatorPromoEvidence,type OperatorPromoEvidence} from "./operator-promo";
 import { canonicalJson } from "../core/json";
 
 export type ProviderTask = "director" | "image" | "video" | "vision" | "speech";
@@ -9,6 +10,8 @@ export interface ProviderScope {
   readonly credentialRevision: string;
   readonly billingScope: string;
   readonly remoteProjectId: string;
+  readonly organizationId?: string;
+  readonly operatorPromoOnly?: true;
   readonly model: string;
   readonly modelVersion: string;
   readonly apiVersion: "v1beta" | "v1" | "v3";
@@ -73,6 +76,7 @@ export interface CreditEvidence {
   // balance, user assertion, paid-tier status, or estimated eligible discount.
   readonly funding: "provider-enforced-credits-only";
 }
+export type FundingEvidence=CreditEvidence|OperatorPromoEvidence;
 export const digest = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
 export const sameScope = (a: ProviderScope, b: ProviderScope): boolean => canonicalJson(a) === canonicalJson(b);
 export const sameTarget = (a: Target, b: Target): boolean => canonicalJson(a) === canonicalJson(b);
@@ -142,11 +146,13 @@ export function prepareRequest(
 export function validMoney(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0;
 }
-export function fundingReason(request: PreparedRequest, approval: Approval | null, evidence: CreditEvidence | null, now: number): string | null {
+export function fundingReason(request: PreparedRequest, approval: Approval | null, evidence: FundingEvidence | null, now: number): string | null {
   if (!approval || approval.requestId !== request.id || !validMoney(approval.maxMicrosUsd) ||
       !Number.isFinite(approval.expiresAt) || approval.expiresAt <= now) return "缺少有效、绑定本次请求的授权。";
   if (!evidence || evidence.requestId !== request.id || evidence.billingScope !== request.scope.billingScope ||
-      evidence.funding !== "provider-enforced-credits-only" || !text(evidence.proofId) ||
+      (request.scope.operatorPromoOnly===true&&evidence.funding!=="operator-verified-openai-promo-only") ||
+      (evidence.funding !== "provider-enforced-credits-only" &&
+       (evidence.funding!=="operator-verified-openai-promo-only"||!isOperatorPromoEvidence(evidence,request))) || !text(evidence.proofId) ||
       !validMoney(evidence.availableMicrosUsd) || !validMoney(evidence.boundMicrosUsd) ||
       !Number.isFinite(evidence.expiresAt) || evidence.expiresAt <= now) return "无法证明仅扣除赠金，已阻止请求。";
   if (evidence.boundMicrosUsd > approval.maxMicrosUsd || evidence.boundMicrosUsd > evidence.availableMicrosUsd) {

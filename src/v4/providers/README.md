@@ -62,3 +62,5 @@ pnpm exec vitest run src/v4/providers
 原有 `DispatchLedger` 的全局原子 reserve 与旧请求防重保持。新增持久化视频回执与 `settle(requestId,verify)`：只在已有厂商回执/终态、后台可信独立核销证明含一致 request/billing/providerReceipt ID、实际赠金扣款不超过保留上界时记录 debit；未知、超上界或无可归因凭证始终保留。后续当前可用赠金凭证必须已反映远端实际扣款，不重复减已核销的持久化保留。实际账单证明未接入，用户看到余额、赠金优先政策、token usage 或本地估价不构成授权。没有任何代码自动读取用户密钥或支付；实际 dispatch 默认没有 verifyCreditOnly 权威，**0 次 POST**。
 
 测试 46 项包含原 30 项及 16 个新增测试。真实 FFmpeg 合成 MP4/WAV 用于协议字节、真实参考时长、SHA 与音频样本验证；模型响应通过注入的 transport，全部未联网调用模型、未读真实凭据/未花费赠金或其他余额。Google、OpenAI 账户资格及具体模型的生产请求能力仍未知，实际 UI/真实模型生成与最终艺术验收需单独证据。
+
+独立人工核证的 Linux 单次 OpenAI 短导演入口及限制见 [OPENAI-OPERATOR-REVIEW.md](../production/OPENAI-OPERATOR-REVIEW.md)。常规启动仍无远程派发；签名资金事实来自指定独立操作员而非厂商机器签章，没有真实账号/扣赠金验收。其他供应商及模式不启用。

@@ -165,8 +165,17 @@ describe("production through SQLite user command API", () => {
     expect(() => run({ type: "setEpisodeSubtitles", episodeId: "e1", document: { ...doc, lines: [{ ...line, sourceText: "改原文" }] } })).toThrow("原文");
     expect(() => run({ type: "setEpisodeSubtitles", episodeId: "e1", document: { ...doc, lines: [{ ...line,
       variants: [{ ...line.variants[0]!, text: "auto overwrite", revision: 2, manual: false }] }] } })).toThrow("人工编辑");
-    const next = run({ type: "setEpisodeSubtitles", episodeId: "e1", document: { ...doc, lines: [{ ...line,
-      variants: [{ ...line.variants[0]!, text: "Go now.", revision: 2 }] }] } });
-    expect(repo.undo(next.revision, "undo-translation").production.subtitleDocuments[0]?.document).toEqual(doc);
+    const oldVoice=line.variants[0]!.voice;
+    const changed={ ...line.variants[0]!, text: "Go now.", revision: 2 };
+    const save=(variant:typeof changed | Omit<typeof changed,"voice">)=>run({type:"setEpisodeSubtitles",episodeId:"e1",
+      document:{...doc,lines:[{...line,variants:[variant]}]}});
+    expect(()=>save(changed)).toThrow("重新绑定"); // Previous revision's recording, not a verified new performance.
+    expect(repo.snapshot().revision).toBe(saved.revision);
+    const next=save({language:"en",text:changed.text,revision:2,manual:true});
+    reopen();expect(repo.snapshot().production.subtitleDocuments[0]?.document.lines[0]?.variants[0]?.voice).toBeUndefined();
+    expect(repo.snapshot().assets.some(item=>item.id===oldVoice.assetId)).toBe(true);
+    save({...changed,revision:3,voice:oldVoice}); // Same audio is allowed after explicitly reviewing the new text.
+    repo.undo(repo.snapshot().revision,"undo-rebind");expect(repo.snapshot().production.subtitleDocuments).toEqual(next.production.subtitleDocuments);
+    expect(repo.undo(repo.snapshot().revision, "undo-translation").production.subtitleDocuments[0]?.document).toEqual(doc);
   });
 });

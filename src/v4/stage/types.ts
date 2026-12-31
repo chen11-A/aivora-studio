@@ -37,18 +37,36 @@ export interface StageLandmark {
   size: Vec3;
 }
 
+/** Plan-only identity and original scene-clock shot intervals. Never a media binding. */
+export interface PlannedStageShot {
+  shotId: string;
+  cameraId: string;
+  performanceInTick: number;
+  performanceOutTick: number;
+}
+
+export interface StagePlanBasis {
+  proposalId: string;
+  /** Canonical selected scene, plan timing and reference identity, not evidence of model consumption. */
+  basis: string;
+  shots: PlannedStageShot[];
+}
+
 export interface SceneStage {
   sceneId: string;
   durationTick: number;
   objects: StageObject[];
   cameras: StageCamera[];
   landmarks: StageLandmark[];
+  planning?: StagePlanBasis;
 }
 
 /** Half-open source/performance ranges. A binding does not modify the adopted media or its cut. */
 export interface StageBinding {
   clipId: string;
   assetId: string;
+  /** New plan associations bind the explicit adopted take; old manual bindings need not. */
+  takeId?: string;
   shotId: string;
   sceneId: string;
   cameraId: string;
@@ -64,7 +82,7 @@ export interface StageState {
 }
 
 export type StageCommand =
-  | { type: "setSceneStage"; stage: SceneStage; bindings?: StageBinding[] }
+  | { type: "setSceneStage"; stage: SceneStage; bindings?: StageBinding[]; planReviewed?: true }
   | { type: "setStageBinding"; binding: StageBinding };
 
 export interface SceneSample {

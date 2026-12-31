@@ -9,7 +9,7 @@ export default defineConfig({
     build: {
       outDir: "out-v4/main",
       rollupOptions: {
-        input: { index: resolve("src/v4/app/main.ts"), worker: resolve("src/v4/app/worker.ts") },
+        input: { index: resolve("src/v4/app/main.ts"), "desktop-main": resolve("src/v4/app/desktop-main.ts"), worker: resolve("src/v4/app/worker.ts") },
         external: ["node:sqlite"],
       },
     },

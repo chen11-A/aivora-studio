@@ -1,7 +1,7 @@
-import { CheckCircle2, Plus, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { useState } from "react";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
-import type { FilmBeat, FilmEntity, FilmOutline } from "../film";
+import { reviewActionText, type FilmBeat, type FilmEntity, type FilmOutline } from "../film";
 import { prepareProseOutline } from "../story/prose-analyzer";
 import { prepareOutline } from "./outline-draft";
 
@@ -59,6 +59,10 @@ export function OutlinePanel({
     JSON.stringify(existing.entities) === JSON.stringify(draft.entities) &&
     JSON.stringify(existing.beats) === JSON.stringify(draft.beats);
 
+  const review = reviewActionText(draft, snapshot.project.scriptText);
+  const first = review.unextractedRanges[0];
+  const excerpt = first ? Array.from(snapshot.project.scriptText.slice(first.start, first.end)) : undefined;
+
   return (
     <section className="panel outline-panel">
       <div className="row between wrap">
@@ -79,18 +83,30 @@ export function OutlinePanel({
             }
             onClick={() => edit({ type: "setFilmOutline", outline: { ...draft, id: crypto.randomUUID() } }, "确认故事节拍")}
           >
-            <CheckCircle2 size={14} strokeWidth={1.75} aria-hidden="true" /> 确认故事节拍
+            确认故事节拍
           </button>
         </div>
       </div>
 
       <p className="hint">
         {confirmed
-          ? "已确认本稿故事节拍。修改后可重新确认。"
-          : "支持剧本行与长篇小说引号对白无损拆解（100% 覆盖原文字符区间）；确认说话人与场次后进入导演分镜。"}
+          ? "已确认本稿的节拍。原文引用范围不代表因果完整或已经拍出；可以修改节拍并重新确认。"
+          : "支持剧本行与长篇小说引号对白拆解；请审核每一行、说话人及场次，确认后才能进入导演计划。"}
       </p>
       {ambiguousIds.length > 0 && (
         <p className="hint">提示：检测到 {ambiguousIds.length} 处引号对白说话人继承自上下文，请核对下方说话人归属。</p>
+      )}
+      {(first || review.unlocatedBeatIds.length > 0) && (
+        <p className="hint" data-testid="action-text-review">
+          {first && excerpt && (
+            <>
+              有 {review.unextractedRanges.length} 处原文引文未逐字摘入已定位的动作文字，例如 [{first.start}, {first.end})「{excerpt.slice(0, 60).join("")}
+              {excerpt.length > 60 ? "…" : ""}」。可能是背景或上下文，不能据此认定漏拍，请核对关键因果。{" "}
+            </>
+          )}
+          {review.unlocatedBeatIds.length > 0 && <>有 {review.unlocatedBeatIds.length} 条动作文字为改写或无法唯一定位原文，含义需核对。 </>}
+          这是文字定位提示，不影响人工确认，也不代表真实画面或声音验收。
+        </p>
       )}
 
       <div className="row wrap">
@@ -100,9 +116,7 @@ export function OutlinePanel({
           ))}
         </select>
         <input aria-label="实体名称" placeholder="例如：书店、钥匙、阿宁" value={name} onChange={(e) => setName(e.target.value)} />
-        <button disabled={busy || !name.trim()} onClick={addEntity}>
-          <Plus size={14} strokeWidth={1.75} aria-hidden="true" /> 添加实体
-        </button>
+        <button disabled={busy || !name.trim()} onClick={addEntity}>添加实体</button>
         {draft.entities.map((entity) => (
           <span className="badge" key={entity.id}>
             {entityLabels[entity.kind]} · {entity.name}
@@ -146,9 +160,7 @@ export function OutlinePanel({
               onChange={(e) =>
                 setDraft((old) => ({
                   ...old,
-                  scenes: old.scenes.map((item) =>
-                    item.id === scene.id ? { ...item, locationId: e.target.value || undefined } : item,
-                  ),
+                  scenes: old.scenes.map((item) => (item.id === scene.id ? { ...item, locationId: e.target.value || undefined } : item)),
                 }))
               }
             >
@@ -159,6 +171,21 @@ export function OutlinePanel({
                   <option key={item.id} value={item.id}>{item.name}</option>
                 ))}
             </select>
+            {!draft.beats.some((beat) => beat.sceneId === scene.id) && (
+              <button
+                aria-label={`移除草稿空场次 ${scene.title}`}
+                disabled={busy}
+                onClick={() =>
+                  setDraft((old) =>
+                    old.beats.some((beat) => beat.sceneId === scene.id)
+                      ? old
+                      : { ...old, scenes: old.scenes.filter((item) => item.id !== scene.id) },
+                  )
+                }
+              >
+                移除空草稿场
+              </button>
+            )}
           </div>
         ))}
         <button
@@ -181,7 +208,9 @@ export function OutlinePanel({
         {draft.beats.map((beat, index) => (
           <div className="beat-row" key={beat.id}>
             <div>
-              <small className="tabular">节拍 {String(index + 1).padStart(2, "0")} · 原文 [{beat.sourceStart}, {beat.sourceEnd})</small>
+              <small className="tabular">
+                节拍 {String(index + 1).padStart(2, "0")} · 原文 [{beat.sourceStart}, {beat.sourceEnd})
+              </small>
               <p>{snapshot.project.scriptText.slice(beat.sourceStart, beat.sourceEnd)}</p>
             </div>
             <label className="field">

@@ -1,5 +1,5 @@
 import { ArrowRight, Clapperboard, FileText, Save, Upload } from "lucide-react";
-import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
+import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
 import type { ProjectIntent } from "../core";
 import { OutlinePanel } from "./OutlinePanel";
 import { StoryReview } from "./StoryReview";
@@ -53,7 +53,7 @@ export function WelcomeView({
         </div>
         <div className="row wrap">
           <button className="primary" disabled={busy || !title.trim()} onClick={() => void act({ kind: "new", title, fixture: false, size, aspectRatio }, "创建工程")}>
-            <Clapperboard size={15} strokeWidth={1.75} aria-hidden="true" /> 创建空工程
+            <Clapperboard size={15} strokeWidth={1.75} aria-hidden="true" />创建空工程
           </button>
           <button disabled={busy || !title.trim()} onClick={() => void act({ kind: "new", title, fixture: true, size, aspectRatio }, "创建示范工程")}>
             创建两场四镜示范
@@ -101,6 +101,7 @@ export function ScriptStageView({
   setTargetDurDraft,
   busy,
   onNextStage,
+  onProject,
   edit,
   act,
 }: {
@@ -116,6 +117,7 @@ export function ScriptStageView({
   setTargetDurDraft(value: string): void;
   busy: boolean;
   onNextStage(): void;
+  onProject(response: Extract<DesktopResponse, { kind: "project" }>): void;
   edit(command: RevisionEdit, description: string): void;
   act(request: DesktopRequest, description: string): Promise<void>;
 }) {
@@ -128,7 +130,7 @@ export function ScriptStageView({
           <p>在工程内编写或导入小说/剧本原文，设定画幅与连载意图；每次提交均可单步撤销与崩溃恢复。</p>
         </div>
         <button className="primary" onClick={onNextStage}>
-          角色场景 <ArrowRight size={14} strokeWidth={1.75} aria-hidden="true" />
+          角色场景<ArrowRight size={14} strokeWidth={1.75} aria-hidden="true" />
         </button>
       </div>
 
@@ -159,7 +161,7 @@ export function ScriptStageView({
                 }
               }}
             >
-              <Upload size={14} strokeWidth={1.75} aria-hidden="true" /> 导入 TXT / MD
+              <Upload size={14} strokeWidth={1.75} aria-hidden="true" />导入 TXT / MD
             </button>
             <small className="tabular">
               {script.length} 字 · {script === snapshot.project.scriptText ? "已保存" : "未应用修改"}
@@ -169,7 +171,7 @@ export function ScriptStageView({
               disabled={busy || script === snapshot.project.scriptText}
               onClick={() => edit({ type: "editScript", scriptText: script }, "保存剧本")}
             >
-              <Save size={14} strokeWidth={1.75} aria-hidden="true" /> 保存剧本
+              <Save size={14} strokeWidth={1.75} aria-hidden="true" />保存剧本
             </button>
           </div>
         </div>
@@ -253,7 +255,7 @@ export function ScriptStageView({
             </div>
           </section>
 
-          <StoryReview snapshot={snapshot} busy={busy || script !== snapshot.project.scriptText} />
+          <StoryReview snapshot={snapshot} busy={busy || script !== snapshot.project.scriptText} onProject={onProject} />
         </div>
       </div>
 

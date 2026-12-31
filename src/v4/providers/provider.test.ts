@@ -89,6 +89,15 @@ describe("Gemini official unary request contract (injected transport, no live ca
     expect(ledger.find(r.id)).toMatchObject({ state: "candidate", bound_micros_usd: 100, response_id: "sample-response-1" });
   });
 
+  it("commits actual accepted JSON digest, not a validator-derived projection",async()=>{
+    const r=prepareRequest(capability,target,"digest-projection",input,now);
+    const result=await executeDirector(r,deps(r),value=>{decode(value);return {title:"local projection"};});
+    expect(result.kind).toBe("candidate");
+    if(result.kind==="candidate")expect(result.candidate.title).toBe("local projection");
+    expect(ledger.find(r.id)).toMatchObject({state:"candidate",response_id:"sample-response-1",
+      validated_payload_sha256:createHash("sha256").update('{"title":"镜头一"}').digest("hex")});
+  });
+
   it("rejects unknown/expired capability and mismatched tasks before preparing", () => {
     expect(() => prepareRequest({ ...capability, status: "unknown" }, target, "x", input, now)).toThrow("未验证");
     expect(() => prepareRequest({ ...capability, expiresAt: now }, target, "x", input, now)).toThrow("过期");

@@ -1,7 +1,8 @@
-import { Layers, ScanEye } from "lucide-react";
+import { Layers } from "lucide-react";
 import { useState } from "react";
 import type { Snapshot } from "../app/contracts";
 import type { ExtraDesktopResponse } from "../app/extra-contracts";
+import { referenceLabel } from "../film";
 
 export function ReferenceQCPanel({ snapshot, busy }: { snapshot: Snapshot; busy: boolean }) {
   const [requireTransparency, setRequireTransparency] = useState(false);
@@ -13,7 +14,8 @@ export function ReferenceQCPanel({ snapshot, busy }: { snapshot: Snapshot; busy:
   const [selected, setSelected] = useState<string[]>([]);
 
   const current = result?.revision === snapshot.revision && result.projectId === snapshot.project.id ? result.inspections : undefined;
-  const currentConsistency = consistency?.revision === snapshot.revision && consistency.projectId === snapshot.project.id ? consistency.reports : undefined;
+  const currentConsistency =
+    consistency?.revision === snapshot.revision && consistency.projectId === snapshot.project.id ? consistency.reports : undefined;
 
   async function check() {
     setRunning(true);
@@ -92,7 +94,7 @@ export function ReferenceQCPanel({ snapshot, busy }: { snapshot: Snapshot; busy:
     <details className="panel reference-qc-panel">
       <summary>已采用参考 · 真实像素检查</summary>
       <p className="hint">
-        读取当前已采用参考的实际图片字节、解码 alpha 像素与多角度色板直方图一致性。不会自动改动采用状态。
+        读取当前已采用参考的实际图片字节、解码 alpha 像素与多角度色板直方图统计。透明度不等于身份一致，接触表仅供人工对比；不会自动改动采用状态。
       </p>
       <label className="row">
         <input
@@ -109,9 +111,7 @@ export function ReferenceQCPanel({ snapshot, busy }: { snapshot: Snapshot; busy:
         本次参考必须具有有效透明像素
       </label>
       <div className="row wrap">
-        <button disabled={busy || running} onClick={() => void check()}>
-          <ScanEye size={14} strokeWidth={1.75} aria-hidden="true" /> 检查当前已采用参考
-        </button>
+        <button disabled={busy || running} onClick={() => void check()}>检查当前已采用参考</button>
         <button disabled={busy || running} onClick={() => void checkConsistency()}>
           <Layers size={14} strokeWidth={1.75} aria-hidden="true" /> 多角度一致性核验
         </button>
@@ -142,47 +142,48 @@ export function ReferenceQCPanel({ snapshot, busy }: { snapshot: Snapshot; busy:
       {current && (
         <section className="stack-8" data-testid="reference-qc-results">
           <p>{current.length} 个已采用参考 · 身份一致性未评估</p>
-          {current.map((item) => (
-            <article className="candidate-row" key={item.candidateId}>
-              <div className="row">
-                <input
-                  type="checkbox"
-                  aria-label={`选择 ${item.entityName} 参考检查`}
-                  disabled={item.status !== "valid" || (!selected.includes(item.inspectionDigest) && selected.length >= 12)}
-                  checked={selected.includes(item.inspectionDigest)}
-                  onChange={(e) =>
-                    setSelected((old) =>
-                      e.target.checked ? [...old, item.inspectionDigest] : old.filter((id) => id !== item.inspectionDigest),
-                    )
-                  }
-                />
-                <strong>{item.entityName} · {item.role} · {item.status === "valid" ? "像素检查有效" : "检查无效"}</strong>
-              </div>
-              <p className="tabular">
-                {item.format?.toUpperCase()} {item.width ?? "—"} × {item.height ?? "—"} · {item.alpha?.encoding ?? "无可验证 alpha"}
-                {item.alpha ? ` · ${item.alpha.decodedBitDepth}-bit alpha` : ""}
-              </p>
-              {item.alpha && (
-                <p
-                  className="tabular"
-                  data-testid="alpha-pixels"
-                  data-transparent={item.alpha.transparent}
-                  data-semitransparent={item.alpha.semitransparent}
-                  data-opaque={item.alpha.opaque}
-                  data-total={item.alpha.total}
-                >
-                  全透明 {item.alpha.transparent} · 半透明 {item.alpha.semitransparent} · 不透明 {item.alpha.opaque} · 共 {item.alpha.total} 像素
+          {current.map((item) => {
+            const label = referenceLabel(snapshot.film, snapshot.assets, item);
+            return (
+              <article className="candidate-row" key={item.candidateId}>
+                <div className="row">
+                  <input
+                    type="checkbox"
+                    aria-label={`选择 ${label} 参考检查`}
+                    disabled={item.status !== "valid" || (!selected.includes(item.inspectionDigest) && selected.length >= 12)}
+                    checked={selected.includes(item.inspectionDigest)}
+                    onChange={(e) =>
+                      setSelected((old) =>
+                        e.target.checked ? [...old, item.inspectionDigest] : old.filter((id) => id !== item.inspectionDigest),
+                      )
+                    }
+                  />
+                  <strong>{label} · {item.status === "valid" ? "像素检查有效" : "检查无效"}</strong>
+                </div>
+                <p className="tabular">
+                  {item.format?.toUpperCase()} {item.width ?? "—"} × {item.height ?? "—"} · {item.alpha?.encoding ?? "无可验证 alpha"}
+                  {item.alpha ? ` · ${item.alpha.decodedBitDepth}-bit alpha` : ""}
                 </p>
-              )}
-              {item.issues.map((issue, index) => (
-                <p role={item.status === "invalid" ? "alert" : undefined} key={index}>{issue}</p>
-              ))}
-              <small className="tabular">素材 SHA256 {item.sha256}</small>
-            </article>
-          ))}
-          <button disabled={busy || running || !selected.length} onClick={() => void exportSheet()}>
-            导出所选有效参考接触表
-          </button>
+                {item.alpha && (
+                  <p
+                    className="tabular"
+                    data-testid="alpha-pixels"
+                    data-transparent={item.alpha.transparent}
+                    data-semitransparent={item.alpha.semitransparent}
+                    data-opaque={item.alpha.opaque}
+                    data-total={item.alpha.total}
+                  >
+                    全透明 {item.alpha.transparent} · 半透明 {item.alpha.semitransparent} · 不透明 {item.alpha.opaque} · 共 {item.alpha.total} 像素
+                  </p>
+                )}
+                {item.issues.map((issue, index) => (
+                  <p role={item.status === "invalid" ? "alert" : undefined} key={index}>{issue}</p>
+                ))}
+                <small className="tabular">素材 SHA256 {item.sha256}</small>
+              </article>
+            );
+          })}
+          <button disabled={busy || running || !selected.length} onClick={() => void exportSheet()}>导出所选有效参考接触表</button>
         </section>
       )}
 

@@ -162,7 +162,7 @@ describe("R3 Step 4: Character Voice TTS, Local Forced Alignment Degradation, VL
         profile: { entityId: linWan.id, voiceName: "Aoede", stylePrompt: "温润沉静女声", audioOwnership: "external_dry_dialogue" },
       },
     });
-    const propCmd = compileRevisionCommand(repo, snap, { type: "proposeDirector" });
+    const propCmd = await compileRevisionCommand(repo, snap, { type: "proposeDirector" });
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: propCmd });
     const prop = snap.film.proposals.at(-1)!;
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: { type: "adoptDirectorProposal", proposalId: prop.id } });
@@ -252,7 +252,7 @@ describe("R3 Step 4: Character Voice TTS, Local Forced Alignment Degradation, VL
     let seq = 0;
     const { outline } = prepareProseOutline(snap.project.scriptText, snap.film.scriptRevision, "ep-1", () => `obs-${++seq}`);
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: { type: "setFilmOutline", outline } });
-    snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: compileRevisionCommand(repo, snap, { type: "proposeDirector" }) });
+    snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: await compileRevisionCommand(repo, snap, { type: "proposeDirector" }) });
     const prop = snap.film.proposals.at(-1)!;
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: { type: "adoptDirectorProposal", proposalId: prop.id } });
     const shotId = prop.shots[0]!.id;
@@ -273,7 +273,7 @@ describe("R3 Step 4: Character Voice TTS, Local Forced Alignment Degradation, VL
       },
     });
     // Adopt Take A first
-    snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: compileRevisionCommand(repo, snap, { type: "assignVideo", shotId, assetId: assetAId }) });
+    snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: await compileRevisionCommand(repo, snap, { type: "assignVideo", shotId, assetId: assetAId }) });
     const takeA = snap.production.takes.find((t) => t.assetId === assetAId)!;
 
     const obsDir = join(root, "obs-a");
@@ -343,7 +343,7 @@ describe("R3 Step 4: Character Voice TTS, Local Forced Alignment Degradation, VL
     expect(httpCalls).toBe(1);
 
     // Before Take A's VLM observation is replayed into the project, user switches shot to Take B!
-    snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: compileRevisionCommand(repo, snap, { type: "assignVideo", shotId, assetId: assetBId }) });
+    snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: await compileRevisionCommand(repo, snap, { type: "assignVideo", shotId, assetId: assetBId }) });
     const takeB = snap.production.takes.find((t) => t.assetId === assetBId)!;
 
     // Replay Take A's staged VLM receipt AFTER Take B is adopted:

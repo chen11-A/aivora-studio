@@ -41,3 +41,11 @@ Design references (no copied code):
   while media remains independently reviewable.
 - [OpenTimelineIO timeline structure](https://github.com/AcademySoftwareFoundation/OpenTimelineIO/blob/main/docs/tutorials/otio-timeline-structure.md)
   motivates distinct source and parent presentation ranges. No additional runtime dependency.
+
+## 计划预演与批准的空间调度
+
+在第三步分镜的已有导演计划内，可先生成场次调度草案，不需要采用视频。当前已确认的场次/演员/道具身份、已采用的参考候选及导演镜头计划作为依据；按 compileAnimatic 的整数帧钟累计每场次的原始表演镜头范围。低复杂度角色/道具、代理边界及由明确说话者/参与者得出的机位焦点是建议，而非从文字猜出的实际地理、动作或视线。动作卡点按已确认原节拍列出，需要用户选明对象、目标与走到旁边/转向/保持姿态，或直接编辑位置、朝向和机位。朝向白线只表示代理身体方向；不代表真实眼睛、接触、骨骼表演或模型结果。
+
+草案本地预览不写工程，只有明确确认才能把同一个 SceneStage 与逐镜计划范围存入原 SQLite 记录（可撤销、重做、重开）；旧手工世界不迁移。引用/计划地点或时长变化时旧批准轨迹保留、不能被新草案静默覆盖；已有实际媒体绑定的场次不允许直接用新草案替换。已批准计划可显式关联同场同序同候选、同样长度的单个 1× 实际源区间，不自动拟合、压缩、补帧或回写视频和声音；计划不等于节目，未匹配保持提示。实际视频仍使用原 sampleStageFrame。已经关联的实际源随旧精确映射裁切、重排；新关联不猜测。相关已采用参考改变时不能新导出/派发旧调度控制片，迟到回片保留为历史，不能直接采用。无关字幕、声音编辑不改变计划依据。当前未提供从未采用视频计划直接向模型上传的入口，真实 GPU、动作精确跟随与素材语义/创作验收仍未完成。
+
+参考：[Blender Studio Storyboard](https://studio.blender.org/tools/pipeline-overview/pre-production/storyboard) 的早期共享空间设计和 [Animation](https://studio.blender.org/tools/pipeline-overview/shot-production/animation) 的导演批准 blocking 后细化；延续现有 Three.js/整数帧与 CPU 指导片，不另造动画时间轴或引擎。

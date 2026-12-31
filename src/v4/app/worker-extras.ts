@@ -1,3 +1,5 @@
+import {assertPlannedStageRangeCurrent} from "../stage/planning";
+import {saveContinuityReference,reviewContinuity,openContinuityReference,continuityReceiptDigest} from "./continuity-reference";
 import {listSpeechReview,suggestSpeechReview} from "./speech-review";
 import {randomUUID,createHash} from "node:crypto";
 import {mkdir,writeFile,readFile} from "node:fs/promises";
@@ -17,8 +19,9 @@ import {importMedia,detectVideoSceneCuts,renderTitleCardPng,type MediaTools} fro
 import {extractClipMonoWav,alignTranscriptLocallyByEnergy} from "../speech-align";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {segmentSource,approveSegmentation,compileOutlineRequest,compileDirectorRequest,type ApprovedSegmentation} from "../story";
-import {currentAssetCandidates} from "../film";
+import {segmentSource,approveSegmentation} from "../story";
+import {OutlineSession,type OutlineAuthority} from "../production/outline-session";
+import {DirectorSession} from "../production/director-job";
 import {compileCurrentOverlay,type ProjectRepository} from "../core";
 import {compileOverlay} from "../overlay/domain";
 import type {Snapshot,WorkerResponse} from "./contracts";
@@ -30,7 +33,16 @@ type PendingVfr={projectId:string;revision:number;path:string;inspection:VfrSour
 type PendingObservation={selection:ObservationSelection;manifest:ObservationManifest;directory:string};
 const identity=(snapshot:Snapshot)=>({projectId:snapshot.project.id,revision:snapshot.revision});
 export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequest {
- return ["stageGuide","observe","recordHumanObservation","listObservations","listSpeechReview","suggestSpeechReview","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","previewDirectorRequest","portableDelivery","referenceInspect","referenceConsistency","referenceSheet","exportAssetBundle","importAssetBundle","detectShotGroupCuts","extractClipWav","localSpeechAlign","listGeneratedVoices","generateTitleCard"].includes(request.kind);
+ return [
+  "stageGuide","observe","continuityReference","continuityCheck","continuityOpen",
+  "recordHumanObservation","listObservations","listSpeechReview","suggestSpeechReview",
+  "inspectVfr","normalizeVfr","storySegments","approveStorySegments",
+  "previewOutlineRequest","dispatchOutlineChunk","cancelOutlineChunk","confirmOutlineCandidate",
+  "previewDirectorRequest","dispatchDirectorCandidate","cancelDirectorCandidate","finalizeDirectorDraft",
+  "portableDelivery","referenceInspect","referenceConsistency","referenceSheet",
+  "exportAssetBundle","importAssetBundle","detectShotGroupCuts","extractClipWav",
+  "localSpeechAlign","listGeneratedVoices","generateTitleCard",
+ ].includes(request.kind);
 }
 function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
  const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{sourceInTick:number;sourceOutTick:number;assetId:string}):ObservationTarget=>{
@@ -62,9 +74,15 @@ function observationBasis(snapshot:Snapshot,selection:ObservationSelection):Obse
 }
 export class WorkerExtras{
  private vfr?:PendingVfr;
- private approved?:{projectId:string;revision:number;value:ApprovedSegmentation};
+ private outlineSession?:OutlineSession;
+ // Optional trusted backend composition only. The packaged Worker supplies none.
+ private directorSession:DirectorSession;
+ constructor(private readonly outlineAuthority?:OutlineAuthority,private directorAuthority=outlineAuthority){this.directorSession=new DirectorSession(directorAuthority);}
+ /** Called only from the private main-to-Worker operator envelope. */
+ setDirectorAuthority(authority?:OutlineAuthority){this.directorSession.invalidate();this.directorAuthority=authority;this.directorSession=new DirectorSession(authority);}
  private observations=new Map<string,PendingObservation>();
  getObservationSession(observationId:string){return this.observations.get(observationId);}
+ private continuity=new Map<string,Awaited<ReturnType<typeof saveContinuityReference>>>();
  /** Backend integration only; no renderer/MCP dispatch command. The evidence source is the
   * observation session, never a caller-provided path. A future account authority must supply
   * the separate image-sharing consent and the grant-only monetary proof. */
@@ -74,7 +92,7 @@ export class WorkerExtras{
   if(!entry||entry.manifest.basis.projectId!==repo.snapshot().project.id)throw Error("观察证据已离开当前工程会话。");
   return prepareVisionObservationJob(repo,capability,entry,approval,maxOutputTokens,signal,now);
  }
- reset(){this.vfr=undefined;this.approved=undefined;this.observations.clear();}
+ reset(){this.vfr=undefined;this.outlineSession?.invalidate();this.outlineSession=undefined;this.directorSession.invalidate();this.directorSession=new DirectorSession(this.directorAuthority);this.observations.clear();this.continuity.clear();}
  async execute(request:ExtraWorkerRequest,ctx:Context):Promise<WorkerResponse>{
   const {snapshot,repo,directory,tools,signal}=ctx;
   const at=identity(snapshot);
@@ -90,6 +108,7 @@ export class WorkerExtras{
     const currentOverlay=compileCurrentOverlay(snapshot);
     const voiceLines=doc.lines.filter(line=>line.variants.some(variant=>variant.voice));
     const existingVoice=snapshot.timeline.tracks.some(track=>track.kind==="audio"&&track.id.startsWith("subtitle-voice:"));
+    if(snapshot.timeline.tracks.some(track=>track.kind==="audio"&&track.id.startsWith("subtitle-voice:")&&(track.muted||track.clips.some(clip=>clip.muted))))throw Error("字幕派生配音含不支持的静音设置；请先在字幕面板重新应用或移除。");
     const variants=request.languages.map(language=>{
       if(doc.lines.some(line=>!line.variants.some(variant=>variant.language===language)))throw new Error(`${language} 缺少人工字幕版本，未自动替换。`);
       if(voiceLines.some(line=>!line.variants.some(variant=>variant.language===language&&variant.voice)))throw new Error(`${language} 缺少已绑定的实际配音；不自动删除已有对白。`);
@@ -134,16 +153,40 @@ export class WorkerExtras{
    case "stageGuide":{
     const plan=compileTimeline(snapshot.timeline),range=request.range;
     if(!Number.isSafeInteger(range.startFrame)||!Number.isSafeInteger(range.endFrame)||range.startFrame<0||range.endFrame>plan.totalFrames||range.endFrame<=range.startFrame)throw new Error("请选择有效指导片帧区间。");
+    assertPlannedStageRangeCurrent(snapshot,plan,range);
     const selected=new Set(plan.videoSpans.filter(span=>span.outputStartFrame<range.endFrame&&span.outputStartFrame+span.outputFrames>range.startFrame).map(span=>span.assetId));
     const issues=await repo.verifyAssets();
     if(issues.some(issue=>selected.has(issue.assetId)))throw new Error("指导片关联的实际素材已改变。");
     // Use compact exact-aspect output; larger original project canvases remain unchanged.
     const candidateWidth=Math.min(plan.width,320),candidateHeight=candidateWidth*plan.height/plan.width;
-    const options:StageGuideOptions={width:candidateWidth%2===0&&Number.isInteger(candidateHeight)&&candidateHeight%2===0?candidateWidth:plan.width,
+    const options:StageGuideOptions={basisVersion:2,width:candidateWidth%2===0&&Number.isInteger(candidateHeight)&&candidateHeight%2===0?candidateWidth:plan.width,
       height:candidateWidth%2===0&&Number.isInteger(candidateHeight)&&candidateHeight%2===0?candidateHeight:plan.height,revision:`${snapshot.project.id}:${snapshot.revision}`};
     const result=await exportStageGuide(snapshot.stage,plan,range,request.outputPath,tools,options,signal);
     const {basisSha256,revision,frameRate,width,height,frameCount,durationTick,providerVerified,files}=result;
     return {kind:"stageGuide",...at,directory:request.outputPath,path:join(request.outputPath,"control.mp4"),guide:{basisSha256,revision,range,frameRate,width,height,frameCount,durationTick,providerVerified,files}};
+   }
+   case "continuityReference":{
+    const referenceId=randomUUID(),entry=await saveContinuityReference(snapshot,()=>repo.snapshot(),request.shotId,id=>repo.resolveAssetPath(id),request.outputPath,tools,referenceId,signal);
+    try{if(signal?.aborted)throw Error("已取消");
+     repo.continuityReceipts().remember(referenceId,continuityReceiptDigest(entry.receipt));
+    }catch{throw Error("导出文件可能已存在，但未登记本工程的尾帧校验凭据，无法恢复核对："+entry.directory);}
+    this.continuity.set(referenceId,entry);
+    if(this.continuity.size>24)this.continuity.delete(this.continuity.keys().next().value!);
+    return {kind:"continuityReference",...at,referenceId,...entry,path:join(entry.directory,"tail.png")};
+   }
+   case "continuityOpen":{
+    const opened=await openContinuityReference(request.manifestPath,request.shotId,()=>repo.snapshot(),id=>repo.continuityReceipts().digest(id),id=>repo.resolveAssetPath(id),signal);
+    if("message" in opened)return {kind:"continuityOpen",...at,...opened};
+    this.continuity.set(opened.referenceId,opened.entry);
+    if(this.continuity.size>24)this.continuity.delete(this.continuity.keys().next().value!);
+    return {kind:"continuityOpen",...at,status:opened.status,referenceId:opened.referenceId,...opened.entry,path:join(opened.entry.directory,"tail.png")};
+   }
+   case "continuityCheck":{
+    const entry=this.continuity.get(request.referenceId);
+    if(!entry||entry.receipt.basis.projectId!==snapshot.project.id)throw Error("参照已离开当前工程会话；已导出的文件仅作为历史记录。");
+    const status=await reviewContinuity(entry,()=>repo.snapshot(),id=>repo.resolveAssetPath(id),signal);
+    return status==="current"?{kind:"continuityCheck",...at,referenceId:request.referenceId,status,path:join(entry.directory,"tail.png"),png:entry.receipt.png}:
+      {kind:"continuityCheck",...at,referenceId:request.referenceId,status};
    }
    case "observe":{
     const basis=observationBasis(snapshot,request.selection);
@@ -201,26 +244,27 @@ export class WorkerExtras{
     return {kind:"storySegments",...at,manifest:segmentSource({text:snapshot.project.scriptText,scriptRevision:snapshot.film.scriptRevision,boundaries:request.boundaries})};
    case "approveStorySegments":{
     const manifest=segmentSource({text:snapshot.project.scriptText,scriptRevision:snapshot.film.scriptRevision,boundaries:request.boundaries});
-    const approved=approveSegmentation(manifest,request);this.approved={...at,value:approved};
-    return {kind:"storyApproved",...at,approved};
+    const approved=approveSegmentation(manifest,request);
+    if(!this.outlineSession?.matches(snapshot,approved.scope.approvalId)){
+      this.outlineSession?.invalidate();this.outlineSession=new OutlineSession(snapshot,approved,this.outlineAuthority);
+    }
+    return {kind:"storyApproved",...at,approved,progress:this.outlineSession.progress()};
    }
-   case "previewOutlineRequest":{
-    const entry=this.approved;
-    if(!entry||entry.projectId!==snapshot.project.id||entry.revision!==snapshot.revision||entry.value.scope.approvalId!==request.approvalId)throw new Error("分块确认或工程修订已变化。");
-    const outline=snapshot.film.outline?.scriptRevision===snapshot.film.scriptRevision?snapshot.film.outline:undefined;
-    const compiled=compileOutlineRequest(entry.value,request.chunkId,{episodes:snapshot.episodes,knownEntities:outline?.entities,maxOutputTokens:8192});
-    return {kind:"outlineRequestPreview",...at,request:compiled};
+   case "previewOutlineRequest":case "dispatchOutlineChunk":case "cancelOutlineChunk":case "confirmOutlineCandidate":{
+    const entry=this.outlineSession;
+    if(!entry||request.projectId!==at.projectId||request.revision!==at.revision||!entry.matches(snapshot,request.approvalId))throw Error("分块确认或工程修订已变化。");
+    if(request.kind==="previewOutlineRequest")return {kind:"outlineRequestPreview",...at,...entry.preview(repo,request.approvalId,request.chunkId)};
+    if(request.kind==="dispatchOutlineChunk")return {kind:"outlineProgress",...at,progress:await entry.dispatch(repo,request.approvalId,request.requestId,request.preparationId,signal)};
+    if(request.kind==="cancelOutlineChunk"){entry.cancel(repo,request.approvalId,request.requestId,request.preparationId);return {kind:"cancelled"};}
+    return {kind:"project",directory,snapshot:entry.confirm(repo,request.approvalId,request.candidateId,request.confirmations)};
    }
-   case "previewDirectorRequest":{
-    const outline=snapshot.film.outline;
-    if(!outline||outline.scriptRevision!==snapshot.film.scriptRevision)throw new Error("请先确认当前剧本纲要。");
-    const selectedReferences=currentAssetCandidates(snapshot.film).map(candidate=>{
-      const asset=snapshot.assets.find(item=>item.id===candidate.assetId);
-      if(!asset)throw new Error("已采用参考素材不存在。");
-      return {candidateId:candidate.id,entityId:candidate.entityId,assetId:asset.id,sha256:asset.sha256,role:candidate.role,variantId:candidate.variantId};
-    });
-    const compiled=compileDirectorRequest({outline,scriptRevision:snapshot.film.scriptRevision,planId:randomUUID(),selectedReferences,frameRate:snapshot.timeline.frameRate,maxOutputTokens:8192});
-    return {kind:"directorRequestPreview",...at,request:compiled};
+   case "previewDirectorRequest":case "dispatchDirectorCandidate":case "cancelDirectorCandidate":case "finalizeDirectorDraft":{
+    if(request.projectId!==at.projectId||request.revision!==at.revision)throw Error("导演请求工程修订已变化。");
+    if(request.kind==="previewDirectorRequest")return {kind:"directorRequestPreview",...at,...this.directorSession.preview(repo)};
+    if(request.kind==="cancelDirectorCandidate"){this.directorSession.cancel(repo,request.requestId,request.preparationId);return {kind:"cancelled"};}
+    if(request.kind==="finalizeDirectorDraft")return {kind:"project",directory,snapshot:await this.directorSession.finalize(repo,request.draftId,signal)};
+    const result=await this.directorSession.dispatch(repo,request.requestId,request.preparationId,signal);
+    return "snapshot" in result?{kind:"project",directory,snapshot:result.snapshot}:{kind:"directorRequestPreview",...at,...result.preview};
    }
    case "detectShotGroupCuts":{
     const asset=snapshot.assets.find(item=>item.id===request.assetId&&item.kind==="video"&&item.durationTick!==undefined);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ProjectSnapshot } from "../core";
 import { canonicalJson } from "../core/json";
-import { currentDirectorProposal } from "../film";
+import { currentAssetCandidates, currentDirectorProposal, plannedReferenceIds } from "../film";
 import { selectShotReferenceCandidates } from "../film/shot-references";
 import type { ProductionJob, ShotJobRequest } from "./types";
 
@@ -24,12 +24,21 @@ export function prepareBatchReview<T>(snapshot: ProjectSnapshot<T>, shotIds: rea
   if (!proposal || !outline || !snapshot.production.activeEpisodeId) throw new Error("请先采用当前分集导演计划。");
   const ids = new Set(shotIds);
   if (!ids.size || ids.size !== shotIds.length) throw new Error("请选择有效、无重复的镜头。");
+  const references = currentAssetCandidates(snapshot.film);
   const jobs = proposal.shots.filter(shot => ids.has(shot.id)).map(shot => {
     if (snapshot.production.takeSelections.some(item => item.shotId === shot.id && item.locked)) throw new Error("批次包含已锁定镜头。");
     if (snapshot.scenes.find(scene => scene.id === shot.sceneId)?.episodeId !== snapshot.production.activeEpisodeId) throw new Error("批次包含其他分集镜头。");
-    const chosen = selectShotReferenceCandidates(snapshot.film, shot);
+    const planned = plannedReferenceIds(proposal, shot.id);
+    if (planned?.some(id => !references.some(candidate => candidate.id === id))) {
+      throw Error("计划选中的参考版本已变化，请重新审查；不会自动替换参考。");
+    }
+    const chosen = planned
+      ? [...planned]
+      : shot.variantOverrides
+        ? selectShotReferenceCandidates(snapshot.film, shot).map(candidate => candidate.id)
+        : references.filter(candidate => shot.referenceEntityIds.includes(candidate.entityId)).map(candidate => candidate.id);
     const basis = { shotId: shot.id, scriptRevision: snapshot.film.scriptRevision, outlineId: outline.id,
-      proposalId: proposal.id, referenceCandidateIds: chosen.map(candidate => candidate.id) };
+      proposalId: proposal.id, referenceCandidateIds: chosen };
     const id = `review-${digest({ projectId: snapshot.project.id, revision: snapshot.revision, basis })}`;
     return { id, ...basis };
   });

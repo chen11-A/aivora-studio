@@ -2,6 +2,7 @@ import { Camera } from "lucide-react";
 import { useState } from "react";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
 import { sampleStageContributors, sampleStageFrame, type SceneStage } from "../stage";
+import { assertCurrentStagePlan, stagePlanningContext } from "../stage/planning";
 import type { RenderPlan } from "../timeline";
 
 type Vec = [number, number, number];
@@ -41,6 +42,13 @@ export function StageInspector({
   }
   const world = snapshot.stage.worlds.find((item) => item.sceneId === sample.sceneId);
   if (!world) return null;
+  if (world.planning) {
+    try {
+      assertCurrentStagePlan(world, stagePlanningContext(snapshot, world.sceneId));
+    } catch {
+      return <p className="hint">当前画面仍关联历史调度；请在分镜复核新的场次计划，不覆盖旧轨迹。</p>;
+    }
+  }
 
   const object = sample.objects.find((item) => item.id === objectId) ?? sample.objects[0];
   const tick = sample.performanceTick;

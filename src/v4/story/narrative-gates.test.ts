@@ -61,7 +61,7 @@ describe("R3 F01–F04 Narrative Gates, Variants, Cloud Gateway & Disk Safety", 
     }, (tl) => { compileTimeline(tl); });
 
     let snap = repo.snapshot();
-    const cmd916 = compileRevisionCommand(repo, snap, {
+    const cmd916 = await compileRevisionCommand(repo, snap, {
       type: "setProjectIntent",
       intent: {
         aspectRatio: "9:16",
@@ -79,7 +79,7 @@ describe("R3 F01–F04 Narrative Gates, Variants, Cloud Gateway & Disk Safety", 
     const planSeriesOn = compileTimeline(snap.timeline);
 
     // Toggling seriesMode off must preserve episodes and yield identical episode render plan.
-    const cmdSingle = compileRevisionCommand(repo, snap, {
+    const cmdSingle = await compileRevisionCommand(repo, snap, {
       type: "setProjectIntent",
       intent: { ...snap.project.intent!, seriesMode: false },
     });
@@ -337,7 +337,7 @@ describe("R3 F01–F04 Narrative Gates, Variants, Cloud Gateway & Disk Safety", 
 
     for (const [path, role, variantName] of [
       [faceBlue, "face", undefined],
-      [sideBlue, "side", undefined],
+      [sideBlue, "side-view", undefined],
       [nightRed, "full-body", "夜雨风衣"],
     ] as const) {
       const imp = await importMedia(path, repoA.projectDir, tools);
@@ -352,11 +352,11 @@ describe("R3 F01–F04 Narrative Gates, Variants, Cloud Gateway & Disk Safety", 
       });
       let variantId: string | undefined;
       if (variantName) {
-        const cmdVar = compileRevisionCommand(repoA, snapA, { type: "addFilmVariant", entityId: linWan.id, name: variantName });
+        const cmdVar = await compileRevisionCommand(repoA, snapA, { type: "addFilmVariant", entityId: linWan.id, name: variantName });
         snapA = repoA.execute({ expectedRevision: snapA.revision, operationId: randomUUID(), command: cmdVar });
         variantId = snapA.film.variants.find((v) => v.name === variantName)?.id;
       }
-      const cmdCand = compileRevisionCommand(repoA, snapA, { type: "addAssetCandidate", entityId: linWan.id, assetId, role, variantId });
+      const cmdCand = await compileRevisionCommand(repoA, snapA, { type: "addAssetCandidate", entityId: linWan.id, assetId, role, variantId });
       snapA = repoA.execute({ expectedRevision: snapA.revision, operationId: randomUUID(), command: cmdCand });
       const latestCand = snapA.film.candidates.at(-1)!;
       snapA = repoA.execute({ expectedRevision: snapA.revision, operationId: randomUUID(), command: { type: "adoptAssetCandidate", candidateId: latestCand.id } });
@@ -366,14 +366,14 @@ describe("R3 F01–F04 Narrative Gates, Variants, Cloud Gateway & Disk Safety", 
     const reports = await inspectMultiAngleConsistency(snapA.film, snapA.assets, (id) => repoA.resolveAssetPath(id), tools);
     const motherReport = reports.find((r) => r.entityId === linWan.id && !r.variantId);
     expect(motherReport?.status).toBe("consistent");
-    expect(motherReport?.rolesCompared.sort()).toEqual(["face", "side"]);
+    expect(motherReport?.rolesCompared.sort()).toEqual(["face", "side-view"]);
 
     // Director proposal + per-shot variant override ONLY affects shot 2, leaving shot 1 on mother variant!
-    const cmdProp = compileRevisionCommand(repoA, snapA, { type: "proposeDirector" });
+    const cmdProp = await compileRevisionCommand(repoA, snapA, { type: "proposeDirector" });
     snapA = repoA.execute({ expectedRevision: snapA.revision, operationId: randomUUID(), command: cmdProp });
     const prop0 = snapA.film.proposals.at(-1)!;
     const nightVariantId = snapA.film.variants[0]!.id;
-    const cmdOverride = compileRevisionCommand(repoA, snapA, {
+    const cmdOverride = await compileRevisionCommand(repoA, snapA, {
       type: "setShotVariantOverride",
       proposalId: prop0.id,
       shotId: prop0.shots[1]!.id,

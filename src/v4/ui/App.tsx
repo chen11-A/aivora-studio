@@ -1,26 +1,12 @@
-import {
-  AlertCircle,
-  ArrowRight,
-  CheckCircle2,
-  Film,
-  FolderOpen,
-  GitBranch,
-  LayoutGrid,
-  Redo2,
-  RotateCcw,
-  Settings,
-  Undo2,
-  XCircle,
-} from "lucide-react";
+import { AlertCircle, ArrowRight, CheckCircle2, Film, FolderOpen, GitBranch, LayoutGrid, Redo2, RotateCcw, Settings, Undo2, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AnimaticVoiceSelection } from "../animatic";
-import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
+import type { DesktopRequest, DesktopResponse, HandoffFormat, RevisionEdit, Snapshot } from "../app/contracts";
 import type { ProjectIntent } from "../core";
-import type { NleHandoffFormat } from "../delivery";
 import { compileTimeline, frameToTick, ticksToSeconds } from "../timeline";
 import { AssetsStageView } from "./AssetsStageView";
 import { DirectorPanel, type AnimaticPreview } from "./DirectorPanel";
-import { Editor } from "./Editor";
+import { Editor, type ReorderFocus } from "./Editor";
 import { ProviderSettings } from "./ProviderSettings";
 import { acceptsFrame, acceptsRender } from "./render-identity";
 import { ShotCanvasView } from "./ShotCanvasView";
@@ -30,6 +16,7 @@ import { ScriptStageView, WelcomeView } from "./WelcomeAndScriptStage";
 
 const stages = ["剧本", "角色场景", "分镜", "剪辑"] as const;
 type Project = { directory: string; snapshot: Snapshot };
+type PendingReorderFocus = ReorderFocus & { ticket: number };
 type Preview = { url: string; revision: number; frame?: number; startFrame?: number; autoplay?: boolean; session?: number; subtitleNotes?: string[] };
 const subtitleNote = (notes?: readonly string[]) => (notes?.length ? ` · ${notes.join("；")}` : "");
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -77,18 +64,20 @@ export function App() {
   );
   const activeEpisodeId = snapshot?.production.activeEpisodeId;
   const episodeScenes = snapshot?.scenes.filter((scene) => scene.episodeId === activeEpisodeId) ?? [];
+  const effectiveSceneId = episodeScenes.some((scene) => scene.id === selectedScene) ? selectedScene : episodeScenes[0]?.id ?? "";
   const visibleScenes = (adoptedProposal ? snapshot?.film.outline?.scenes ?? [] : episodeScenes).filter((scene) => scene.episodeId === activeEpisodeId);
   const visibleShots = (adoptedProposal ? adoptedProposal.shots : snapshot?.shots ?? []).filter((shot) => visibleScenes.some((scene) => scene.id === shot.sceneId));
   const videoClips = timeline?.tracks.find((item) => item.kind === "video")?.clips ?? [];
   const shotName = (id: string) => snapshot?.shots.find((shot) => shot.id === (videoClips.find((clip) => clip.id === id)?.shotId ?? id))?.title ?? id;
 
-  function applyProject(response: Extract<DesktopResponse, { kind: "project" }>, submitted?: DesktopRequest) {
+  function applyProject(response: Extract<DesktopResponse, { kind: "project" }>, submitted?: DesktopRequest, focus?: PendingReorderFocus): number | undefined {
     const next = { directory: response.directory, snapshot: response.snapshot };
     const previous = latest.current;
-    if (previous?.directory === next.directory && previous.snapshot.revision > next.snapshot.revision) return;
+    if (previous?.directory === next.directory && previous.snapshot.revision > next.snapshot.revision) return undefined;
     latest.current = next;
     setProject(next);
     const switched = !previous || previous.directory !== next.directory;
+    const episodeSwitched = previous?.snapshot.production.activeEpisodeId !== next.snapshot.production.activeEpisodeId;
     const submittedTitle = submitted?.kind === "edit" && submitted.edit.type === "renameProject" ? submitted.edit.title : undefined;
     const submittedScript = submitted?.kind === "edit" && submitted.edit.type === "editScript" ? submitted.edit.scriptText : undefined;
     if (switched || titleDraft.current === previous?.snapshot.project.title || submittedTitle === titleDraft.current.trim()) setTitle(next.snapshot.project.title);
@@ -97,7 +86,7 @@ export function App() {
     if (switched || previous?.snapshot.project.intent?.targetDurationSec !== next.snapshot.project.intent?.targetDurationSec) {
       setTargetDurDraft(next.snapshot.project.intent?.targetDurationSec ? String(next.snapshot.project.intent.targetDurationSec) : "");
     }
-    if (previous?.snapshot.production.activeEpisodeId !== next.snapshot.production.activeEpisodeId) {
+    if (episodeSwitched) {
       setSelectedScene(next.snapshot.scenes.find((scene) => scene.episodeId === next.snapshot.production.activeEpisodeId)?.id ?? "");
       setSelectedClip("");
       setFrame(0);
@@ -110,13 +99,30 @@ export function App() {
       setShotView("cards");
     }
     if (!previous || previous.directory !== next.directory || previous.snapshot.revision !== next.snapshot.revision) {
+      const nextPlan = compileTimeline(next.snapshot.timeline);
+      const moved =
+        focus &&
+        submitted?.kind === "edit" &&
+        submitted.edit.type === "reorder" &&
+        !switched &&
+        !episodeSwitched &&
+        previous?.snapshot.revision === submitted.revision &&
+        focus.ticket === frameRequest.current
+          ? nextPlan.videoSpans.find((span) => span.clipId === focus.clipId)
+          : undefined;
       frameRequest.current += 1;
       movieCache.current = undefined;
       setPreview(undefined);
       setAnimatic(undefined);
-      const nextPlan = compileTimeline(next.snapshot.timeline);
+      if (moved && focus) {
+        const nextFrame = moved.outputStartFrame + Math.min(focus.offsetFrame, moved.outputFrames - 1);
+        setSelectedClip(moved.clipId);
+        setFrame(nextFrame);
+        return focus.refreshPreview ? nextFrame : undefined;
+      }
       setFrame((cur) => Math.max(0, Math.min(cur, nextPlan.totalFrames - 1)));
     }
+    return undefined;
   }
 
   useEffect(() => {
@@ -147,7 +153,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  async function act(message: DesktopRequest, description: string) {
+  async function act(message: DesktopRequest, description: string, focus?: PendingReorderFocus) {
     if (actionLock.current) return;
     actionLock.current = true;
     setActivity(description);
@@ -155,8 +161,9 @@ export function App() {
     try {
       const response = await window.aivoraV4.request(message);
       if (response.kind === "project") {
-        applyProject(response, message);
+        const movedFrame = applyProject(response, message, focus);
         setStatus(`${description}完成 · 修订 ${response.snapshot.revision}${response.lastProjectWarning ? ` · ${response.lastProjectWarning}` : ""}`);
+        if (movedFrame !== undefined) void seek(movedFrame, true);
       } else if (response.kind === "closed") {
         latest.current = undefined;
         ++frameRequest.current;
@@ -182,9 +189,13 @@ export function App() {
     }
   }
 
-  function edit(command: RevisionEdit, description: string) {
+  function edit(command: RevisionEdit, description: string, focus?: ReorderFocus) {
     if (!latest.current) return;
-    void act({ kind: "edit", projectId: latest.current.snapshot.project.id, revision: latest.current.snapshot.revision, operationId: crypto.randomUUID(), edit: command }, description);
+    void act(
+      { kind: "edit", projectId: latest.current.snapshot.project.id, revision: latest.current.snapshot.revision, operationId: crypto.randomUUID(), edit: command },
+      description,
+      command.type === "reorder" && focus ? { ...focus, ticket: frameRequest.current } : undefined,
+    );
   }
 
   function openOrClose(kind: "open" | "close" | "reopen", description: string) {
@@ -192,7 +203,7 @@ export function App() {
     void act({ kind }, description);
   }
 
-  async function seek(nextFrame: number) {
+  async function seek(nextFrame: number, retainEditStatus = false) {
     const at = latest.current;
     if (!at || !plan?.totalFrames) return;
     const clamped = Math.max(0, Math.min(nextFrame, plan.totalFrames - 1));
@@ -204,15 +215,18 @@ export function App() {
       const result = await window.aivoraV4.request({ kind: "frame", projectId: at.snapshot.project.id, revision: at.snapshot.revision, frame: clamped });
       if (result.kind !== "frame" || !acceptsFrame(latest.current?.snapshot, result, ticket, frameRequest.current)) return;
       setPreview({ url: result.url, revision: result.revision, frame: result.frame });
-      setStatus(`实际解码帧 ${result.frame + 1} · 修订 ${result.revision}${subtitleNote(result.subtitleNotes)}`);
+      const notes = subtitleNote(result.subtitleNotes);
+      if (retainEditStatus) {
+        if (notes) setStatus((current) => current + notes);
+      } else setStatus(`实际解码帧 ${result.frame + 1} · 修订 ${result.revision}${notes}`);
     } catch (error) {
       if (ticket !== frameRequest.current) return;
       setFailed(true);
-      setStatus(describeError(error));
+      setStatus(retainEditStatus ? `镜头顺序已保存，但实际帧预览未完成：${describeError(error)}` : describeError(error));
     }
   }
 
-  async function render(kind: "preview" | "export" | "handoff", autoplay = false, handoffFormat: NleHandoffFormat = "all") {
+  async function render(kind: "preview" | "export" | "handoff", autoplay = false, format: HandoffFormat = "otio") {
     const at = latest.current;
     if (!at || !plan?.totalFrames || renderLock.current) return;
     const ticket = ++frameRequest.current;
@@ -224,14 +238,11 @@ export function App() {
     }
     if (kind === "preview") movieCache.current = undefined;
     renderLock.current = true;
-    setRendering(kind === "preview" ? "生成整集预览" : kind === "handoff" ? "导出可编辑素材包" : "导出 MP4");
+    setRendering(kind === "preview" ? "生成整集预览" : kind === "handoff" ? (format === "kdenlive" ? "核验并导出 Kdenlive 兼容素材包" : "导出可编辑素材包") : "导出 MP4");
     setFailed(false);
     try {
-      const result = await window.aivoraV4.request(
-        kind === "handoff"
-          ? { kind: "handoff", projectId: at.snapshot.project.id, revision: at.snapshot.revision, format: handoffFormat }
-          : { kind, projectId: at.snapshot.project.id, revision: at.snapshot.revision, normalizeAudio },
-      );
+      const scope = { projectId: at.snapshot.project.id, revision: at.snapshot.revision };
+      const result = await window.aivoraV4.request(kind === "handoff" ? { kind, ...scope, format } : { kind, ...scope, normalizeAudio });
       if (result.kind === "preview") {
         if (acceptsRender(latest.current?.snapshot, result)) {
           if (ticket === frameRequest.current) {
@@ -241,8 +252,13 @@ export function App() {
           }
         } else setStatus(`修订 ${result.revision} 的预览已过期，未覆盖当前画面。`);
       } else if (result.kind === "handoff") {
+        const isCurrent = acceptsRender(latest.current?.snapshot, result);
         setHandoff(result);
-        setStatus(`可编辑素材包已导出 · 修订 ${result.revision} · 接收客户端未验证：${result.result.directory}`);
+        setStatus(
+          `${result.format === "kdenlive" ? "Kdenlive 兼容素材包已导出" : "可编辑素材包已导出"} · 修订 ${result.revision}${isCurrent ? "" : "（先前版本）"} · ${
+            result.format === "kdenlive" ? "需在接收端核对" : "接收客户端未验证"
+          }：${result.result.directory}`,
+        );
       } else if (result.kind === "export") {
         const isCurrent = acceptsRender(latest.current?.snapshot, result);
         setQuality(result);
@@ -279,6 +295,12 @@ export function App() {
     }
   }
 
+  const syncProject = (response: Extract<DesktopResponse, { kind: "project" }>) => {
+    if (latest.current?.snapshot.project.id === response.snapshot.project.id && latest.current.snapshot.revision <= response.snapshot.revision) {
+      applyProject(response);
+    }
+  };
+
   const shotCount = visibleShots.length;
   const totalTime = plan ? `${ticksToSeconds(plan.totalTicks).toFixed(2)} s` : "—";
   const currentIntent: ProjectIntent = snapshot?.project.intent ?? {
@@ -309,7 +331,7 @@ export function App() {
         </nav>
         <div className="edition">
           <button onClick={() => setSettings(true)}>
-            <Settings size={14} strokeWidth={1.75} aria-hidden="true" /> 模型设置
+            <Settings size={14} strokeWidth={1.75} aria-hidden="true" />模型设置
           </button>
         </div>
       </header>
@@ -321,12 +343,12 @@ export function App() {
           {project && <small title={project.directory}>{project.directory}</small>}
         </div>
         <div className="row">
-          <button disabled={!!activity} onClick={() => openOrClose("open", "打开工程")}><FolderOpen size={14} strokeWidth={1.75} aria-hidden="true" /> 打开工程</button>
-          <button disabled={!snapshot || !!activity || !!rendering} onClick={() => openOrClose("close", "关闭工程")}><XCircle size={14} strokeWidth={1.75} aria-hidden="true" /> 关闭工程</button>
-          <button disabled={!!activity || !!rendering} onClick={() => openOrClose("reopen", "恢复工程")}><RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" /> 重新打开</button>
+          <button disabled={!!activity} onClick={() => openOrClose("open", "打开工程")}><FolderOpen size={14} strokeWidth={1.75} aria-hidden="true" />打开工程</button>
+          <button disabled={!snapshot || !!activity || !!rendering} onClick={() => openOrClose("close", "关闭工程")}><XCircle size={14} strokeWidth={1.75} aria-hidden="true" />关闭工程</button>
+          <button disabled={!!activity || !!rendering} onClick={() => openOrClose("reopen", "恢复工程")}><RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />重新打开</button>
           <span className="separator" />
-          <button disabled={!snapshot?.canUndo || !!activity} onClick={() => edit({ type: "undo" }, "撤销")} aria-label="撤销"><Undo2 size={14} strokeWidth={1.75} aria-hidden="true" /> 撤销</button>
-          <button disabled={!snapshot?.canRedo || !!activity} onClick={() => edit({ type: "redo" }, "重做")} aria-label="重做"><Redo2 size={14} strokeWidth={1.75} aria-hidden="true" /> 重做</button>
+          <button disabled={!snapshot?.canUndo || !!activity} onClick={() => edit({ type: "undo" }, "撤销")} aria-label="撤销"><Undo2 size={14} strokeWidth={1.75} aria-hidden="true" />撤销</button>
+          <button disabled={!snapshot?.canRedo || !!activity} onClick={() => edit({ type: "redo" }, "重做")} aria-label="重做"><Redo2 size={14} strokeWidth={1.75} aria-hidden="true" />重做</button>
         </div>
       </section>
 
@@ -350,22 +372,7 @@ export function App() {
         {!snapshot ? (
           <WelcomeView title={title} setTitle={setTitle} size={size} setSize={setSize} aspectRatio={aspectRatio} setAspectRatio={setAspectRatio} busy={!!activity} act={act} />
         ) : stage === 0 ? (
-          <ScriptStageView
-            snapshot={snapshot}
-            title={title}
-            setTitle={setTitle}
-            script={script}
-            setScript={setScript}
-            currentIntent={currentIntent}
-            visualStyleDraft={visualStyleDraft}
-            setVisualStyleDraft={setVisualStyleDraft}
-            targetDurDraft={targetDurDraft}
-            setTargetDurDraft={setTargetDurDraft}
-            busy={!!activity}
-            onNextStage={() => setStage(1)}
-            edit={edit}
-            act={act}
-          />
+          <ScriptStageView snapshot={snapshot} title={title} setTitle={setTitle} script={script} setScript={setScript} currentIntent={currentIntent} visualStyleDraft={visualStyleDraft} setVisualStyleDraft={setVisualStyleDraft} targetDurDraft={targetDurDraft} setTargetDurDraft={setTargetDurDraft} busy={!!activity} onNextStage={() => setStage(1)} onProject={syncProject} edit={edit} act={act} />
         ) : stage === 1 ? (
           <AssetsStageView snapshot={snapshot} busy={!!activity} rendering={!!rendering} onNextStage={() => setStage(2)} edit={edit} act={act} />
         ) : stage === 2 ? (
@@ -377,12 +384,12 @@ export function App() {
                 <p>编排导演分镜计划、预演故事卷，并在卡片或连戏依赖画布中对比采用多候选视频。</p>
               </div>
               <div className="row wrap">
-                <button aria-pressed={shotView === "cards"} onClick={() => setShotView("cards")}><LayoutGrid size={14} strokeWidth={1.75} aria-hidden="true" /> 分镜卡片</button>
-                <button aria-pressed={shotView === "canvas"} onClick={() => setShotView("canvas")}><GitBranch size={14} strokeWidth={1.75} aria-hidden="true" /> 连戏与候选画布</button>
-                <button className="primary" onClick={() => setStage(3)}>剪辑 <ArrowRight size={14} strokeWidth={1.75} aria-hidden="true" /></button>
+                <button aria-pressed={shotView === "cards"} onClick={() => setShotView("cards")}><LayoutGrid size={14} strokeWidth={1.75} aria-hidden="true" />分镜卡片</button>
+                <button aria-pressed={shotView === "canvas"} onClick={() => setShotView("canvas")}><GitBranch size={14} strokeWidth={1.75} aria-hidden="true" />连戏与候选画布</button>
+                <button className="primary" onClick={() => setStage(3)}>剪辑<ArrowRight size={14} strokeWidth={1.75} aria-hidden="true" /></button>
               </div>
             </div>
-            <DirectorPanel snapshot={snapshot} busy={!!activity} edit={edit} act={act} preview={animatic?.revision === snapshot.revision ? animatic : undefined} rendering={rendering} renderAnimatic={(voices) => void makeAnimatic(voices)} importGuideAudio={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "audio" }, "导入临时对白音频")} cancel={() => void window.aivoraV4.request({ kind: "cancelRender" })} onEditing={() => setStage(3)} />
+            <DirectorPanel snapshot={snapshot} busy={!!activity} onProject={syncProject} edit={edit} act={act} preview={animatic?.revision === snapshot.revision ? animatic : undefined} rendering={rendering} renderAnimatic={(voices) => void makeAnimatic(voices)} importGuideAudio={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "audio" }, "导入临时对白音频")} cancel={() => void window.aivoraV4.request({ kind: "cancelRender" })} onEditing={() => setStage(3)} />
             {adoptedProposal && videoClips.some((clip) => !visibleShots.some((shot) => shot.id === clip.id)) && (
               <p className="alert-banner" role="alert">剪辑仍保留以前采用的视频，当前导演计划不会自动删除或替换已有素材。请在剪辑页核对实际成片。</p>
             )}
@@ -412,18 +419,13 @@ export function App() {
                             </div>
                             <label className="field">
                               采用本地素材
-                              <select
-                                aria-label={`${shot.title} 采用视频`}
-                                disabled={!!activity || snapshot.production.takeSelections.some((item) => item.shotId === shot.id && item.locked)}
-                                value={groupedTake ? "" : clip?.assetId ?? ""}
-                                onChange={(e) => e.target.value && edit({ type: "assignVideo", shotId: shot.id, assetId: e.target.value }, "采用镜头")}
-                              >
+                              <select aria-label={`${shot.title} 采用视频`} disabled={!!activity || snapshot.production.takeSelections.some((item) => item.shotId === shot.id && item.locked)} value={groupedTake ? "" : clip?.assetId ?? ""} onChange={(e) => e.target.value && edit({ type: "assignVideo", shotId: shot.id, assetId: e.target.value }, "采用镜头")}>
                                 <option value="" disabled>请选择已导入视频</option>
                                 {snapshot.assets.filter((a) => a.kind === "video").map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                               </select>
                             </label>
                             {groupedTake && <small className="tabular">已采用原片区间 {ticksToSeconds(groupedTake.sourceInTick).toFixed(3)}–{ticksToSeconds(groupedTake.sourceOutTick).toFixed(3)}s（组候选）</small>}
-                            <TakePanel snapshot={snapshot} shotId={shot.id} busy={!!activity || !!rendering} edit={edit} onProject={(response) => { if (latest.current?.snapshot.project.id === response.snapshot.project.id) applyProject(response); }} />
+                            <TakePanel snapshot={snapshot} shotId={shot.id} busy={!!activity || !!rendering} edit={edit} onProject={syncProject} />
                           </article>
                         );
                       })}
@@ -435,44 +437,18 @@ export function App() {
             {!adoptedProposal && (
               <section className="panel">
                 <div className="row add-row wrap">
-                  <select aria-label="新增镜头所在场次" value={selectedScene || episodeScenes[0]?.id || ""} onChange={(e) => setSelectedScene(e.target.value)}>
+                  <select aria-label="新增镜头所在场次" value={effectiveSceneId} onChange={(e) => setSelectedScene(e.target.value)}>
                     {!episodeScenes.length && <option value="">请先创建场次</option>}
                     {episodeScenes.map((scene) => <option key={scene.id} value={scene.id}>{scene.title}</option>)}
                   </select>
                   <input aria-label="新镜头名称" value={shotTitle} placeholder="新镜头名称" onChange={(e) => setShotTitle(e.target.value)} />
-                  <button disabled={!!activity || !shotTitle.trim() || !episodeScenes.length} onClick={() => { edit({ type: "addShot", sceneId: selectedScene || episodeScenes[0]!.id, title: shotTitle }, "添加镜头"); setShotTitle(""); }}>添加镜头</button>
+                  <button disabled={!!activity || !shotTitle.trim() || !episodeScenes.length} onClick={() => { edit({ type: "addShot", sceneId: effectiveSceneId, title: shotTitle }, "添加镜头"); setShotTitle(""); }}>添加镜头</button>
                 </div>
               </section>
             )}
           </section>
         ) : (
-          <Editor
-            snapshot={snapshot}
-            clips={videoClips}
-            plan={plan!}
-            shotName={shotName}
-            selectedClip={selectedClip}
-            setSelectedClip={setSelectedClip}
-            frame={frame}
-            setFrame={setFrame}
-            scrub={(nextFrame) => { ++frameRequest.current; setPreview(undefined); setFrame(nextFrame); }}
-            seek={seek}
-            preview={preview}
-            rendering={rendering}
-            edit={edit}
-            act={act}
-            render={render}
-            cancel={() => void window.aivoraV4.request({ kind: "cancelRender" })}
-            importOverlay={(kind) => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: kind === "reference" ? "reference" : undefined }, kind === "reference" ? "导入叠加图片" : "导入叠加视频")}
-            normalizeAudio={normalizeAudio}
-            setNormalizeAudio={setNormalizeAudio}
-            subtitleExport={() => void act({ kind: "subtitleExport", projectId: snapshot.project.id, revision: snapshot.revision }, "导出字幕")}
-            busy={!!activity}
-            frameTick={frameToTick(1, snapshot.timeline.frameRate)}
-            quality={quality?.projectId === snapshot.project.id ? quality : undefined}
-            handoff={handoff?.projectId === snapshot.project.id ? handoff : undefined}
-            importAudio={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "audio" }, "导入独立音频")}
-          />
+          <Editor snapshot={snapshot} clips={videoClips} plan={plan!} shotName={shotName} selectedClip={selectedClip} setSelectedClip={setSelectedClip} frame={frame} setFrame={setFrame} scrub={(nextFrame) => { ++frameRequest.current; setPreview(undefined); setFrame(nextFrame); }} seek={seek} preview={preview} rendering={rendering} edit={edit} act={act} render={render} cancel={() => void window.aivoraV4.request({ kind: "cancelRender" })} importOverlay={(kind) => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: kind === "reference" ? "reference" : undefined }, kind === "reference" ? "导入叠加图片" : "导入叠加视频")} normalizeAudio={normalizeAudio} setNormalizeAudio={setNormalizeAudio} subtitleExport={() => void act({ kind: "subtitleExport", projectId: snapshot.project.id, revision: snapshot.revision }, "导出字幕")} busy={!!activity} frameTick={frameToTick(1, snapshot.timeline.frameRate)} quality={quality?.projectId === snapshot.project.id ? quality : undefined} handoff={handoff?.projectId === snapshot.project.id ? handoff : undefined} importAudio={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "audio" }, "导入独立音频")} />
         )}
       </main>
 

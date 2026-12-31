@@ -1,7 +1,6 @@
 import { Box, Download, Film, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
-import type { NleHandoffFormat } from "../delivery";
+import type { DesktopRequest, DesktopResponse, HandoffFormat, RevisionEdit, Snapshot } from "../app/contracts";
 import { currentDirectorProposal } from "../film";
 import { overlayTimelineBasis } from "../overlay/domain";
 import { compileSubtitles } from "../subtitles";
@@ -13,6 +12,9 @@ import { StageView } from "./StageView";
 import { formatTimecode, parseTimecode } from "./timecode";
 
 type Clip = TimelineDocument["tracks"][number]["clips"][number];
+/** View-local intent, never serialized into a project or provider request. */
+export type ReorderFocus = { clipId: string; offsetFrame: number; refreshPreview: boolean };
+
 type Props = {
   snapshot: Snapshot;
   clips: readonly Clip[];
@@ -30,9 +32,9 @@ type Props = {
   seek(frame: number): Promise<void>;
   preview?: { url: string; frame?: number; startFrame?: number; autoplay?: boolean; session?: number };
   rendering: string;
-  edit(edit: RevisionEdit, description: string): void;
-  act(request: DesktopRequest, description: string): Promise<void>;
-  render(kind: "preview" | "export" | "handoff", autoplay?: boolean, handoffFormat?: NleHandoffFormat): Promise<void>;
+  edit(edit: RevisionEdit, description: string, reorderFocus?: ReorderFocus): void;
+  act?(request: DesktopRequest, description: string): Promise<void>;
+  render(kind: "preview" | "export" | "handoff", autoplay?: boolean, format?: HandoffFormat): Promise<void>;
   cancel(): void;
   busy: boolean;
   frameTick: number;
@@ -44,13 +46,17 @@ type Props = {
 export function Editor(props: Props) {
   const { clips, plan, snapshot, frameTick, frame, setFrame } = props;
   const [selectedOverlay, setSelectedOverlay] = useState("");
-  const [handoffFormat, setHandoffFormat] = useState<NleHandoffFormat>("all");
   const overlayRecord = snapshot.production.episodeOverlays?.find((item) => item.episodeId === snapshot.production.activeEpisodeId);
   const overlayStale = !!overlayRecord && overlayRecord.timelineBasis !== overlayTimelineBasis(plan);
   const [mode, setMode] = useState<"video" | "stage">("video");
   const [timeDraft, setTimeDraft] = useState<string>();
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
+  const [programmePlayback, setProgrammePlayback] = useState(0);
+  const pauseForAudition = () => {
+    video.current?.pause();
+    setPlaying(false);
+  };
   const [playError, setPlayError] = useState("");
   const pendingFrame = useRef<number | null>(null);
   const initialReady = useRef(false);
@@ -66,6 +72,7 @@ export function Editor(props: Props) {
   const movie = mode === "video" && props.preview?.frame === undefined ? props.preview : undefined;
 
   function startPlayer(element: HTMLVideoElement) {
+    setProgrammePlayback((current) => current + 1);
     void element.play().catch((error) => {
       if (video.current === element) setPlayError(`无法播放：${String(error)}`);
     });
@@ -152,7 +159,8 @@ export function Editor(props: Props) {
   const duration = ticksToSeconds(plan.totalTicks);
   const selectedIndex = clips.findIndex((clip) => clip.id === selected?.id);
   const subtitleDoc = snapshot.production.subtitleDocuments.find((item) => item.episodeId === snapshot.production.activeEpisodeId)?.document;
-  const subtitleIssues = subtitleDoc ? compileSubtitles(subtitleDoc, plan).issues : [];
+  const subtitlePlan = subtitleDoc ? compileSubtitles(subtitleDoc, plan) : undefined;
+  const subtitleIssues = subtitlePlan?.issues ?? [];
   const adoptedPlan = currentDirectorProposal(snapshot.film);
   const episodeShots =
     adoptedPlan?.shots.filter((shot) => snapshot.scenes.find((scene) => scene.id === shot.sceneId)?.episodeId === snapshot.production.activeEpisodeId) ?? [];
@@ -164,6 +172,32 @@ export function Editor(props: Props) {
       : snapshot.film.adoptedProposalId && !adoptedPlan
         ? "当前剧本已修改，旧剪辑仍可预览和导出，但不是当前剧本的完整成片。"
         : undefined;
+
+  function orderAt(target: number, from = selectedIndex): string[] | undefined {
+    if (from < 0 || !Number.isSafeInteger(target) || target < 0 || target >= clips.length || target === from) return;
+    const ids = clips.map((clip) => clip.id);
+    const [id] = ids.splice(from, 1);
+    ids.splice(target, 0, id!);
+    if (plan.transitions.every((item) => ids.indexOf(item.rightClipId) === ids.indexOf(item.leftClipId) + 1)) return ids;
+  }
+
+  function moveTo(target: number, from = selectedIndex, follow = true) {
+    const ids = orderAt(target, from);
+    const span = plan.videoSpans.find((item) => item.clipId === clips[from]?.id);
+    if (!ids || !span || props.busy) return;
+    video.current?.pause();
+    props.edit(
+      { type: "reorder", clipIds: ids },
+      "调整镜头顺序",
+      follow
+        ? {
+            clipId: span.clipId,
+            offsetFrame: from === selectedIndex ? Math.max(0, Math.min(frame - span.outputStartFrame, span.outputFrames - 1)) : 0,
+            refreshPreview: mode === "video" && !props.rendering,
+          }
+        : undefined,
+    );
+  }
 
   return (
     <section className="editor stage-content">
@@ -184,14 +218,14 @@ export function Editor(props: Props) {
               void props.render("preview");
             }}
           >
-            <Play size={14} strokeWidth={1.75} aria-hidden="true" /> 预览整集
+            <Play size={14} strokeWidth={1.75} aria-hidden="true" />预览整集
           </button>
           <label className="row">
             <input type="checkbox" aria-label="导出统一响度" checked={props.normalizeAudio} onChange={(e) => props.setNormalizeAudio(e.target.checked)} />
             响度统一 -16 LUFS
           </label>
           <button className="primary" disabled={!!props.rendering || !plan.totalFrames || overlayStale} onClick={() => void props.render("export")}>
-            <Download size={14} strokeWidth={1.75} aria-hidden="true" /> 导出 MP4
+            <Download size={14} strokeWidth={1.75} aria-hidden="true" />导出 MP4
           </button>
           {props.rendering && <button onClick={props.cancel}>取消渲染</button>}
         </div>
@@ -233,10 +267,10 @@ export function Editor(props: Props) {
         <section className="panel monitor">
           <div className="row monitor-tabs">
             <button aria-label="实际视频" aria-pressed={mode === "video"} onClick={() => { setMode("video"); void props.seek(frame); }}>
-              <Film size={14} strokeWidth={1.75} aria-hidden="true" /> 实际视频
+              <Film size={14} strokeWidth={1.75} aria-hidden="true" />实际视频
             </button>
             <button aria-label="3D 代理" aria-pressed={mode === "stage"} onClick={() => { video.current?.pause(); setPlaying(false); props.scrub(frame); setMode("stage"); }}>
-              <Box size={14} strokeWidth={1.75} aria-hidden="true" /> 3D 代理
+              <Box size={14} strokeWidth={1.75} aria-hidden="true" />3D 代理
             </button>
           </div>
           <div className="viewer">
@@ -283,8 +317,10 @@ export function Editor(props: Props) {
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     const next = parseTimecode(e.currentTarget.value, plan.frameRate, plan.totalFrames);
-                    if (next !== null) { locate(next); setTimeDraft(undefined); }
-                    else e.currentTarget.setCustomValidity("无效时间码");
+                    if (next !== null) {
+                      locate(next);
+                      setTimeDraft(undefined);
+                    } else e.currentTarget.setCustomValidity("无效时间码");
                   } else e.currentTarget.setCustomValidity("");
                 }}
               />
@@ -333,6 +369,8 @@ export function Editor(props: Props) {
           busy={props.busy}
           rendering={props.rendering}
           shotName={props.shotName}
+          orderAt={orderAt}
+          moveTo={moveTo}
           edit={props.edit}
         />
       </div>
@@ -351,14 +389,18 @@ export function Editor(props: Props) {
         frameTick={frameTick}
         mode={mode}
         overlayStale={overlayStale}
+        blockedSubtitles={!!subtitlePlan?.cues.length || subtitleIssues.some((issue) => issue.severity === "error")}
+        blockedOverlay={overlayStale || !!overlayRecord?.document.clips.length}
+        programmePlayback={programmePlayback}
         rendering={props.rendering}
         busy={props.busy}
-        handoffFormat={handoffFormat}
-        setHandoffFormat={setHandoffFormat}
         handoff={props.handoff}
         scrub={props.scrub}
         locate={locate}
         pauseVideo={() => video.current?.pause()}
+        pauseForAudition={pauseForAudition}
+        orderAt={orderAt}
+        moveTo={moveTo}
         edit={props.edit}
         act={props.act}
         render={props.render}

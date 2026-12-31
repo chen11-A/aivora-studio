@@ -1,15 +1,18 @@
-import { CheckCircle2, Clapperboard, Cloud, Play, Volume2 } from "lucide-react";
+import { Clapperboard, Cloud, Volume2 } from "lucide-react";
 import { useState } from "react";
 import type { AnimaticVoiceSelection } from "../animatic";
-import type { AnimaticReceipt, DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
+import type { AnimaticReceipt, DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
 import { compileAnimatic } from "../director";
+import { plannedReferenceIds, plannedReferencesCurrent } from "../film";
 import { audioSampleAtOrAfterTick, frameToTick, TICKS_PER_SECOND, ticksToSeconds } from "../timeline";
+import { StagePlanningPanel } from "./StagePlanningPanel";
 import { DirectorRequestPreview } from "./StoryReview";
 
 export type AnimaticPreview = { projectId: string; revision: number; url: string; receipt: AnimaticReceipt };
 type Props = {
   snapshot: Snapshot;
   busy: boolean;
+  onProject?(response: Extract<DesktopResponse, { kind: "project" }>): void;
   edit(command: RevisionEdit, description: string): void;
   act?(request: DesktopRequest, description: string): Promise<void>;
   preview?: AnimaticPreview;
@@ -27,6 +30,7 @@ const sampleTick = (seconds: string) => (seconds.trim() ? Math.round(Number(seco
 export function DirectorPanel({
   snapshot,
   busy,
+  onProject,
   edit,
   act,
   preview,
@@ -49,6 +53,7 @@ export function DirectorPanel({
     ) ?? [];
   const episodeTicks = episodeShots.reduce((sum, shot) => sum + shot.durationTick, 0);
   const adopted = snapshot.film.adoptedProposalId === latest?.id && latest !== undefined;
+  const staleReferences = !!latest && !plannedReferencesCurrent(snapshot.film, latest);
   const [seconds, setSeconds] = useState<Record<string, string>>({});
   const [tick, setTick] = useState(0);
   const showing = preview?.receipt.shots.find((shot) => tick >= shot.timelineStartTick && tick < shot.timelineEndTick);
@@ -167,7 +172,7 @@ export function DirectorPanel({
       <p className="hint">
         {!active
           ? "剧本或节拍未确认，旧计划不能用于当前稿。"
-          : "按已确认节拍估算镜头时长并保持原文因果顺序；可切换本地规则导演或已授权的云端结构化导演。"}
+          : "根据已确认节拍估算时长并按节拍顺序编排。引用范围或节拍齐全不证明原文因果完整，也不代表 AI 导演或真实动作、对白表现。"}
       </p>
 
       {latest && active && (
@@ -176,10 +181,43 @@ export function DirectorPanel({
             <strong className="tabular" data-testid="planned-time" data-frames={episodeTicks / frameToTick(1, snapshot.timeline.frameRate)}>
               {episodeShots.length} 镜 · {ticksToSeconds(episodeTicks).toFixed(2)} 秒（计划）
             </strong>
-            <button className="primary" disabled={busy || adopted} onClick={() => edit({ type: "adoptDirectorProposal", proposalId: latest.id }, "采用导演计划")}>
-              {adopted ? <><CheckCircle2 size={14} strokeWidth={1.75} aria-hidden="true" /> 当前计划已采用</> : "采用导演计划"}
+            <button
+              className="primary"
+              disabled={busy || adopted || staleReferences}
+              onClick={() => edit({ type: "adoptDirectorProposal", proposalId: latest.id }, "采用导演计划")}
+            >
+              {adopted ? "当前计划已采用" : "采用导演计划"}
             </button>
           </div>
+
+          {latest.review && (
+            <section className="stack-8" data-testid="director-planned-review">
+              <p className="hint">
+                {latest.review.sourceProposalId === latest.id
+                  ? "结构化候选的计划参考与扩写。"
+                  : "人工派生计划，沿用来源计划的参考与扩写，不是新的模型响应。"}
+                这份计划不证明参考图上传、视频生成、实际使用或表演；故事卷每镜最多展示第一张计划参考静帧。
+              </p>
+              {staleReferences && (
+                <p role="alert">
+                  计划选中的参考版本已变化。
+                  {adopted ? "旧采用计划、画面与音轨仍保留；新生成前需复核。" : "请重新审查候选后再采用，不会自动替换参考。"}
+                </p>
+              )}
+              {!!latest.review.proposedExpansions.length && (
+                <details>
+                  <summary>仅供计划审查的扩写建议（{latest.review.proposedExpansions.length}）</summary>
+                  <p>建议不改变已确认原文事实、对白与结局，不代表已拍摄。</p>
+                  {latest.review.proposedExpansions.map((item, i) => (
+                    <p key={i}>
+                      {outline?.beats.find((beat) => beat.id === item.beatId)?.text} · {item.description}
+                    </p>
+                  ))}
+                </details>
+              )}
+            </section>
+          )}
+
           {!!plan?.issues.length && (
             <details>
               <summary>人工复核提示（{plan.issues.length} 项）</summary>
@@ -188,6 +226,7 @@ export function DirectorPanel({
               ))}
             </details>
           )}
+
           <div className="director-grid">
             {episodeShots.map((shot, index) => {
               const key = `${latest.id}:${shot.id}`;
@@ -210,7 +249,24 @@ export function DirectorPanel({
                       计划对白 · {entity(line.speakerId)}：{line.text}
                     </small>
                   ))}
-                  {!!shot.referenceEntityIds.length && <small>参考：{shot.referenceEntityIds.map(entity).join("、")}</small>}
+                  {!!shot.referenceEntityIds.length && (
+                    <small>{latest.review ? "参考身份" : "参考"}：{shot.referenceEntityIds.map(entity).join("、")}</small>
+                  )}
+                  {latest.review && (
+                    <small data-testid="director-shot-planned-references">
+                      计划参考：
+                      {(plannedReferenceIds(latest, shot.id) ?? [])
+                        .map((id) => {
+                          const ref = latest.review!.references.find((item) => item.candidateId === id)!;
+                          const version = ref.variantId
+                            ? snapshot.film.variants.find((item) => item.id === ref.variantId)?.name ?? ref.variantId
+                            : "母资产";
+                          const asset = snapshot.assets.find((item) => item.id === ref.assetId);
+                          return `${entity(ref.entityId)} · ${version} · ${ref.role} · ${asset?.name ?? "素材"} (${ref.sha256.slice(0, 8)})`;
+                        })
+                        .join("；") || "无计划参考图片（故事卷占位）"}
+                    </small>
+                  )}
                   <label className="field">
                     镜头计划秒数
                     <input
@@ -247,15 +303,18 @@ export function DirectorPanel({
                 <button
                   disabled={busy || !!rendering}
                   onClick={() =>
-                    edit({
-                      type: "alignProposalToGuideAudio",
-                      proposalId: latest.id,
-                      measurements: guides.map((g) => ({
-                        shotId: g.shotId,
-                        beatId: g.beatId,
-                        durationTick: g.sourceOutTick - g.sourceInTick,
-                      })),
-                    }, "按实测录音对齐导演时长")
+                    edit(
+                      {
+                        type: "alignProposalToGuideAudio",
+                        proposalId: latest.id,
+                        measurements: guides.map((g) => ({
+                          shotId: g.shotId,
+                          beatId: g.beatId,
+                          durationTick: g.sourceOutTick - g.sourceInTick,
+                        })),
+                      },
+                      "按实测录音对齐导演时长",
+                    )
                   }
                 >
                   按实测录音自动扩展镜头时长
@@ -326,15 +385,14 @@ export function DirectorPanel({
 
       {active && adopted && !!episodeShots.length && (
         <div className="row wrap">
-          <button className="primary" disabled={!!rendering || busy} onClick={() => renderAnimatic([])}>
-            <Play size={14} strokeWidth={1.75} aria-hidden="true" /> 生成故事卷预演
-          </button>
+          <button className="primary" disabled={!!rendering || busy} onClick={() => renderAnimatic([])}>生成故事卷预演</button>
           {rendering && <button onClick={cancel}>取消渲染</button>}
           <button onClick={onEditing}>进入剪辑</button>
         </div>
       )}
 
-      <DirectorRequestPreview snapshot={snapshot} busy={busy} />
+      <StagePlanningPanel snapshot={snapshot} busy={busy || !!rendering} edit={edit} />
+      <DirectorRequestPreview snapshot={snapshot} busy={busy} onProject={onProject ?? (() => {})} />
 
       {preview && (
         <div className="animatic-box">

@@ -63,11 +63,35 @@ export interface DirectorShot {
   cameraIntent?: string;
 }
 
+/** Immutable offered reference metadata, not uploaded or consumed image evidence. */
+export interface DirectorReferenceEvidence {
+  candidateId: string;
+  entityId: string;
+  assetId: string;
+  sha256: string;
+  role: string;
+  variantId?: string;
+}
+export type DirectorUnitReview = {
+  preparedRequestId:string; compiledRequestId:string; responseId:string; payloadSha256:string;
+  beatIds:string[]; referenceDigest:string; offeredReferenceCandidateIds:string[];
+};
+export type DirectorPlanReview = {
+  /** Original structured candidate; human duration edits preserve its guidance, not its exact plan. */
+  sourceProposalId: string;
+  referenceDigest: string;
+  references: DirectorReferenceEvidence[];
+  shotReferences: { shotId: string; referenceCandidateIds: string[] }[];
+  proposedExpansions: { beatId: string; kind: "establish-space" | "reaction" | "camera" | "performance"; description: string }[];
+} & ({preparedRequestId:string;unitRequests?:never}|{preparedRequestId?:never;unitRequests:DirectorUnitReview[]});
+
 export interface DirectorProposal {
   id: string;
   scriptRevision: string;
   outlineId: string;
   shots: DirectorShot[];
+  /** Optional planned guidance only; old/manual plans have no structured review. */
+  review?: DirectorPlanReview;
 }
 
 export interface FilmVariant {

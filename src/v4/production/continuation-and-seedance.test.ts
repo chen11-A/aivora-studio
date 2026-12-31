@@ -228,7 +228,7 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
     let seq = 0;
     const { outline } = prepareProseOutline(snap.project.scriptText, snap.film.scriptRevision, "ep-1", () => `cut-${++seq}`);
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: { type: "setFilmOutline", outline } });
-    const propCmd = compileRevisionCommand(repo, snap, { type: "proposeDirector" });
+    const propCmd = await compileRevisionCommand(repo, snap, { type: "proposeDirector" });
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: propCmd });
     const prop = snap.film.proposals.at(-1)!;
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: { type: "adoptDirectorProposal", proposalId: prop.id } });
@@ -260,7 +260,7 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
       [60, 90],
     ]);
 
-    const regCmd = compileRevisionCommand(repo, snap, {
+    const regCmd = await compileRevisionCommand(repo, snap, {
       type: "registerShotGroup",
       assetId,
       rows: detected.suggestedSegments.map((s) => ({ shotId: s.shotId, startFrame: s.startFrame, endFrame: s.endFrame })),
@@ -333,11 +333,11 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
       operationId: randomUUID(),
       command: { type: "addAsset", asset: { id: refAssetId, kind: "image", name: "linwan.png", relativePath: impRef.relativePath, sha256: impRef.sha256, byteLength: impRef.byteLength } },
     });
-    const addCand = compileRevisionCommand(repo, snap, { type: "addAssetCandidate", entityId: linWan.id, assetId: refAssetId, role: "primary" });
+    const addCand = await compileRevisionCommand(repo, snap, { type: "addAssetCandidate", entityId: linWan.id, assetId: refAssetId, role: "primary" });
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: addCand });
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: { type: "adoptAssetCandidate", candidateId: snap.film.candidates[0]!.id } });
 
-    const propCmd = compileRevisionCommand(repo, snap, { type: "proposeDirector" });
+    const propCmd = await compileRevisionCommand(repo, snap, { type: "proposeDirector" });
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: propCmd });
     const prop = snap.film.proposals.at(-1)!;
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: { type: "adoptDirectorProposal", proposalId: prop.id } });

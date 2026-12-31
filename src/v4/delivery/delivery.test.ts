@@ -103,8 +103,13 @@ describe("portable OTIO hard-cut package", () => {
     const rejected = join(root, "unsupported");
     await expect(exportOtioPackage(plan(), resolver, rejected, tools, { ...options, unsupportedFeatures: ["烧录字幕"] })).rejects.toThrow("烧录字幕");
     await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(exportOtioPackage({ ...plan(), audioMode: "mixed" } as unknown as RenderPlan, resolver, rejected, tools, options)).rejects.toThrow("仅支持");
+    const independentMixed: RenderPlan = { ...plan(), audioMode: "mixed", audioSpans: plan().audioSpans.map(span=>({...span,role:"dialogue"})) };
+    // The actual second video has AAC, even with no participating native span.
+    await expect(exportOtioPackage(independentMixed,resolver,rejected,tools,options)).rejects.toThrow("画面素材实际无音轨");
     await expect(stat(rejected)).rejects.toMatchObject({ code: "ENOENT" });
+    const nativeMixed:RenderPlan={...independentMixed,videoSpans:independentMixed.videoSpans.map((span,i)=>i===1?{...span,nativeAudio:{participation:"native-mix",gain:1}}:span)};
+    await expect(exportOtioPackage(nativeMixed,resolver,rejected,tools,options)).rejects.toThrow("参与原声");
+    await expect(stat(rejected)).rejects.toMatchObject({code:"ENOENT"});
     const p = plan();
     const equalDurationHold = { ...p, videoSpans: [{ ...p.videoSpans[0]!, retime:{kind:"hold" as const,outputFrames:p.videoSpans[0]!.outputFrames} }, ...p.videoSpans.slice(1)] };
     await expect(exportOtioPackage(equalDurationHold,resolver,rejected,tools,options)).rejects.toThrow("变速或定格");

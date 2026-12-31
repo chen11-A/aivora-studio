@@ -1,4 +1,5 @@
 import { compileAnimatic } from "../director";
+import { plannedReferenceIds } from "../film";
 import { selectShotReferenceCandidates } from "../film/shot-references";
 import { audioSampleAtOrAfterTick } from "../timeline";
 import type { AnimaticGuideVoice, AnimaticInput, AnimaticVoiceSelection } from "../animatic";
@@ -16,10 +17,16 @@ export function buildAnimaticInput(snapshot:Snapshot,selections:readonly Animati
   const assetIds=new Set<string>(),used=new Set<string>();
   let cursor=0,matched=0;
   const shots=proposal.shots.filter(shot=>snapshot.scenes.find(scene=>scene.id===shot.sceneId)?.episodeId===snapshot.production.activeEpisodeId).map(shot=>{
-    const chosenCandidates = selectShotReferenceCandidates(snapshot.film, shot);
-    const reference = chosenCandidates
-      .map(candidate => snapshot.assets.find(item => item.id === candidate.assetId && item.kind === "image"))
-      .find(asset => asset !== undefined);
+    const planned=plannedReferenceIds(proposal,shot.id);
+    const archived=planned?.length?proposal.review?.references.find(ref=>ref.candidateId===planned[0]):undefined;
+    const reference=archived
+      ?snapshot.assets.find(asset=>asset.id===archived.assetId&&asset.kind==="image"&&asset.sha256===archived.sha256)
+      :planned!==undefined
+        ?undefined
+        :selectShotReferenceCandidates(snapshot.film,shot)
+          .map(candidate=>snapshot.assets.find(item=>item.id===candidate.assetId&&item.kind==="image"))
+          .find(asset=>asset!==undefined);
+    if(planned?.length&&!reference)throw Error("计划静帧参考的原始素材摘要不可用，未切换其他参考。");
     if(reference)assetIds.add(reference.id);
     const shotTiming=timing.shots.find(item=>item.shotId===shot.id);
     if(!shotTiming)throw new Error("当前导演镜头没有计划时长依据。");

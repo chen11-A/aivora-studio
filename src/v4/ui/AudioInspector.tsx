@@ -37,12 +37,10 @@ export function AudioInspector({
   const [gain, setGain] = useState("0.5");
   const [move, setMove] = useState<Record<string, string>>({});
   const [pan, setPan] = useState<Record<string, string>>({});
-  const [clipGain, setClipGain] = useState<Record<string, string>>({});
   const [trimOut, setTrimOut] = useState<Record<string, string>>({});
+  const [gainDraft, setGainDraft] = useState<{ clipId: string; revision: number; value: string }>();
 
-  const clips = snapshot.timeline.tracks
-    .filter((track) => track.kind === "audio")
-    .flatMap((track) => track.clips.map((c) => ({ track, clip: c })));
+  const tracks = snapshot.timeline.tracks.filter((track) => track.kind === "audio");
 
   return (
     <details className="panel audio-panel">
@@ -57,8 +55,10 @@ export function AudioInspector({
         />
         对白优先
       </label>
-      <small>按已标记且非静音的独立对白放置，环境/配乐 −9 dB，平滑进入与退出；无独立对白时不改变声音。</small>
-      <p className="hint">原生混音不等于干净分轨。叠加外部对白前须由用户确认原声环境或明确静音/替换。</p>
+      <small>按已标记且非静音的独立对白放置，环境/配乐 −9 dB，平滑进入与退出；无独立对白时不改变声音。不检测语音，不降低原声或音效。</small>
+      <p className="hint">
+        左右平衡 -1/0/+1 为左/保持原立体声/右，仅衰减另一侧，不做空间声效。原生混音不等于干净分轨。叠加外部对白前须由用户确认原声环境或明确静音/替换；重叠检查由时间线执行。
+      </p>
 
       {clip && (
         <label className="field">
@@ -122,139 +122,187 @@ export function AudioInspector({
         </button>
       </div>
 
-      {clips.map(({ track, clip: aClip }) => (
-        <div className="stack-8 audio-edit-row" key={aClip.id}>
-          <div className="row between wrap">
-            <strong>{roles[aClip.audioRole ?? "ambience"]} · {snapshot.assets.find((a) => a.id === aClip.assetId)?.name}</strong>
-            <small className="tabular">
-              起点 {ticksToSeconds(aClip.timelineStartTick).toFixed(3)}s · 时长 {ticksToSeconds(aClip.sourceOutTick - aClip.sourceInTick).toFixed(3)}s · 音量 {aClip.gain ?? 1}
-            </small>
-          </div>
-          {isSubtitleVoiceTrack(track.id) ? (
-            <small>随字幕源定位 · 声道居中 · 修改字幕后可重新应用配音</small>
-          ) : (
+      {tracks.map((track, index) => (
+        <div className="stack-8" key={track.id} data-testid="audio-control-track" data-track-id={track.id}>
+          {!isSubtitleVoiceTrack(track.id) && (
             <div className="row wrap">
-              <label className="row">
-                起始帧
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  aria-label={`音轨起始帧 ${aClip.id}`}
-                  value={move[aClip.id] ?? String(Math.round(aClip.timelineStartTick / frameTick))}
-                  onChange={(e) => setMove((old) => ({ ...old, [aClip.id]: e.target.value }))}
-                />
-              </label>
+              <small>独立音轨 {index + 1}{track.muted ? " · 整轨静音" : ""}</small>
               <button
-                disabled={busy || move[aClip.id] === undefined || !Number.isSafeInteger(Number(move[aClip.id])) || Number(move[aClip.id]) < 0}
-                onClick={() =>
-                  edit({ type: "moveAudio", trackId: track.id, clipId: aClip.id, timelineStartTick: Number(move[aClip.id]) * frameTick }, "移动独立音频")
-                }
-              >
-                应用音频位置
-              </button>
-
-              <label className="row">
-                裁切终帧
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  aria-label={`音轨裁切终帧 ${aClip.id}`}
-                  value={trimOut[aClip.id] ?? String(Math.round(aClip.sourceOutTick / frameTick))}
-                  onChange={(e) => setTrimOut((old) => ({ ...old, [aClip.id]: e.target.value }))}
-                />
-              </label>
-              <button
-                disabled={
-                  busy ||
-                  trimOut[aClip.id] === undefined ||
-                  !Number.isSafeInteger(Number(trimOut[aClip.id])) ||
-                  Number(trimOut[aClip.id]) * frameTick <= aClip.sourceInTick
-                }
+                aria-label={`整轨静音 ${track.id}`}
+                aria-pressed={track.muted === true}
+                disabled={busy}
                 onClick={() =>
                   edit(
-                    {
-                      type: "trimAudio",
-                      trackId: track.id,
-                      clipId: aClip.id,
-                      sourceInTick: aClip.sourceInTick,
-                      sourceOutTick: Number(trimOut[aClip.id]) * frameTick,
-                    },
-                    "裁切独立音频",
+                    { type: "setAudioTrackMuted", trackId: track.id, muted: !track.muted },
+                    track.muted ? "恢复独立音轨" : "静音整条独立音轨",
                   )
                 }
               >
-                裁切音频
+                {track.muted ? "恢复整轨" : "整轨静音"}
               </button>
-
-              <label className="row">
-                增益
-                <input
-                  type="number"
-                  min="0"
-                  max="2"
-                  step=".1"
-                  aria-label={`音轨音量 ${aClip.id}`}
-                  value={clipGain[aClip.id] ?? String(aClip.gain ?? 1)}
-                  onChange={(e) => setClipGain((old) => ({ ...old, [aClip.id]: e.target.value }))}
-                />
-              </label>
-              <button
-                disabled={
-                  busy ||
-                  clipGain[aClip.id] === undefined ||
-                  !Number.isFinite(Number(clipGain[aClip.id])) ||
-                  Number(clipGain[aClip.id]) < 0 ||
-                  Number(clipGain[aClip.id]) > 2
-                }
-                onClick={() =>
-                  edit({ type: "setAudioGain", trackId: track.id, clipId: aClip.id, gain: Number(clipGain[aClip.id]) }, "修改音频增益")
-                }
-              >
-                应用增益
-              </button>
-
-              <label className="row">
-                左右声道平衡
-                <input
-                  type="number"
-                  min="-1"
-                  max="1"
-                  step=".1"
-                  aria-label={`音轨左右平衡 ${aClip.id}`}
-                  value={pan[aClip.id] ?? String(aClip.pan ?? 0)}
-                  onChange={(e) => setPan((old) => ({ ...old, [aClip.id]: e.target.value }))}
-                />
-              </label>
-              <button
-                disabled={
-                  busy ||
-                  pan[aClip.id] === undefined ||
-                  pan[aClip.id]!.trim() === "" ||
-                  !Number.isFinite(Number(pan[aClip.id])) ||
-                  Math.abs(Number(pan[aClip.id])) > 1
-                }
-                onClick={() => {
-                  edit({ type: "setAudioPan", trackId: track.id, clipId: aClip.id, pan: Number(pan[aClip.id]) }, "修改左右声道平衡");
-                  setPan((old) => {
-                    const next = { ...old };
-                    delete next[aClip.id];
-                    return next;
-                  });
-                }}
-              >
-                应用平衡
-              </button>
-
-              <button
-                disabled={busy}
-                onClick={() => edit({ type: "removeAudio", trackId: track.id, clipId: aClip.id }, "移除独立音频")}
-              >
-                <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" /> 移除
-              </button>
+              {track.muted && <small>恢复后仍保留各片段的音量与独立静音。</small>}
             </div>
           )}
+
+          {track.clips.map((aClip) => {
+            const volume =
+              gainDraft?.clipId === aClip.id && gainDraft.revision === snapshot.revision ? gainDraft.value : String(aClip.gain ?? 1);
+            const validVolume =
+              volume.trim() !== "" &&
+              Number.isFinite(Number(volume)) &&
+              Number(volume) >= 0 &&
+              Number(volume) <= 2 &&
+              Number(volume) !== (aClip.gain ?? 1);
+
+            return (
+              <div className="stack-8 audio-edit-row" key={aClip.id} data-testid="audio-control-clip" data-clip-id={aClip.id}>
+                <div className="row between wrap">
+                  <strong>{roles[aClip.audioRole ?? "ambience"]} · {snapshot.assets.find((a) => a.id === aClip.assetId)?.name}</strong>
+                  <small className="tabular">
+                    {ticksToSeconds(aClip.timelineStartTick).toFixed(3)}s · {ticksToSeconds(aClip.sourceOutTick - aClip.sourceInTick).toFixed(3)}s · 音量 {aClip.gain ?? 1}
+                  </small>
+                </div>
+
+                {isSubtitleVoiceTrack(track.id) ? (
+                  <small>随字幕源定位 · 原绑定音量/居中；请在字幕面板重新应用或移除该配音。</small>
+                ) : (
+                  <div className="row wrap">
+                    <label className="row">
+                      音量倍率
+                      <input
+                        type="number"
+                        min="0"
+                        max="2"
+                        step="any"
+                        aria-label={`片段音量倍率 ${aClip.id}`}
+                        value={volume}
+                        onChange={(e) => setGainDraft({ clipId: aClip.id, revision: snapshot.revision, value: e.target.value })}
+                      />
+                    </label>
+                    <button
+                      disabled={busy || !validVolume}
+                      onClick={() => {
+                        edit({ type: "setAudioGain", trackId: track.id, clipId: aClip.id, gain: Number(volume) }, "修改独立音频音量");
+                        setGainDraft(undefined);
+                      }}
+                    >
+                      应用音量
+                    </button>
+
+                    <button
+                      aria-label={`片段静音 ${aClip.id}`}
+                      aria-pressed={aClip.muted === true}
+                      disabled={busy}
+                      onClick={() =>
+                        edit(
+                          { type: "setAudioClipMuted", trackId: track.id, clipId: aClip.id, muted: !aClip.muted },
+                          aClip.muted ? "恢复独立音频片段" : "静音独立音频片段",
+                        )
+                      }
+                    >
+                      {aClip.muted ? "恢复片段" : "片段静音"}
+                    </button>
+                    {(aClip.muted || track.muted) && (
+                      <small>{aClip.muted ? "片段静音" : "整轨静音中"} · 保留音量 {aClip.gain ?? 1}</small>
+                    )}
+
+                    <label className="row">
+                      起始帧
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        aria-label={`音轨起始帧 ${aClip.id}`}
+                        value={move[aClip.id] ?? String(Math.round(aClip.timelineStartTick / frameTick))}
+                        onChange={(e) => setMove((old) => ({ ...old, [aClip.id]: e.target.value }))}
+                      />
+                    </label>
+                    <button
+                      disabled={busy || move[aClip.id] === undefined || !Number.isSafeInteger(Number(move[aClip.id])) || Number(move[aClip.id]) < 0}
+                      onClick={() =>
+                        edit({ type: "moveAudio", trackId: track.id, clipId: aClip.id, timelineStartTick: Number(move[aClip.id]) * frameTick }, "移动独立音频")
+                      }
+                    >
+                      应用音频位置
+                    </button>
+
+                    <label className="row">
+                      裁切终帧
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        aria-label={`音轨裁切终帧 ${aClip.id}`}
+                        value={trimOut[aClip.id] ?? String(Math.round(aClip.sourceOutTick / frameTick))}
+                        onChange={(e) => setTrimOut((old) => ({ ...old, [aClip.id]: e.target.value }))}
+                      />
+                    </label>
+                    <button
+                      disabled={
+                        busy ||
+                        trimOut[aClip.id] === undefined ||
+                        !Number.isSafeInteger(Number(trimOut[aClip.id])) ||
+                        Number(trimOut[aClip.id]) * frameTick <= aClip.sourceInTick
+                      }
+                      onClick={() =>
+                        edit(
+                          {
+                            type: "trimAudio",
+                            trackId: track.id,
+                            clipId: aClip.id,
+                            sourceInTick: aClip.sourceInTick,
+                            sourceOutTick: Number(trimOut[aClip.id]) * frameTick,
+                          },
+                          "裁切独立音频",
+                        )
+                      }
+                    >
+                      裁切音频
+                    </button>
+
+                    <label className="row">
+                      左右声道平衡
+                      <input
+                        type="number"
+                        min="-1"
+                        max="1"
+                        step=".1"
+                        aria-label={`音轨左右平衡 ${aClip.id}`}
+                        value={pan[aClip.id] ?? String(aClip.pan ?? 0)}
+                        onChange={(e) => setPan((old) => ({ ...old, [aClip.id]: e.target.value }))}
+                      />
+                    </label>
+                    <button
+                      disabled={
+                        busy ||
+                        pan[aClip.id] === undefined ||
+                        pan[aClip.id]!.trim() === "" ||
+                        !Number.isFinite(Number(pan[aClip.id])) ||
+                        Math.abs(Number(pan[aClip.id])) > 1
+                      }
+                      onClick={() => {
+                        edit({ type: "setAudioPan", trackId: track.id, clipId: aClip.id, pan: Number(pan[aClip.id]) }, "修改左右声道平衡");
+                        setPan((old) => {
+                          const next = { ...old };
+                          delete next[aClip.id];
+                          return next;
+                        });
+                      }}
+                    >
+                      应用平衡
+                    </button>
+
+                    <button
+                      disabled={busy}
+                      onClick={() => edit({ type: "removeAudio", trackId: track.id, clipId: aClip.id }, "移除独立音频")}
+                    >
+                      <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" /> 移除
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       ))}
     </details>
