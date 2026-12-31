@@ -47,6 +47,8 @@ try {
     await page.getByRole("button",{name:"创建空工程"}).click();
     const projectSnapshot=async()=>(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
     await status("创建工程完成");
+    assert.equal(await page.evaluate(async()=>{try{await window.aivoraV4.request({kind:"operatorSeed",seed:{}});return false;}catch{return true;}}),true,
+      "normal renderer cannot supply a private independent-operator grant");
     await stage("角色场景");
     for(const name of ["误加空场","保留空场"]){
       await page.getByRole("textbox",{name:"新场次名称"}).fill(name);await page.getByRole("button",{name:"添加场次",exact:true}).click();await status("添加场次完成");

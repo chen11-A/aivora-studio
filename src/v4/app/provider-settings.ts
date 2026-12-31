@@ -2,6 +2,7 @@ import { safeStorage } from "electron";
 import { readFile, writeFile, rename, mkdir, unlink } from "node:fs/promises";
 import {dirname} from "node:path";
 import { randomUUID } from "node:crypto";
+import type {OperatorTrust} from "../providers/operator-promo";
 import { discoverModels } from "../providers";
 import {hasProviderTaskAdapter,isModelTask,listedRouteChoices,type AccountView,type ProviderSettingsRequest,type ProviderSettingsView,type RouteView} from "./provider-settings-contract";
 
@@ -32,6 +33,21 @@ export class ProviderSettingsStore {
   const operation=this.queue.catch(()=>{}).then(()=>this.execute(request));
   this.queue=operation;
   return operation;
+ }
+ /** Private main-only credential lookup for the one reviewed director route.
+  * Never returned by the public settings view or renderer IPC. */
+ operatorCredential(trust:OperatorTrust){
+  const operation=this.queue.catch(()=>{}).then(async()=>{
+   const state=await this.load(),route=state.routes.find(r=>r.task==="director");
+   const account=state.accounts.find(a=>a.scope.accountId===route?.accountId);
+   if(!secureStorage()||!account||!route||account.scope.provider!=="openai"||
+      account.scope.remoteProjectId!==trust.projectId||account.scope.credentialRevision!==route.credentialRevision||
+      route.modelId!==trust.model.id)throw Error("当前导演账户不是独立操作员批准项目/模型，或系统密钥库不可用。");
+   const secret=safeStorage.decryptString(Buffer.from(account.keyCipher,"base64"));
+   if(!secret.trim())throw Error("当前批准账户没有真实密钥。");
+   return {accountId:account.scope.accountId,credentialRevision:account.scope.credentialRevision,secret};
+  });
+  this.queue=operation;return operation;
  }
  private async execute(request:ProviderSettingsRequest):Promise<ProviderSettingsView>{
   const state=await this.load();

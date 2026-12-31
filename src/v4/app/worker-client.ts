@@ -1,3 +1,4 @@
+import type {OperatorWorkerRequest} from "./operator-worker";
 import { utilityProcess, type UtilityProcess } from "electron";
 import { randomUUID } from "node:crypto";
 import type { WorkerEvent, WorkerRequest, WorkerResponse } from "./contracts";
@@ -50,7 +51,10 @@ export class WorkerClient {
     });
   }
 
-  async request(request: WorkerRequest): Promise<WorkerResponse> {
+  request(request:WorkerRequest){return this.send({request});}
+  /** The desktop main dispatcher never accepts this envelope from renderer IPC. */
+  operator(request:OperatorWorkerRequest){return this.send({operator:request});}
+  private async send(envelope:{request:WorkerRequest}|{operator:OperatorWorkerRequest}):Promise<WorkerResponse>{
     if (this.stopping) throw new Error("后端正在关闭。");
     if (!this.child) this.ready = this.start();
     await this.ready;
@@ -58,7 +62,7 @@ export class WorkerClient {
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      try { this.child!.postMessage({ id, request }); }
+      try { this.child!.postMessage({ id, ...envelope }); }
       catch (error) {
         this.pending.delete(id);
         reject(error);

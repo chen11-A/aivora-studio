@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import {isOperatorPromoEvidence} from "./operator-promo";
 import { canonicalJson } from "../core/json";
-import { validMoney, type CreditEvidence, type PreparedRequest } from "./contracts";
+import { validMoney, type FundingEvidence, type PreparedRequest } from "./contracts";
 
 export type DispatchState = "submitting" | "candidate" | "stale" | "uncertain";
 export interface DispatchRecord {
@@ -16,6 +17,8 @@ export interface DispatchRecord {
   state: DispatchState;
   response_id: string | null;
   validated_payload_sha256: string | null;
+  funding_kind:string|null;
+  operator_attestation_json:string|null;
 }
 
 export interface VideoReceipt {
@@ -88,6 +91,8 @@ export class DispatchLedger {
     try {
       if(!this.db.prepare("PRAGMA table_info(provider_dispatch)").all().some(column=>column.name==="validated_payload_sha256"))
         this.db.exec("ALTER TABLE provider_dispatch ADD COLUMN validated_payload_sha256 TEXT");
+      for(const name of ["funding_kind","operator_attestation_json"])if(!this.db.prepare("PRAGMA table_info(provider_dispatch)").all().some(c=>c.name===name))
+        this.db.exec("ALTER TABLE provider_dispatch ADD COLUMN "+name+" TEXT");
       this.db.prepare("INSERT OR IGNORE INTO provider_ledger_identity(singleton,identity) VALUES(1,?)").run(randomUUID());
       this.db.exec("COMMIT");
     } catch(error) {
@@ -107,18 +112,22 @@ export class DispatchLedger {
    * A crash after this commit never permits automatic retry, even if the call
    * had not yet left this process.
    */
-  reserve(request: PreparedRequest, proof: CreditEvidence): void {
-    if (proof.requestId !== request.id || proof.billingScope !== request.scope.billingScope ||
+  reserve(request: PreparedRequest, proof: FundingEvidence): void {
+    if ((proof.funding==="operator-verified-openai-promo-only"&&!isOperatorPromoEvidence(proof,request))||
+        (request.scope.operatorPromoOnly===true&&proof.funding!=="operator-verified-openai-promo-only")||
+        proof.requestId !== request.id || proof.billingScope !== request.scope.billingScope ||
         !validMoney(proof.availableMicrosUsd) || !validMoney(proof.boundMicrosUsd)) throw new Error("预算保留凭据无效。");
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (this.find(request.id)) throw new Error("该请求已保留或提交，禁止重复请求。");
-      const row = this.db.prepare("SELECT COALESCE(SUM(d.bound_micros_usd),0) AS held FROM provider_dispatch d LEFT JOIN provider_settlement s ON d.request_id=s.request_id WHERE d.billing_scope = ? AND s.request_id IS NULL").get(proof.billingScope) as { held: number };
+      const row = this.db.prepare("SELECT COUNT(*) AS pending, COALESCE(SUM(d.bound_micros_usd),0) AS held FROM provider_dispatch d LEFT JOIN provider_settlement s ON d.request_id=s.request_id WHERE d.billing_scope = ? AND s.request_id IS NULL").get(proof.billingScope) as { held: number;pending:number };
+      if(proof.funding==="operator-verified-openai-promo-only"&&row.pending)throw Error("此独立操作员组织已有未核销请求，不允许开始单次核证。");
       if (!validMoney(row.held) || proof.boundMicrosUsd > proof.availableMicrosUsd - row.held) throw new Error("该结算范围的赠金额度不足或仍有未核销请求。");
       this.db.prepare(`INSERT INTO provider_dispatch
-        (request_id,billing_scope,account_id,model,model_version,target_revision,proof_id,bound_micros_usd,state)
-        VALUES (?,?,?,?,?,?,?,?, 'submitting')`).run(request.id, request.scope.billingScope, request.scope.accountId,
-        request.scope.model, request.scope.modelVersion, request.target.revision, proof.proofId, proof.boundMicrosUsd);
+        (request_id,billing_scope,account_id,model,model_version,target_revision,proof_id,bound_micros_usd,funding_kind,operator_attestation_json,state)
+        VALUES (?,?,?,?,?,?,?,?,?,?, 'submitting')`).run(request.id, request.scope.billingScope, request.scope.accountId,
+        request.scope.model, request.scope.modelVersion, request.target.revision, proof.proofId, proof.boundMicrosUsd,proof.funding,
+        proof.funding==="operator-verified-openai-promo-only"?canonicalJson(proof.signed):null);
       if (request.task === "video") this.db.prepare("INSERT INTO provider_video_receipt (request_id,scope_json,target_json,expected_json) VALUES (?,?,?,?)")
         .run(request.id, canonicalJson(request.scope), canonicalJson(request.target), canonicalJson(JSON.parse(request.body).response_format));
       this.db.exec("COMMIT");

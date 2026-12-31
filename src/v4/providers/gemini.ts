@@ -6,6 +6,8 @@ import {
 } from "./contracts";
 import { DispatchLedger } from "./ledger";
 
+import type {OperatorPromoEvidence} from "./operator-promo";
+
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
 export interface ExecutionDependencies {
   readonly ledger: DispatchLedger;
@@ -15,6 +17,8 @@ export interface ExecutionDependencies {
   // A backend-only budget authority. Default absence denies all remote dispatch.
   // Never construct this from a renderer flag or a displayed credit balance.
   readonly verifyCreditOnly?: (request: PreparedRequest) => CreditEvidence | null;
+  /** Only the OpenAI director adapter may consume this independently signed human proof. */
+  readonly verifyOperatorPromoOnly?: (request: PreparedRequest) => OperatorPromoEvidence | null;
   readonly resolveCredential: (scope: ProviderScope) => string | null;
   readonly transport: Transport;
   readonly signal?: AbortSignal;

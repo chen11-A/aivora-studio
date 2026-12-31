@@ -1,3 +1,4 @@
+import {OperatorWorkerAuthority,runOperatorRequest,type OperatorWorkerRequest} from "./operator-worker";
 import {SpeechAuditionSession} from "./speech-audition";
 import { randomUUID } from "node:crypto";
 import { unlink, readFile, copyFile, open, writeFile } from "node:fs/promises";
@@ -26,7 +27,6 @@ import { proposeDirector, compileAnimatic } from "../director";
 import { renderAnimatic } from "../animatic";
 import {buildAnimaticInput} from "./worker-animatic";
 import type { Snapshot, WorkerEnvelope, WorkerReply, WorkerRequest, WorkerResponse } from "./contracts";
-
 type Repo = ProjectRepository<TimelineDocument>;
 const tools: MediaTools = {
   ffmpegPath: process.env.AIVORA_V4_FFMPEG || "ffmpeg",
@@ -39,11 +39,11 @@ const emptyTimeline = (size?: "1080" | "360"): TimelineDocument => ({
 let repository: Repo | undefined;
 let directory = "";
 let queue: Promise<unknown> = Promise.resolve();
+const operator=new OperatorWorkerAuthority();
 const extras=new WorkerExtras(),speechAudition=new SpeechAuditionSession();
 const frameCache=new ExactFramePreviewCache();
 const comfy=new WorkerComfy(process.env.AIVORA_V4_COMFY_LEDGER??"");
 let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff" | "extra"; controller: AbortController } | undefined;
-
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {
   const plan = compileTimeline(timeline);
   for (const span of [...plan.videoSpans, ...plan.audioSpans]) {
@@ -58,7 +58,6 @@ function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAs
     }
   }
 }
-
 function current(): Repo {
   if (!repository) throw new Error("请先打开或创建工程。");
   return repository;
@@ -74,17 +73,15 @@ function projectResponse(): WorkerResponse {
   return { kind: "project", directory, snapshot };
 }
 function stopRender(): void { activeRender?.controller.abort(); }
-
 function replaceRepository(next: Repo, nextDirectory: string): void {
   stopRender();
   frameCache.clear();
-  extras.reset();speechAudition.cancel();
+  operator.invalidate();extras.setDirectorAuthority(undefined);extras.reset();speechAudition.cancel();
   comfy.reset();
   repository?.close();
   repository = next;
   directory = nextDirectory;
 }
-
 async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): Promise<WorkerResponse> {
   const repository = current();
   let snapshot = snapshotAt(request.projectId, request.revision);
@@ -292,7 +289,6 @@ async function editProject(request: Extract<WorkerRequest, { kind: "edit" }>): P
   repository.execute({ expectedRevision: snapshot.revision, operationId: request.operationId, command });
   return projectResponse();
 }
-
 async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
   if(isComfyRequest(request)){if(activeRender)throw Error("请先完成当前媒体操作。");return comfy.execute(request,current(),tools);}
   if(isExtraRequest(request))return runExtra(request);
@@ -311,7 +307,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       return projectResponse();
     }
     case "close":
-      stopRender();frameCache.clear();extras.reset();comfy.reset();speechAudition.cancel();
+      stopRender();frameCache.clear();operator.invalidate();extras.setDirectorAuthority(undefined);extras.reset();comfy.reset();speechAudition.cancel();
       repository?.close();
       repository = undefined;
       directory = "";
@@ -367,7 +363,6 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
       throw new Error("不是工程命令。");
   }
 }
-
 async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview" | "export" | "handoff" }>): Promise<WorkerResponse> {
   // Capture a complete immutable plan and resolved source paths after earlier edits.
   await queue.catch(() => {});
@@ -471,25 +466,30 @@ async function runExtra(request:ExtraWorkerRequest):Promise<WorkerResponse>{
 
 const port = process.parentPort;
 if (!port) throw new Error("必须从 Electron utilityProcess 启动。");
-port.on("message", ({ data }: { data: WorkerEnvelope }) => {
-  const { id, request } = data;
+port.on("message", ({ data }: { data: WorkerEnvelope|{id:string;operator:OperatorWorkerRequest} }) => {
+  const { id } = data;
   const reply = (message: WorkerReply): void => { port.postMessage(message); };
   let result: Promise<WorkerResponse>;
-  if (request.kind === "cancelRender") {
-    stopRender();
-    result = Promise.resolve({ kind: "cancelled" });
-  } else if(request.kind==="releaseSpeechAudition"){speechAudition.cancel(request);result=Promise.resolve({kind:"cancelled"});
-  } else if(request.kind==="speechAudition"){result=(async()=>speechAudition.run(current(),request,tools))();
-  } else if(request.kind==="cancelOutlineChunk"||request.kind==="cancelDirectorCandidate"){result=runExtra(request); // Do not queue behind the request being cancelled.
-  } else if(request.kind==="stageGuide"||request.kind==="observe"||request.kind==="continuityReference"||request.kind==="continuityCheck"||request.kind==="continuityOpen"||request.kind==="portableDelivery"||request.kind==="referenceInspect"||request.kind==="referenceSheet"){result=queue.catch(()=>{}).then(()=>runExtra(request));
-  } else if (request.kind === "animatic") {
-    result = animatic(request);
-  } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export" || request.kind === "handoff") {
-    result = render(request);
-  } else {
-    result = queue.catch(() => {}).then(() => mutation(request));
-    queue = result;
-  }
+  if("operator" in data){
+    const task=()=>runOperatorRequest(data.operator,operator,extras,snapshotAt,runExtra);
+    result=data.operator.kind==="operatorInvalidate"?task():queue.catch(()=>{}).then(task);
+    if(data.operator.kind!=="operatorInvalidate")queue=result;
+  } else {const {request}=data;
+    if (request.kind === "cancelRender") {
+      stopRender();
+      result = Promise.resolve({ kind: "cancelled" });
+    } else if(request.kind==="releaseSpeechAudition"){speechAudition.cancel(request);result=Promise.resolve({kind:"cancelled"});
+    } else if(request.kind==="speechAudition"){result=(async()=>speechAudition.run(current(),request,tools))();
+    } else if(request.kind==="cancelOutlineChunk"||request.kind==="cancelDirectorCandidate"){result=runExtra(request); // Do not queue behind the request being cancelled.
+    } else if(request.kind==="stageGuide"||request.kind==="observe"||request.kind==="continuityReference"||request.kind==="continuityCheck"||request.kind==="continuityOpen"||request.kind==="portableDelivery"||request.kind==="referenceInspect"||request.kind==="referenceSheet"){result=queue.catch(()=>{}).then(()=>runExtra(request));
+    } else if (request.kind === "animatic") {
+      result = animatic(request);
+    } else if (request.kind === "frame" || request.kind === "preview" || request.kind === "export" || request.kind === "handoff") {
+      result = render(request);
+    } else {
+      result = queue.catch(() => {}).then(() => mutation(request));
+      queue = result;
+  }}
   void result.then(
     (response) => reply({ id, ok: true, response }),
     (error: unknown) => reply({ id, ok: false, error: error instanceof Error ? error.message : String(error) }),

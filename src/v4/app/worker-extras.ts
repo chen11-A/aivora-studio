@@ -64,7 +64,9 @@ export class WorkerExtras{
  private outlineSession?:OutlineSession;
  // Optional trusted backend composition only. The packaged Worker supplies none.
  private directorSession:DirectorSession;
- constructor(private readonly outlineAuthority?:OutlineAuthority){this.directorSession=new DirectorSession(outlineAuthority);}
+ constructor(private readonly outlineAuthority?:OutlineAuthority,private directorAuthority=outlineAuthority){this.directorSession=new DirectorSession(directorAuthority);}
+ /** Called only from the private main-to-Worker operator envelope. */
+ setDirectorAuthority(authority?:OutlineAuthority){this.directorSession.invalidate();this.directorAuthority=authority;this.directorSession=new DirectorSession(authority);}
  private observations=new Map<string,PendingObservation>();
  private continuity=new Map<string,Awaited<ReturnType<typeof saveContinuityReference>>>();
  /** Backend integration only; no renderer/MCP dispatch command. The evidence source is the
@@ -76,7 +78,7 @@ export class WorkerExtras{
   if(!entry||entry.manifest.basis.projectId!==repo.snapshot().project.id)throw Error("观察证据已离开当前工程会话。");
   return prepareVisionObservationJob(repo,capability,entry,approval,maxOutputTokens,signal,now);
  }
- reset(){this.vfr=undefined;this.outlineSession?.invalidate();this.outlineSession=undefined;this.directorSession.invalidate();this.directorSession=new DirectorSession(this.outlineAuthority);this.observations.clear();this.continuity.clear();}
+ reset(){this.vfr=undefined;this.outlineSession?.invalidate();this.outlineSession=undefined;this.directorSession.invalidate();this.directorSession=new DirectorSession(this.directorAuthority);this.observations.clear();this.continuity.clear();}
  async execute(request:ExtraWorkerRequest,ctx:Context):Promise<WorkerResponse>{
   const {snapshot,repo,directory,tools,signal}=ctx;
   const at=identity(snapshot);

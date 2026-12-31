@@ -7,7 +7,7 @@ compileDirectorRequest。基于当前已确认原文纲要、精确修订、帧�
 现有真实 compileAnimatic 验证每个原文节拍、顺序、场次、说话人、原始对白、参考身份、
 确切候选 ID、最低整帧计划时长；允许空间、反应、机位与表演扩写建议，但不是原文事实。
 
-正式 Worker 仍没有受信模型及赠金-only 权威，只有本地请求预览，不显示生成控制。
+普通启动的正式 Worker 仍没有受信模型及赠金-only 权威，只有本地请求预览，不显示生成控制。独立 Linux 正式安装包的一次署名人工核证入口见 [OPENAI-OPERATOR-REVIEW.md](OPENAI-OPERATOR-REVIEW.md)，不代表真实在线验收或厂商机器证明。
 保护命令只接项目/修订、稳定请求 ID 及后台生成的本地 opaque preparationId。
 内部可信 authority 必须为这一次准备 lease 及精确请求提供独立授权，通过现有
 Google/OpenAI adapter、实际账户能力核查、严格 provider-enforced credits-only 证明、

@@ -76,6 +76,7 @@ export function DirectorRequestPreview({snapshot,busy,onProject}:{snapshot:Snaps
   try{const response=await window.aivoraV4.request(request);
    if(response.kind==="directorRequestPreview")setResult(response);
    else if(response.kind==="project"){setResult(undefined);onProject(response);}
+   else if(response.kind==="cancelled"){setResult(undefined);}
   }catch(e){if(request.kind==="dispatchDirectorCandidate")setResult(undefined);setError(e instanceof Error?e.message:String(e));}
   finally{setRunning(false);}
  }

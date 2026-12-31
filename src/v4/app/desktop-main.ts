@@ -1,10 +1,14 @@
+import {OperatorMain} from "./operator-main";
+import {loadOperatorTrust,operatorLaunchEnabled,readSignedOperatorFile,assertProtectedOperatorRuntime} from "./operator-trust";
 import {SpeechAuditionPreviewSession} from "./speech-audition-preview";
 import {copyContinuityPreview} from "./continuity-preview";
 import { finishLocalShutdown } from "./local-shutdown";
 import { bundledSubtitleFontPath } from "./linux-fontconfig";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import {userInfo} from "node:os";
+import {createRequire} from "node:module";
 import { join, isAbsolute, basename } from "node:path";
-import { mkdir, mkdtemp, rm, copyFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, copyFile,writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { DesktopRequest, DesktopResponse, WorkerRequest, WorkerResponse } from "./contracts";
@@ -64,9 +68,40 @@ async function send(request: WorkerRequest): Promise<WorkerResponse> {
   return client.request(request);
 }
 
+const operatorMain=new OperatorMain({
+ enabled:operatorLaunchEnabled(process.platform,process.argv,testProfile,process.getuid?.(),process.env)&&
+  app.getPath("userData")===join(userInfo().homedir,".config","AIVORA Studio v4"),
+ trust:()=>{const trust=loadOperatorTrust();
+  // original-fs reads actual ASAR bytes rather than Electron virtual files.
+  assertProtectedOperatorRuntime(trust,app.isPackaged,process.execPath,app.getAppPath(),process.resourcesPath,createRequire(__filename)("original-fs") as typeof import("node:fs"));return trust;},credential:trust=>providers.operatorCredential(trust),
+ current:()=>activeProjectId&&activeRevision!==undefined?{projectId:activeProjectId,revision:activeRevision}:undefined,
+ ledgerPath:join(app.getPath("userData"),"provider-dispatch.v1.sqlite"),send,
+ internal:request=>request.kind==="operatorInvalidate"&&!worker?.connected?Promise.reject(Error("本地后端未连接。")):getWorker().operator(request),
+ confirmRead:async trust=>(await dialog.showMessageBox(mainWindow!,{type:"warning",title:"独立操作员单次核证",
+  message:"仅核对指定 OpenAI 项目官方模型目录，不生成。",
+  detail:`操作员：${trust.operatorId}\n组织：${trust.organizationId}\n项目：${trust.projectId}\n模型：${trust.model.id}\n后续必须有同一个独立操作员的有效签名及人工确认；默认不派发。`,
+  buttons:["取消","核对目录"],defaultId:0,cancelId:0})).response===1,
+ readSigned:async challenge=>{
+  const saved=await dialog.showSaveDialog(mainWindow!,{title:"保存本次独立操作员核证挑战（不含密钥、不会覆盖）",defaultPath:"aivora-operator-challenge.json",filters:[{name:"JSON",extensions:["json"]}]});
+  if(saved.canceled||!saved.filePath)return;
+  await writeFile(saved.filePath,JSON.stringify(challenge,null,2),{flag:"wx",mode:0o600});
+  const selected=await dialog.showOpenDialog(mainWindow!,{title:"选择独立操作员核对官方账单后签发的文件（不是余额截图）",properties:["openFile"],filters:[{name:"JSON",extensions:["json"]}]});
+  if(selected.canceled||!selected.filePaths[0])return;
+  return readSignedOperatorFile(selected.filePaths[0]);
+ },
+ confirmDispatch:async signed=>{
+  const s=signed.statement,c=s.challenge;
+  return (await dialog.showMessageBox(mainWindow!,{type:"warning",title:"确认单次人工核证赠金导演请求",
+   message:"独立操作员已签名核对当前官方赠金状态；这不是厂商机器资金证明。",
+   detail:`组织：${c.scope.organizationId}\n项目：${c.scope.remoteProjectId}\n模型：${c.scope.model}（标准档位）\n赠金余量：$${(s.grantBalanceMicrosUsd/1e6).toFixed(6)}\n本次保守上界：$${(c.boundMicrosUsd/1e6).toFixed(6)}\n操作员：${s.operatorId}\n人工核对：${new Date(s.checkedAt).toISOString()}\n赠金到期：${new Date(s.grantExpiresAt).toISOString()}\n正文 SHA：${c.bodySha256}\n无购买额度、付款计划或其他消费；仅一次生成候选，不自动采用或重试。若账单或账户发生变化请取消。`,
+   buttons:["取消","仅此一次"],defaultId:0,cancelId:0})).response===1;
+ }
+});
+
 async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (!request || typeof request !== "object") throw new Error("无效操作。");
   const win = mainWindow!;
+  if(["new","open","reopen","close","edit","import","importScript","saveProviderAccount","removeProviderAccount","chooseProviderRoute","clearProviderRoute","configureMediaTools","resetMediaTools"].includes(request.kind))operatorMain.invalidate();
   if(["new","open","reopen","close"].includes(request.kind))speechAudition.release();
   let response: WorkerResponse;
   switch (request.kind) {
@@ -243,7 +278,10 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       if(selected.canceled||!selected.filePaths[0])return {kind:"cancelled"};
       response=await send({...request,sourcePath:selected.filePaths[0]});break;
     }
-    case "normalizeVfr":case "storySegments":case "approveStorySegments":case "previewOutlineRequest":case "dispatchOutlineChunk":case "cancelOutlineChunk":case "confirmOutlineCandidate":case "previewDirectorRequest":case "dispatchDirectorCandidate":case "cancelDirectorCandidate":case "finalizeDirectorDraft":case "recordHumanObservation":case "listObservations":case "listSpeechReview":case "suggestSpeechReview":
+    case "previewDirectorRequest":response=await operatorMain.preview(request);break;
+    case "dispatchDirectorCandidate":response=await operatorMain.dispatch(request);break;
+    case "cancelDirectorCandidate":response=await operatorMain.cancel(request);break;
+    case "normalizeVfr":case "storySegments":case "approveStorySegments":case "previewOutlineRequest":case "dispatchOutlineChunk":case "cancelOutlineChunk":case "confirmOutlineCandidate":case "finalizeDirectorDraft":case "recordHumanObservation":case "listObservations":case "listSpeechReview":case "suggestSpeechReview":
       response=await send(request);break;
     case "prepareBatch":case "authorizeBatch":
       response=await send(request);break;
@@ -322,7 +360,7 @@ app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
   if (quitting) return;
   event.preventDefault();
-  quitting = true;speechAudition.release();
+  quitting = true;speechAudition.release();operatorMain.invalidate();
   void finishLocalShutdown(
     () => worker?.shutdown(),
     () => previewRoot ? rm(previewRoot, { recursive: true, force: true }) : undefined,
