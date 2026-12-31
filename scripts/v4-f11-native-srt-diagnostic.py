@@ -514,8 +514,13 @@ def select_entry(lang,step):
     tab=wait("actual Layers and Content tab",lambda:unique(d,lambda n:n.getRoleName()=="page tab" and label(n)=="layers and content"))
     if not state(tab,pyatspi.STATE_SELECTED):click(tab)
     def entries():
-        found={k:unique(d,lambda n:n.getRoleName()=="list item" and (n.name or "").strip()==name) for k,name in ENTRY.items()}
-        return found if all(found.values()) else None
+        # Qt also exposes names under the hidden Styles list; its children
+        # may still report SHOWING. Scope to the one shown list with both entries.
+        candidates=[]
+        for sidebar in visible(d,lambda n:n.getRoleName()=="list"):
+            found={k:unique(sidebar,lambda n:n.getRoleName()=="list item" and (n.name or "").strip()==name) for k,name in ENTRY.items()}
+            if all(found.values()):candidates.append(found)
+        return candidates[0] if len(candidates)==1 else None
     items=wait("two uniquely named subtitle entries in actual Qt sidebar",entries,timeout=30)
     item=items[lang]
     if not state(item,pyatspi.STATE_SELECTED):click(item)
