@@ -1,4 +1,4 @@
-name: F11 R3 native bilingual SRT and relative relink diagnostic
+name: F11 independent native long-cue edit and reopen
 on:
   push:
     branches: [v4-f11-r3-receiver-diagnostic]
@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/f11-srt-native-evidence"
-          packages=(fontconfig xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0 libegl1 mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils)
+          packages=(fontconfig xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi python3-pil ffmpeg imagemagick libxcb-cursor0 libxkbcommon-x11-0 libopengl0 libegl1 mesa-utils libglx-mesa0 libgl1-mesa-dri pulseaudio pulseaudio-utils)
           apt_net=(-o Acquire::Retries=1 -o Acquire::http::Timeout=45 -o Acquire::https::Timeout=45)
           # Run 52811926899 exhausted its 35min job while downloading the
           # 27.4MB English speech-model recommendation, not a runtime library.
@@ -109,6 +109,14 @@ jobs:
           test -e /usr/lib/x86_64-linux-gnu/libOpenGL.so.0
           dpkg-query -W libopengl0 | tee "$RUNNER_TEMP/f11-srt-native-evidence/libopengl0-package.txt"
           dpkg-query -L libopengl0 | grep -E '/libOpenGL\.so\.0$' | tee -a "$RUNNER_TEMP/f11-srt-native-evidence/libopengl0-package.txt"
+      - uses: actions/checkout@v4
+        with:
+          ref: e987706e15346b653b29d7765f0ab8a0c97da770
+          path: verified-product
+      - name: Use exact v4-rebuild product sources, with diagnostic test only
+        run: |
+          test "$(git -C verified-product rev-parse HEAD)" = "e987706e15346b653b29d7765f0ab8a0c97da770"
+          cp src/v4/delivery-bundle/f11-native-srt-diagnostic.test.ts verified-product/src/v4/delivery-bundle/
       - uses: pnpm/action-setup@v4
         with:
           version: "11.25.0"
@@ -117,7 +125,9 @@ jobs:
           node-version: "22.x"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Generate actual P3Q portable bilingual SRT, ASS, picture and independent PCM
+        working-directory: verified-product
+      - name: Generate adjacent and long controls with the pinned real AIVORA product
+        working-directory: verified-product
         run: |
           set -euo pipefail
           pnpm v4:typecheck

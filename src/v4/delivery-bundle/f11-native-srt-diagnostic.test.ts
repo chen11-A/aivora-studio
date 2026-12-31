@@ -3,7 +3,7 @@ import {createHash} from "node:crypto";
 import {readFile,writeFile,stat} from "node:fs/promises";
 import {join} from "node:path";
 import {it,expect} from "vitest";
-import {compileSubtitles,parseSrt,type SubtitleDocument,type SubtitleLine} from "../subtitles";
+import {compileSubtitles,exportSrt,parseSrt,type SubtitleDocument,type SubtitleLine} from "../subtitles";
 import {ticksPerFrame,type RenderPlan} from "../timeline";
 import {digest,exportDeliveryBundle,verifyDeliveryBundle} from "./index";
 
@@ -56,6 +56,24 @@ it("actual P3Q portable dual SRT sidecars on the pinned real native B picture/au
   sourceText:texts["zh-CN"][i]!,variants:[{language:"zh-CN",text:texts["zh-CN"][i]!,revision:0,manual:true},
    {language:"en-US",text:texts["en-US"][i]!,revision:0,manual:true}]
  }));
+ // Independent receiver calibration: its SRT extends the 64-frame A/V
+ // fixture to frame 210 via real Kdenlive subtitle import. The longer media
+ // span is a synthetic anchor for timing, not evidence of any real dialogue.
+ const longRanges=[[15,45],[90,210]] as const;
+ const words={"zh-CN":["日出","海港灯塔"],"en-US":["SUNRISE","LIGHTHOUSE"]} as const;
+ const carrier={...last,sourceInTick:0,sourceOutTick:210*ft,timelineStartTick:0,timelineEndTick:210*ft,outputFrames:210,outputStartFrame:0};
+ const lp={...plan,totalFrames:210,totalAudioSamples48k:336000,totalTicks:210*ft,videoSpans:[carrier],audioSpans:[],transitions:[]};
+ const linesLong=longRanges.map(([a,b],i)=>({...lines[i]!,sourceInTick:a*ft,sourceOutTick:b*ft,sourceText:words["zh-CN"][i]!,
+  variants:(["zh-CN","en-US"] as const).map(language=>({language,text:words[language][i]!,revision:0,manual:true}))}));
+ const longRefs=[];
+ for(const language of ["zh-CN","en-US"] as const){
+  const made=compileSubtitles({version:1,language,lines:linesLong},lp);
+  expect(made.issues.filter(x=>x.severity==="error")).toEqual([]);
+  const name="long-control-"+language+".srt";const bytes=Buffer.from(exportSrt(made));
+  expect(parseSrt(bytes.toString()).map(c=>[Math.ceil(c.startTick/ft),Math.ceil(c.endTick/ft),c.text])).toEqual(longRanges.map(([a,b],i)=>[a,b,words[language][i]]));
+  await writeFile(join(evidence,name),bytes);longRefs.push({language,srt:{path:name,sha256:sha(bytes)}});
+ }
+ await writeFile(join(evidence,"long-control-reference.json"),JSON.stringify({frames:210,longRanges,longRefs}));
  const languages=["zh-CN","en-US"] as const;
  const variants=languages.map(language=>{
   const subtitles:SubtitleDocument={version:1,language,lines};
