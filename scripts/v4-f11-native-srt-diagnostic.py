@@ -568,6 +568,32 @@ def selected_editor(text):
 def edit_english_first():
     global stage
     stage="actual EN first cue selection and edit"
+    # Run 52925018280 screenshot shows a 1066x710 client centered on
+    # 1600x1000 Xvfb, the subtitle controls cut by both scrollbars, and
+    # focus.txt says Openbox after pointer click. Resize real native window,
+    # then use exact accessible native actions rather than clipped centers.
+    window=command("xdotool","getactivewindow").decode().strip()
+    require(project.stem in command("xdotool","getwindowname",window).decode(errors="replace").casefold(),
+            "Correct project must be active before resizing")
+    command("xdotool","windowmove",window,"20","20")
+    command("xdotool","windowsize","--sync",window,"1540","940")
+    command("xdotool","windowactivate","--sync",window)
+    def actual_activation(node,name):
+        require(state(node,pyatspi.STATE_SHOWING) and state(node,pyatspi.STATE_ENABLED),
+                "Native action not exposed as showing/enabled")
+        rect=node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        action=node.queryAction()
+        names=[action.getName(i) for i in range(action.nActions)]
+        indices=[i for i,n in enumerate(names) if n.casefold() in ("press","click")]
+        record={"name":name,"actions":names,"rect":[rect.x,rect.y,rect.width,rect.height],
+                "focus_before":command("xdotool","getwindowfocus","getwindowname").decode(errors="replace").strip()}
+        receipt=evidence/("native-action-"+name.replace(" ","-")+".json")
+        receipt.write_text(json.dumps(record,indent=2))
+        require(len(indices)==1,"No unique native accessibility press/click action: "+str(record))
+        require(project.stem in record["focus_before"].casefold(),"Wrong native project focus before action")
+        record["accepted"]=bool(action.doAction(indices[0]))
+        receipt.write_text(json.dumps(record,indent=2))
+        require(record["accepted"],"Native accessibility action rejected")
     # Run 52923726678 showed the Subtitles tab clipped past Scroll Right
     # despite Qt SHOWING. Use the documented View toggle instead of its tab.
     def view_subtitles():
@@ -604,13 +630,17 @@ def edit_english_first():
     require(project.stem in command("xdotool","getwindowfocus","getwindowname").decode(errors="replace").casefold(),
             "Correct project window must remain focused after Go to Project Start")
     wait("actual Subtitle editor remains visible after project start",editor_visible,timeout=20)
+    # Source SubtitleEdit::goToNext invokes a real monitor seek and
+    # selects the next subtitle. Actual accessibility action avoids the
+    # clipped geometry which sent the earlier pointer to Openbox.
     # If actual unique selected text is the second cue, previous is a
     # deterministic real operation. If no cue selected, next after Home.
     target=selected_editor("EN-A")
     if target is None:
         previous=selected_editor("EN-B")
         nav="go to previous subtitle" if previous is not None else "go to next subtitle"
-        click(wait("actual native "+nav,lambda:described_button(nav),timeout=25))
+        actual_activation(wait("actual native "+nav,lambda:described_button(nav),timeout=25),nav)
+        screenshot("after-native-navigation-action")
         target=wait("selected exact first EN cue text",lambda:selected_editor("EN-A"),timeout=30)
     require(selected_editor("EN-B") is None,"Multiple cue editor texts visible; refuse ambiguous edit")
     # EN-A was independently exported from the active EN entry at [59,61).
@@ -623,7 +653,7 @@ def edit_english_first():
     set_text(target,"EN-C")
     require(selected_editor("EN-C") is not None,"Actual edited cue text not read back")
     apply=wait("actual Update subtitle text action",lambda:described_button("update subtitle text"),timeout=25)
-    click(apply)
+    actual_activation(apply,"update subtitle text")
     wait("native actual applied cue text",lambda:selected_editor("EN-C"),timeout=30)
     screenshot("after-edit-first-en-cue")
 
