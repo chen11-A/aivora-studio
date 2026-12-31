@@ -137,6 +137,37 @@ it("selected subtitle language, audio window and actual cue control generation p
             expect.soft(bound.alignment.tokens.map(t => t.text)).toEqual(["All", "aboard", "now"]);
             expect.soft(bound.alignment.tokens.every(t => t.timelineStartTick >= 120000 && t.timelineEndTick <= 216000)).toBe(true);
         }
+        if(process.platform==="linux"&&spawnSync("python3",["--version"]).status===0){
+            const envKeys=["AIVORA_F10_EXPERIMENTAL","AIVORA_F10_PYTHON","AIVORA_F10_ASR","AIVORA_F10_ALIGN","AIVORA_F10_BUNDLED_RUNNER"];
+            const previous=Object.fromEntries(envKeys.map(k=>[k,process.env[k]]));
+            try{
+                const python=spawnSync("python3",["-c","import sys;print(sys.executable)"],{encoding:"utf8"}).stdout.trim();
+                const fixture=join(scratch,"controlled-model-response.py");
+                writeFileSync(fixture,[
+                    "import hashlib,json,sys,wave",
+                    "with wave.open(sys.argv[1],'rb') as w:",
+                    "    assert (w.getframerate(),w.getnchannels(),w.getnframes())==(16000,1,6400)",
+                    "    pcm=w.readframes(6400)",
+                    "assert any(pcm)",
+                    "print(json.dumps(dict(language='English',transcript='All aboard now.',sampleCount=6400,pcmSha256=hashlib.sha256(pcm).hexdigest(),words=[dict(text='All',start_time=0.0,end_time=.08),dict(text='aboard',start_time=.12,end_time=.22),dict(text='now',start_time=.27,end_time=.38)])))"
+                ].join("\n"));
+                const request={kind:"localSpeechAlign" as const,experimentalQwen:true,experimentalSpeechRequestId:randomUUID(),projectId:snapshot.project.id,revision:snapshot.revision,selection:{mode:"bound" as const,episodeId:"e",lineId:"line",language:"en-US"}};
+                delete process.env.AIVORA_F10_EXPERIMENTAL;
+                await expect(send(request)).rejects.toThrow("未启用");
+                Object.assign(process.env,{AIVORA_F10_EXPERIMENTAL:"1",AIVORA_F10_PYTHON:python,AIVORA_F10_ASR:scratch,AIVORA_F10_ALIGN:scratch,AIVORA_F10_BUNDLED_RUNNER:fixture});
+                const result=await click("核对真实识别及字词时间候选");
+                expect(result?.kind).toBe("experimentalSpeechAligned");
+                if(result?.kind!=="experimentalSpeechAligned")throw Error("controlled experimental reply absent");
+                expect(result.alignment.sourceInTick).toBe(120000);
+                expect(result.alignment.clipDurationTick).toBe(96000);
+                expect(result.alignment.sourceSha256).toBe(voice.sha256);
+                expect(result.alignment.tokens[0]).toMatchObject({text:"All",sourceStartTick:120000,timelineStartTick:120000});
+                expect(host.textContent).toContain("实验性未验收模型");
+                expect(host.textContent).toContain("All · 0.500–0.580 s");
+                const zero={...request,selection:{mode:"candidate" as const,episodeId:"e",lineId:"line",language:"en-US",assetId:voice.id,sourceOutTick:120000}};
+                await expect(send(zero)).rejects.toThrow("静音");
+            }finally{for(const key of envKeys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
+        }
         await select("字幕配音素材", cdVoice.id);
         await input("配音源结束秒数", "0.5");
         const cd = await click("本地能量");

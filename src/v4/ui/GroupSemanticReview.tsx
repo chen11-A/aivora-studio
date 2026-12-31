@@ -6,6 +6,7 @@ import {TICKS_PER_SECOND} from "../timeline";
 
 export function GroupSemanticReview({snapshot,assetId,shotIds,maxFrame,busy}:{snapshot:Snapshot;assetId:string;shotIds:string[];maxFrame:number;busy:boolean}){
  const [start,setStart]=useState(""),[end,setEnd]=useState("");
+ const [requireVulkan,setRequireVulkan]=useState(false);
  const [request,setRequest]=useState<GroupSemanticRequest>();
  const [result,setResult]=useState<GroupSemanticResult&{url:string}>();
  const [message,setMessage]=useState("");
@@ -17,13 +18,13 @@ export function GroupSemanticReview({snapshot,assetId,shotIds,maxFrame,busy}:{sn
   let live=true;
   void window.aivoraV4.request(request).then(response=>{
    if(!live)return;
-   if(response.kind==="groupSemantic"&&response.requestId===request.requestId&&response.projectId===request.projectId&&response.revision===request.revision&&response.episodeId===request.episodeId&&response.assetId===request.assetId&&response.startFrame===request.startFrame&&response.endFrame===request.endFrame&&response.shotIds.length===request.shotIds.length&&response.shotIds.every((id,index)=>id===request.shotIds[index]))setResult(response);
+   if(response.kind==="groupSemantic"&&response.requestId===request.requestId&&response.projectId===request.projectId&&response.revision===request.revision&&response.episodeId===request.episodeId&&response.assetId===request.assetId&&response.startFrame===request.startFrame&&response.endFrame===request.endFrame&&response.requireVulkan===request.requireVulkan&&response.shotIds.length===request.shotIds.length&&response.shotIds.every((id,index)=>id===request.shotIds[index]))setResult(response);
    else setMessage("剧情匹配候选已取消或失效。");
   }).catch(error=>{if(live)setMessage(error instanceof Error?error.message:String(error));});
   return()=>{live=false;void window.aivoraV4.request({kind:"releaseGroupSemantic",projectId:request.projectId,revision:request.revision,requestId:request.requestId}).catch(()=>{});};
  },[request]);
  const clear=()=>{setRequest(undefined);setResult(undefined);setMessage("");};
- const begin=()=>{setResult(undefined);setMessage("");setRequest({kind:"groupSemantic",projectId:snapshot.project.id,revision:snapshot.revision,episodeId:snapshot.production.activeEpisodeId!,assetId,shotIds:[...shotIds],requestId:crypto.randomUUID(),...(start===""?{}:{startFrame:Number(start),endFrame:Number(end)})});};
+ const begin=()=>{setResult(undefined);setMessage("");setRequest({kind:"groupSemantic",projectId:snapshot.project.id,revision:snapshot.revision,episodeId:snapshot.production.activeEpisodeId!,assetId,shotIds:[...shotIds],...(requireVulkan?{requireVulkan:true as const}:{}),requestId:crypto.randomUUID(),...(start===""?{}:{startFrame:Number(start),endFrame:Number(end)})});};
  const pending=!!request&&!result&&!message,review=result?.review;
  return <div className="candidate-row">
   <strong>本地剧情匹配（实验候选）</strong>
@@ -31,7 +32,9 @@ export function GroupSemanticReview({snapshot,assetId,shotIds,maxFrame,busy}:{sn
   <div className="row wrap">
    <label className="field">分析源起帧（可留空）<input aria-label="剧情分析源起帧" type="number" min="0" max={maxFrame-1} value={start} disabled={busy||pending} onChange={e=>{clear();setStart(e.target.value);}}/></label>
    <label className="field">分析源终帧（不含）<input aria-label="剧情分析源终帧" type="number" min="1" max={maxFrame} value={end} disabled={busy||pending} onChange={e=>{clear();setEnd(e.target.value);}}/></label>
+   <label><input type="checkbox" aria-label="要求本地 Vulkan GPU" checked={requireVulkan} disabled={busy||pending} onChange={e=>{clear();setRequireVulkan(e.target.checked);}}/>要求本地 Vulkan GPU（不回退 CPU）</label>
    <button disabled={busy||pending||!supported||!validRange} onClick={begin}>选择离线模型并分析剧情候选</button>
+   {requireVulkan&&<p className="hint">请选择安装了官方 b13844 Linux x64 Vulkan 运行库和已核验权重的目录。检测不到设备或无法核实模型及视觉投影器上载时停止。本配置尚未通过真实硬件剧情质量验收。</p>}
    {request&&<button onClick={clear}>{pending?"取消剧情分析":"清除剧情候选"}</button>}
   </div>
   {!supported&&<p className="hint">选择2–6个镜头，原片限制60秒/256MiB；仍可不使用模型直接手工登记。</p>}

@@ -26,6 +26,8 @@ mkdirSync(stage);
 function copy(from, to) { mkdirSync(dirname(to), { recursive: true }); cpSync(from, to, { recursive: true, dereference: true, force: false, errorOnExist: true, filter: path => !path.endsWith(".map") }); }
 for (const name of ["main", "preload", "renderer"]) copy(join(source, name), join(stage, "out-v4", name));
 copy(join(source, "mcp"), join(stage, "resources", "mcp"));
+copy(resolve("resources/speech/qwen-local.py"), join(stage, "resources/speech/qwen-local.py"));
+copy(resolve("resources/speech/README.md"), join(stage, "resources/speech/README.md"));
 copy(resolve("resources/fonts/NotoSansCJK-Regular.ttc"), join(stage, "resources/fonts/NotoSansCJK-Regular.ttc"));
 copy(resolve("resources/fonts/OFL-1.1-LICENSE.txt"), join(stage, "resources/fonts/OFL-1.1-LICENSE.txt"));
 for (const mediaName of ["ffmpeg", "ffprobe", "ffmpeg.exe", "ffprobe.exe"]) {

@@ -106,7 +106,7 @@ export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | Group
   | { kind: "handoff"; projectId: string; revision: number; format?: HandoffFormat }
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
   | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
-  | { kind: "cancelRender" };
+  | { kind: "cancelRender"; experimentalSpeechRequestId?:string };
 
 export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "audio">;
 
@@ -146,7 +146,7 @@ export type WorkerRequest = (GroupSemanticRequest&{outputPath:string;modelDirect
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
   | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
   | { kind: "ingestReceipts"; projectId: string; receipts: import("../providers").UnclaimedReceipt[] }
-  | { kind: "cancelRender" };
+  | { kind: "cancelRender"; experimentalSpeechRequestId?:string };
 
 export type WorkerResponse = (GroupSemanticResult&{path:string}) | (GroupCutResult&{path?:string}) | ExtraWorkerResponse | ComfyWorkerData | (SpeechAuditionResult&{path:string})
   | { kind: "project"; directory: string; snapshot: Snapshot }

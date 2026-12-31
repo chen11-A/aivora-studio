@@ -86,6 +86,7 @@ function getWorker(): WorkerClient {
     ...process.env, AIVORA_V4_FFMPEG: toolPath("ffmpeg"), AIVORA_V4_FFPROBE: toolPath("ffprobe"),
     AIVORA_V4_COMFY_LEDGER: join(app.getPath("userData"), "comfy-jobs.v1.sqlite"),
     AIVORA_V4_SUBTITLE_FONT: bundledSubtitleFontPath(process.resourcesPath, __dirname),
+    AIVORA_F10_BUNDLED_RUNNER: app.isPackaged ? join(process.resourcesPath,"speech/qwen-local.py") : join(app.getAppPath(),"resources/speech/qwen-local.py"),
   }, {
     onUnexpectedExit: () => {
       localComfyReview = undefined;
@@ -311,6 +312,8 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
         response = await send({ ...request, format, outputPath: join(selected.filePaths[0], `AIVORA-${compatible ? "KDENLIVE" : "OTIO"}-${randomUUID()}`) });
         break;
       }
+      case "generateLipPicture":
+        response=await send({kind:"generateLipPicture",projectId:request.projectId,revision:request.revision,basis:request.basis,outputPath:join(previewRoot,randomUUID())});break;
       case "stageGuide": case "observe": case "portableDelivery": case "continuityReference": case "exportAssetBundle": {
         const titles = { stageGuide: "选择本地 3D 指导片的输出父目录", portableDelivery: "选择多语言交付包的父目录", continuityReference: "选择前镜末帧参照输出父目录", observe: "选择实际观察证据的输出父目录", exportAssetBundle: "选择共享资产包输出父目录" } as const;
         const prefixes = { stageGuide: "AIVORA-3D-guide", portableDelivery: "AIVORA-delivery", continuityReference: "AIVORA-continuity", observe: "AIVORA-observation", exportAssetBundle: "AIVORA-asset-bundle" } as const;
@@ -347,7 +350,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       case "normalizeVfr": case "storySegments": case "approveStorySegments": case "previewOutlineRequest": case "dispatchOutlineChunk": case "cancelOutlineChunk": case "confirmOutlineCandidate": case "finalizeDirectorDraft": case "recordHumanObservation": case "listObservations": case "listSpeechReview": case "suggestSpeechReview":
         response = await send(request); break;
       case "cancelRender":
-        activeCloudController?.abort();
+        if(request.experimentalSpeechRequestId===undefined)activeCloudController?.abort();
         response = await send(request); break;
       default:
         throw new Error("不支持的 v4 操作。");
@@ -367,6 +370,10 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   } else if (response.kind === "closed") {
     activeDirectory = undefined; activeProjectId = undefined; activeRevision = undefined; localComfyReview = undefined; pendingBatchReview = undefined;
     speechAudition.release(); groupCuts.release(); groupSemantics.release(); invalidatePreviews();
+  } else if (response.kind === "lipPicture") {
+    const {path,...rest}=response;
+    const cache=join(previewRoot,randomUUID()+".mp4");await copyFile(path,cache);
+    return {...rest,url:publishPreview(cache,"video/mp4")};
   } else if (response.kind === "continuityReference") {
     const { path, ...rest } = response; const cache = join(previewRoot, randomUUID() + ".png");
     await copyContinuityPreview(path, cache, response.receipt.png);

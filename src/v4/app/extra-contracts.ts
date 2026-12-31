@@ -1,4 +1,4 @@
-import type {LanguagePictureReview} from "../production/language-picture";
+import type {LanguagePictureInput,LanguagePictureReview} from "../production/language-picture";
 import type {ContinuityReceipt,ContinuityStatus} from "./continuity-basis";
 import type {StageGuideManifest,StageGuideRange} from "../stage-export";
 import type {ObservationManifest,ObservationRecord} from "../observations";
@@ -9,6 +9,7 @@ import type {DeliveryBundleManifest} from "../delivery-bundle";
 import type {ReferenceInspection,ContactSheet,AngleConsistencyReport} from "../reference-qc";
 import type {SceneCutDetectionResult} from "../media";
 import type {SpeechAuditionSelection} from "./speech-audition-contract";
+import type {ExperimentalSpeechResult} from "../speech-align/qwen-local";
 import type {LocalForcedAlignmentResult} from "../speech-align";
 import type {GeneratedVoiceCandidate} from "../core";
 import type {SharedAssetBundleManifest} from "./asset-bundle";
@@ -42,7 +43,8 @@ export type ExtraDesktopRequest =
  | ({kind:"dispatchDirectorCandidate";requestId:string;preparationId:string}&Identity)
  | ({kind:"cancelDirectorCandidate";requestId:string;preparationId:string}&Identity)
  | ({kind:"finalizeDirectorDraft";draftId:string}&Identity)
- | ({kind:"portableDelivery";languages:string[];manualPictureReviews?:LanguagePictureReview[]}&Identity)
+ | ({kind:"generateLipPicture";basis:LanguagePictureInput}&Identity)
+ | ({kind:"portableDelivery";languages:string[];manualPictureReviews?:LanguagePictureReview[];reviewedLipTickets?:string[]}&Identity)
  | ({kind:"referenceInspect";requireTransparency:boolean}&Identity)
  | ({kind:"referenceConsistency"}&Identity)
  | ({kind:"referenceSheet";inspectionDigests:string[];requireTransparency:boolean}&Identity)
@@ -50,14 +52,14 @@ export type ExtraDesktopRequest =
  | ({kind:"importAssetBundle"}&Identity)
  | ({kind:"detectShotGroupCuts";assetId:string;shotIds:string[];threshold?:number}&Identity)
  | ({kind:"extractClipWav";assetId:string;sourceInTick:number;sourceOutTick:number;name?:string}&Identity)
- | ({kind:"localSpeechAlign";selection:Exclude<SpeechAuditionSelection,{mode:"evidence"}>}&Identity)
+ | ({kind:"localSpeechAlign";experimentalQwen?:boolean;experimentalSpeechRequestId?:string;selection:Exclude<SpeechAuditionSelection,{mode:"evidence"}>}&Identity)
  | ({kind:"listGeneratedVoices"}&Identity)
  | ({kind:"generateTitleCard";title:string;subtitle?:string;style?:"lower-third"|"center-title";width?:number;height?:number}&Identity);
 export type ExtraWorkerRequest =
- | (Extract<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"portableDelivery"|"referenceSheet"|"continuityReference"|"exportAssetBundle"}>&{outputPath:string})
+ | (Extract<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"generateLipPicture"|"portableDelivery"|"referenceSheet"|"continuityReference"|"exportAssetBundle"}>&{outputPath:string})
  | (Extract<ExtraDesktopRequest,{kind:"inspectVfr"|"importAssetBundle"}>&{sourcePath:string})
  | (Extract<ExtraDesktopRequest,{kind:"continuityOpen"}>&{manifestPath:string})
- | Exclude<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"inspectVfr"|"portableDelivery"|"referenceSheet"|"continuityReference"|"continuityOpen"|"exportAssetBundle"|"importAssetBundle"}>;
+ | Exclude<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"inspectVfr"|"generateLipPicture"|"portableDelivery"|"referenceSheet"|"continuityReference"|"continuityOpen"|"exportAssetBundle"|"importAssetBundle"}>;
 export type GuideSummary=Pick<StageGuideManifest,"basisSha256"|"revision"|"range"|"frameRate"|"width"|"height"|"frameCount"|"durationTick"|"providerVerified"|"files">;
 export type VfrReview={ticket:string;name:string;sha256:string;byteLength:number;sourceFrames:number;variable:boolean;maxGapTick:number;outputFrames:number;outputRate:FrameRate;sourceDurationSeconds:number;audio:boolean};
 export type ExtraBaseResponse =
@@ -79,9 +81,12 @@ export type ExtraBaseResponse =
  | ({kind:"referenceConsistency";reports:AngleConsistencyReport[]}&Identity)
  | ({kind:"assetBundleExported";directory:string;manifest:SharedAssetBundleManifest}&Identity)
  | ({kind:"detectedShotGroupCuts";detection:SceneCutDetectionResult}&Identity)
+ | ({kind:"experimentalSpeechAligned";alignment:ExperimentalSpeechResult}&Identity)
  | ({kind:"localSpeechAligned";alignment:LocalForcedAlignmentResult}&Identity)
  | ({kind:"generatedVoices";candidates:GeneratedVoiceCandidate[]}&Identity);
+export type LipPictureResult=({kind:"lipPicture";ticket:string;shotId:string;language:string;imageId:string;modelRevision:string}&Identity);
 export type ExtraDesktopResponse=ExtraBaseResponse
+ | (LipPictureResult&{url:string})
  | ({kind:"stageGuide";directory:string;guide:GuideSummary;url:string}&Identity)
  | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;url:string}&Identity)
  | ({kind:"referenceSheet";sheet:ContactSheet;url:string}&Identity)
@@ -89,6 +94,7 @@ export type ExtraDesktopResponse=ExtraBaseResponse
  | ({kind:"continuityCheck";referenceId:string;status:"current";url:string}&Identity)
  | ({kind:"continuityOpen";status:"current"|"historical";referenceId:string;directory:string;receipt:ContinuityReceipt;url:string}&Identity);
 export type ExtraWorkerResponse=ExtraBaseResponse
+ | (LipPictureResult&{path:string})
  | ({kind:"stageGuide";directory:string;guide:GuideSummary;path:string}&Identity)
  | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;path:string}&Identity)
  | ({kind:"referenceSheet";sheet:ContactSheet;path:string}&Identity)

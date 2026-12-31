@@ -50,7 +50,7 @@ const extras = new WorkerExtras();
 const localPreviews = new LocalPreviewJobs();
 const frameCache = new ExactFramePreviewCache();
 const comfy = new WorkerComfy(process.env.AIVORA_V4_COMFY_LEDGER ?? "");
-let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff" | "extra"; controller: AbortController } | undefined;
+let activeRender: { kind: "frame" | "preview" | "export" | "animatic" | "handoff" | "extra"; controller: AbortController; experimentalSpeechRequestId?:string } | undefined;
 let lastDataVersion = -1;
 
 function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAsset[]): void {
@@ -387,8 +387,8 @@ async function animatic(request: Extract<WorkerRequest, { kind: "animatic" }>): 
 
 const cancellableExtras = new Set([
   "stageGuide", "observe", "continuityReference", "continuityCheck", "continuityOpen",
-  "inspectVfr", "normalizeVfr", "portableDelivery", "referenceInspect", "referenceConsistency",
-  "referenceSheet", "detectShotGroupCuts", "dispatchOutlineChunk", "dispatchDirectorCandidate", "finalizeDirectorDraft",
+  "inspectVfr", "normalizeVfr", "generateLipPicture", "portableDelivery", "referenceInspect", "referenceConsistency",
+  "referenceSheet", "detectShotGroupCuts", "localSpeechAlign", "dispatchOutlineChunk", "dispatchDirectorCandidate", "finalizeDirectorDraft",
 ]);
 const nonMutatingExtras = new Set([
   "stageGuide", "observe", "continuityReference", "continuityCheck", "continuityOpen",
@@ -404,7 +404,7 @@ async function runExtra(request: ExtraWorkerRequest): Promise<WorkerResponse> {
     else throw new Error("正在渲染或处理媒体，请先完成或取消。");
   }
   const controller = new AbortController();
-  const job = { kind: "extra" as const, controller };
+  const job = { kind: "extra" as const, controller, experimentalSpeechRequestId:request.kind==="localSpeechAlign"&&request.experimentalQwen===true?request.experimentalSpeechRequestId:undefined };
   activeRender = job;
   try { return await extras.execute(request, { ...context, signal: controller.signal }); }
   finally { if (activeRender === job) activeRender = undefined; }
@@ -423,7 +423,7 @@ port.on("message", ({ data }: { data: WorkerEnvelope | { id: string; operator: O
   } else {
     const { request } = data;
     if (request.kind === "cancelRender") {
-      stopRender();
+      if(request.experimentalSpeechRequestId===undefined||activeRender?.experimentalSpeechRequestId===request.experimentalSpeechRequestId)stopRender();
       result = Promise.resolve({ kind: "cancelled" });
     } else if (isLocalPreviewRequest(request)) {
       result = localPreviews.dispatch(request, current, tools);
