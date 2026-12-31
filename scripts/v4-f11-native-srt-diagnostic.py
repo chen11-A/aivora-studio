@@ -616,32 +616,88 @@ def edit_english_first():
         click(action)
         wait("actual visible Subtitle editor controls",editor_visible,timeout=25)
     screenshot("actual-subtitle-dock-visible")
-    # Select actual Project Monitor, then its documented Go to Project Start action.
-    monitor=wait("actual Project Monitor page tab",lambda:unique(app(),lambda n:n.getRoleName()=="page tab" and label(n)=="project monitor"))
-    click(monitor)
+    # A real timeline has two very short cues in the selected EN track.
+    # Run 52932779416 showed the whole 64-frame project at <30px, with
+    # the active language combo F11-en-US. Use actual native Fit Zoom to
+    # Project, derive its frame-to-screen map from visible ruler labels,
+    # and independently verify the exact QML clicked-event log before
+    # permitting any edit. No repeated dock navigation.
+    zoom=wait("actual Fit Zoom to Project button",lambda:unique(app(),lambda n:
+        n.getRoleName()=="push button" and label(n)=="fit zoom to project" and state(n,pyatspi.STATE_ENABLED)))
+    actual_activation(zoom,"fit zoom to project")
+
+    def rect(n):
+        r=n.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        return [r.x,r.y,r.width,r.height]
+    def frame_tick(t):
+        h,m,s,f=map(int,t.split(":"))
+        return (h*3600+m*60+s)*30+f if f<30 else None
+    def fitted_geometry():
+        # The official AppImage Ruler.qml anchors labels at the parent
+        # tick x=round(realPos*scale) and the clip at startFrame*scale.
+        # Require at least three distinct, same-row ticks including zero.
+        groups={}
+        for node in visible(app(),lambda n:n.getRoleName()=="label" and re.fullmatch(r"\d\d:\d\d:\d\d:\d\d", n.name or "")):
+            f=frame_tick(node.name)
+            r=rect(node)
+            if f is None or not (0<=f<=64 and min(r[2:])>0 and r[0]>=0 and r[1]>=0):continue
+            groups.setdefault(r[1],[]).append((f,r))
+        active=visible(app(),lambda n:n.getRoleName()=="combo box" and (n.name or "").strip()==ENTRY["en-US"])
+        candidates=[]
+        for yy,rows in groups.items():
+            ticks={f:r for f,r in rows}
+            if len(rows)!=len(ticks) or len(ticks)<3 or 0 not in ticks:continue
+            zero=ticks[0][0]
+            far=max(ticks)
+            scale=(ticks[far][0]-zero)/far
+            if not(6<=scale<=40 and far>=30):continue
+            if max(abs(r[0]-(zero+f*scale)) for f,r in ticks.items())>2.5:continue
+            # The first and second subtitle are [59,61) and [61,63).
+            # Their confirmed track combo is directly above video track,
+            # vertically inside the subtitle lane. Choose the combo
+            # near these real ruler ticks only (not another hidden combo).
+            combos=[rect(n) for n in active]
+            combos=[r for r in combos if r[0]+r[2]<=zero+4 and 5<=r[1]-yy<=110 and r[2]>0 and r[3]>0]
+            if len(combos)!=1:continue
+            combo=combos[0]
+            center=(round(zero+60*scale),combo[1]+combo[3]//2)
+            if not (0<center[0]<1540 and 0<center[1]<940):continue
+            candidates.append({"ticks":ticks,"zero":zero,"scale":scale,"combo":combo,"click_at":center})
+        return candidates[0] if len(candidates)==1 else None
+    geom=wait("actual fitted timeline ruler and active EN subtitle lane",fitted_geometry,timeout=25)
+    # Prefer independently exposed exact caption bounds if available, and
+    # require the planned click is interior. If the QML text interface is
+    # inaccessible, the measured real ruler + active lane still limits
+    # the click and the native QML receipt gates all edit operations.
+    fields={}
+    for expected in TEXTS["en-US"]:
+        fields[expected]=[rect(n) for n in visible(app(),lambda n:
+            n.getRoleName() in ("text","entry") and read_text(n)==expected)]
+    cx,cy=geom["click_at"]
+    exact=[r for r in fields["EN-A"] if r[0]<=cx<r[0]+r[2] and r[1]<=cy<r[1]+r[3]]
+    if fields["EN-A"]:
+        require(len(exact)==1,"Accessible exact EN-A bounds do not corroborate the fitted click: "+str(fields))
+    require(not any(r[0]<=cx<r[0]+r[2] and r[1]<=cy<r[1]+r[3] for r in fields["EN-B"]),
+            "Fitted click overlaps second cue")
+    geom["exposed_text_fields"]=fields
+    (evidence/"fitted-native-timeline-target.json").write_text(json.dumps(geom,indent=2))
+    screenshot("fitted-native-timeline-before-click")
+    gui_log=evidence/"initial-gui.log"
+    before=gui_log.stat().st_size
     require(project.stem in command("xdotool","getwindowfocus","getwindowname").decode(errors="replace").casefold(),
-            "Correct project window must have focus")
-    menu=wait("actual Monitor menu",lambda:unique(app(),lambda n:n.getRoleName()=="menu item" and label(n)=="monitor"))
-    click(menu)
-    goto=wait("actual Go To submenu",lambda:unique(app(),lambda n:n.getRoleName() in ("menu item","menu") and label(n)=="go to"))
-    click(goto)
-    start=wait("official Go to Project Start",lambda:unique(app(),lambda n:n.getRoleName()=="menu item" and label(n)=="go to project start" and state(n,pyatspi.STATE_ENABLED)))
-    click(start)
-    require(project.stem in command("xdotool","getwindowfocus","getwindowname").decode(errors="replace").casefold(),
-            "Correct project window must remain focused after Go to Project Start")
-    wait("actual Subtitle editor remains visible after project start",editor_visible,timeout=20)
-    # Source SubtitleEdit::goToNext invokes a real monitor seek and
-    # selects the next subtitle. Actual accessibility action avoids the
-    # clipped geometry which sent the earlier pointer to Openbox.
-    # If actual unique selected text is the second cue, previous is a
-    # deterministic real operation. If no cue selected, next after Home.
-    target=selected_editor("EN-A")
-    if target is None:
-        previous=selected_editor("EN-B")
-        nav="go to previous subtitle" if previous is not None else "go to next subtitle"
-        actual_activation(wait("actual native "+nav,lambda:described_button(nav),timeout=25),nav)
-        screenshot("after-native-navigation-action")
-        target=wait("selected exact first EN cue text",lambda:selected_editor("EN-A"),timeout=30)
+            "Correct project focus required before timeline click")
+    command("xdotool","mousemove",cx,cy,"click","1")
+    # The exact official AppImage SubTitle.qml logs this in onPressed.
+    # A click on blank lane or wrong cue must never trigger an edit.
+    def exact_native_click():
+        observed=gui_log.read_bytes()[before:].decode(errors="replace")
+        clicks=re.findall(r"ENTERED ITEM CLICKED:\s*(.*?)\s+ID:\s*(\d+)\s*START FRAME:\s*(\d+)",observed)
+        if clicks:
+            (evidence/"native-timeline-click-receipt.json").write_text(json.dumps({"observed":clicks},indent=2))
+            return len(clicks)==1 and clicks[0][0]=="EN-A" and int(clicks[0][2])==59
+        return False
+    wait("native exact EN-A frame 59 timeline selection receipt",exact_native_click,timeout=20)
+    target=wait("selected exact first EN cue text after actual timeline selection",lambda:selected_editor("EN-A"),timeout=25)
     require(selected_editor("EN-B") is None,"Multiple cue editor texts visible; refuse ambiguous edit")
     # EN-A was independently exported from the active EN entry at [59,61).
     # The unique editable exact EN-A text identifies the cue, even if the
