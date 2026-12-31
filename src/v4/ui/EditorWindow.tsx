@@ -1,6 +1,7 @@
 import {useState} from "react";
 import type {RevisionEdit,Snapshot} from "../app/contracts";
 import {currentDirectorProposal} from "../film";
+import {JoinWindow} from "./JoinWindow";
 import {assertWindowSourceAllowed,originalSpan,replaceWindow,solveSourceWindow,ticksPerFrame,type VideoRenderSpan,type WindowEdit} from "../timeline";
 
 interface Props{
@@ -12,9 +13,19 @@ interface Props{
 }
 function integer(raw:string|undefined){return raw?.trim()?Number(raw):NaN;}
 
+export function EditorWindow(props:Props){
+  const {snapshot,span,disabled,edit}=props;
+  const shotId=span.shotId;
+  const pair=snapshot.timeline.tracks.find(t=>t.kind==="video")?.clips.filter(c=>c.shotId===shotId);
+  return <>
+    {shotId&&pair?.length===2&&<JoinWindow snapshot={snapshot} shotId={shotId} pair={pair} disabled={disabled} edit={edit}/>}
+    <SingleWindow {...props}/>
+  </>;
+}
+
 /** A proposal lives only on this revision. Nothing is submitted until the author
  * confirms the exact windows. Main recomputes, verifies and journals it as one operation. */
-export function EditorWindow({snapshot,span,frame,disabled,edit}:Props){
+function SingleWindow({snapshot,span,frame,disabled,edit}:Props){
   const {production,timeline,assets}=snapshot;
   const step=ticksPerFrame(timeline.frameRate);
   const prior=production.takes.find(t=>t.id===span.takeId);

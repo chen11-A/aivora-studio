@@ -22,6 +22,8 @@ export interface WindowRequest {
   cut?: { at: number; skip: number; continuityReviewed: true };
 }
 export interface WindowEdit extends Omit<WindowRequest,"length"|"available"> {
+  /** A separate, explicit whole-shot decision. Recomputed from both placements at commit/redo. */
+  join?: { firstId:string; secondId:string; basis:string; reviewed:true; rebindStill?:true };
   clipId: string;
   priorTakeId: string;
   priorSha256: string;

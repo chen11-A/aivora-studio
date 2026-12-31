@@ -1,4 +1,4 @@
-import {compileTimeline,type TimelineClip,type TimelineDocument} from "./document";
+import {compileTimeline,type RenderPlan,type TimelineClip,type TimelineDocument} from "./document";
 import {isRetimed} from "./retime";
 import {ticksPerFrame,audioSampleAtOrAfterTick} from "./time";
 import {firstNativeSample,originalSpan,solveSourceWindow,type WindowEdit} from "./window";
@@ -68,6 +68,7 @@ export function replaceWindow(original:TimelineDocument,prior:Pick<Take,"id"|"as
   if(edit.sourceApproved!==true||!(edit.contact==="none"&&!edit.attempt||edit.contact==="reviewed"&&edit.attempt))
     throw Error("请先核对授权、有效区间和同一次动作。");
   const before=compileTimeline(original),step=ticksPerFrame(before.frameRate);
+  if(edit.join!==undefined)return replacePair(original,before,take,assets,edit);
   if(isRetimed(clip.retime)||before.transitions.some(t=>t.leftClipId===clip.id||t.rightClipId===clip.id))
     throw Error("局部换画要求原速且不含相邻叠化，原剪辑保留。");
   const total=(clip.sourceOutTick-clip.sourceInTick)/step;
@@ -110,5 +111,46 @@ export function replaceWindow(original:TimelineDocument,prior:Pick<Take,"id"|"as
   const after=compileTimeline(changed);
   if(after.totalTicks!==before.totalTicks||after.totalAudioSamples48k!==before.totalAudioSamples48k)
     throw Error("剪辑点或声音长度发生变化，已停止采用。");
+  return changed;
+}
+
+/** Joining is allowed only for one original placement with an unbroken native audio clock. */
+function replacePair(original:TimelineDocument,before:RenderPlan,take:Take,assets:readonly Asset[],edit:WindowEdit){
+  const pair=before.videoSpans.filter(s=>(s.shotId??s.clipId)===take.shotId);
+  const [a,b]=pair,join=edit.join;
+  if(!a||!b||pair.length!==2||join?.reviewed!==true||a.clipId!==join.firstId||b.clipId!==join.secondId||
+    a.timelineEndTick!==b.timelineStartTick||(a.originClipId??a.clipId)!==(b.originClipId??b.clipId))
+    throw Error("须为同一镜头同一放置的两个相邻片段。");
+  if(pair.some(s=>isRetimed(s.retime)||before.transitions.some(t=>t.leftClipId===s.clipId||t.rightClipId===s.clipId)))
+    throw Error("合并换画不支持变速、定格或相邻叠化。");
+  const left=originalSpan(a),right=originalSpan(b);
+  const sound=assets.find(v=>v.id===left.assetId);
+  const firstSample=firstNativeSample(a);
+  if(!left.takeId||left.takeId!==right.takeId||left.assetId!==right.assetId||left.sourceOutTick!==right.sourceInTick||
+    !sound||sound.kind!=="video"||!sound.sha256||!sound.durationTick||right.sourceOutTick>sound.durationTick||
+    !a.nativeAudio?.gain||a.nativeAudio.gain!==b.nativeAudio?.gain||a.nativeAudio.participation!==b.nativeAudio.participation||
+    firstNativeSample(b)!==firstSample+audioSampleAtOrAfterTick(b.timelineStartTick)-audioSampleAtOrAfterTick(a.timelineStartTick)||
+    pair.some(s=>s.lockedSource&&(s.lockedSource.sha256!==sound.sha256||
+      s.lockedSource.originalStartTick+s.sourceInTick-s.lockedSource.pictureInTick!==s.timelineStartTick)))
+    throw Error("原声来源、位置、采样或混音设置不连续，保留原剪辑。");
+  const length=a.outputFrames+b.outputFrames,step=ticksPerFrame(before.frameRate);
+  if(edit.targetStart!==0||edit.targetEnd!==length||edit.cut!==undefined||edit.contact!=="reviewed"||
+    edit.attempt?.first!==edit.sourceStart||edit.attempt.end!==edit.sourceStart+length)
+    throw Error("合并须整镜采用同一条原速连续源窗，不可内切。");
+  const solution=solveSourceWindow({...edit,length,available:Math.floor((take.sourceOutTick-take.sourceInTick)/step)});
+  if(!solution.ok)throw Error(solution.reason);
+  if(!Number.isSafeInteger(edit.sourceStart)||edit.sourceStart<solution.min||edit.sourceStart>solution.max)
+    throw Error("整镜候选源窗不足。");
+  const sourceInTick=take.sourceInTick+edit.sourceStart*step;
+  const changed={...original,tracks:original.tracks.map(track=>track.kind!=="video"?track:{...track,
+    clips:track.clips.filter(c=>c.id!==b.clipId).map(c=>c.id!==a.clipId?c:{
+      ...c,shotId:take.shotId,takeId:take.id,assetId:take.assetId,sourceInTick,sourceOutTick:sourceInTick+length*step,
+      lockedSource:{assetId:left.assetId,takeId:left.takeId!,sha256:sound.sha256!,
+        sourceInTick:left.sourceInTick,sourceOutTick:right.sourceOutTick,pictureInTick:sourceInTick,
+        originalStartTick:a.timelineStartTick,firstSample},
+    })})};
+  const after=compileTimeline(changed);
+  if(before.totalTicks!==after.totalTicks||before.totalAudioSamples48k!==after.totalAudioSamples48k)
+    throw Error("合并会改变剪点或声音长度，已停止采用。");
   return changed;
 }

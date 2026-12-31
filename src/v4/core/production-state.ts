@@ -3,6 +3,8 @@ import { assertWindowSourceAllowed,validateRegisteredWindows,compileTimeline,typ
 import { stageGuideBasis } from "../stage-export";
 import { assertPlannedStageRangeCurrent } from "../stage/planning";
 import { prepareGuidedAdoption,prepareFixedWindowAdoption } from "../production/guided-adoption";
+import { prepareJoinWindow } from "../production/join-window";
+import { compileOverlay, overlayTimelineBasis } from "../overlay/domain";
 import { byId } from "../film/validation";
 import { validateSubtitleDocument } from "../subtitles";
 import { canonicalJson, detached } from "./json";
@@ -411,9 +413,22 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
           const prior=p.takes.find(item=>item.id===selection?.takeId);
           if(!prior||prior.id===take.id||prior.shotId!==take.shotId||prior.staleReason||prior.scriptRevision!==take.scriptRevision||
             prior.outlineId!==take.outlineId||prior.proposalId!==take.proposalId)throw Error("固定窗口需要同一当前镜头已采用的真实候选。");
-          if(p.episodeOverlays?.some(item=>item.episodeId===p.activeEpisodeId&&item.document.clips.length))throw Error("当前分集有绑定主画面的叠加轨，请先明确处理叠加依据，不自动改写。");
+          const join=command.windowEdit?.join;
+          const overlay=p.episodeOverlays?.find(item=>item.episodeId===p.activeEpisodeId&&item.document.clips.length);
+          if(join!==undefined){
+            if(command.createTake||command.timeline!==undefined)throw Error("整镜合并只能使用已登记候选，不能另附剪辑。");
+            const decision=prepareJoinWindow(content as unknown as ProjectContent<TimelineDocument>,take.shotId,take.id,command.windowEdit!.sourceStart);
+            if(canonicalJson(decision)!==canonicalJson(command.windowEdit))throw Error("合并依据或 V2 复核已变化，请重新确认。");
+          }else if(overlay)throw Error("当前分集有绑定主画面的叠加轨，请先明确处理叠加依据，不自动改写。");
           if(command.windowEdit)assertWindowSourceAllowed(content.film.revisionCards,take,content.assets,p.takes);
           prepared=prepareFixedWindowAdoption(timeline,record?.document,prior,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true,command.windowEdit);
+          if(overlay&&join?.rebindStill){
+            const next=compileTimeline(detached(prepared.timeline));
+            const before=compileOverlay(overlay.document,compileTimeline(timeline));
+            const after=compileOverlay(overlay.document,next);
+            if(canonicalJson(before.clips)!==canonicalJson(after.clips))throw Error("V2 位置或时钟变化，已停止合并。");
+            overlay.timelineBasis=overlayTimelineBasis(next);
+          }
         }else prepared=prepareGuidedAdoption(timeline,record?.document,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);
         if(command.timeline!==undefined&&canonicalJson(command.timeline)!==canonicalJson(prepared.timeline))throw Error("固定窗口或控制回片不能附带其它剪辑修改。");
         content.timeline=detached(prepared.timeline) as unknown as T;
