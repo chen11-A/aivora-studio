@@ -191,7 +191,7 @@ export async function reviewDesktopVision(
     amount = zero ? 0 : quote!.maxMicrosUsd;
     const reason = paid && store.getPolicy().grantOnlyMode ? "仅赠金已启用，当前账户无法证明仅扣赠金，禁止派发。" :
       !paid && !proof ? "此账户缺独立、有效的资金证明。" :
-      paid && usage.heldMicrosUsd > 0 ? "同一结算范围仍有未核销的预占，请先核对原单。" :
+      paid && store.ledger.pendingForApproval(scope.billingScope,account.scope.provider).held > 0 ? "同一结算范围仍有未核销的预占，请先核对原单。" :
       account.fundingTier === "tier2_isolated_grant" &&
         usage.heldMicrosUsd + usage.settledMicrosUsd + amount > account.grantCeilingMicrosUsd ? "隔离赠金额度不足。" : undefined;
     expiresAt = Math.min(expiresAt, ticket.issuedAt + 120_000, proof?.expiresAt ?? Infinity, quote?.expiresAt ?? Infinity);

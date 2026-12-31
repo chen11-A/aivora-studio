@@ -91,6 +91,7 @@ export function isRouteDispatchReady(
 
 export type ProviderSettingsView = {
   secureStorage: boolean;
+  ledgerTotals?: { heldMicrosUsd: number; settledMicrosUsd: number };
   accounts: AccountView[];
   routes: RouteView[];
   canDispatch: boolean;

@@ -7,10 +7,10 @@ import { shotStudio } from "../stage/studio";
 import { eventPrompt } from "../film/events";
 import { activeRevisionCards } from "../film/feedback";
 import { continuityBasis, displayEndpoint } from "../app/continuity-basis";
-import type { MediaTools, ResolveMedia } from "../media";
-import { publishNew, runMedia } from "../media/process";
+import { probeMedia, type MediaTools, type ResolveMedia } from "../media";
+import { LOCAL_INPUT_OPTIONS, publishNew, runMedia } from "../media/process";
 import { readOmniReference, type ModelCapability, type OmniMode, type OmniReference } from "../providers";
-import { frameToTick, ticksToSeconds, type FrameRate, type TimelineDocument } from "../timeline";
+import { frameToTick, sourceFrameAtTick, ticksToSeconds, type FrameRate, type TimelineDocument } from "../timeline";
 import type { ShotTake } from "./types";
 
 export type FailureCategory = "technical" | "semantic" | "consistency" | "seam" | "audio";
@@ -94,22 +94,27 @@ export async function extractExactFrameReference(
   signal?: AbortSignal,
 ): Promise<OmniReference> {
   if (frameToTick(1, frameRate) <= 0) throw Error("帧率无效。");
-  const clampedTick = Math.max(0, atTick);
-  const timestampSec = Math.max(0, ticksToSeconds(clampedTick));
+  // Match previewFrame's CFR hold. Seeking to a timeline sample between two
+  // source timestamps would skip the displayed frame, even at the end of a clip.
+  const { video } = await probeMedia(videoPath, tools, signal);
+  if (!video) throw Error("承接参照缺少可验证的视频流。");
+  const index = sourceFrameAtTick(atTick, video.frameRate);
+  if (index >= video.frameCount) throw Error("承接参照源帧越界。");
   await publishNew(outputPath, ".png", signal, async (tempPath) => {
     await runMedia(tools.ffmpegPath, [
       "-hide_banner",
       "-nostdin",
       "-v",
       "error",
-      "-ss",
-      timestampSec.toFixed(6),
+      ...LOCAL_INPUT_OPTIONS,
       "-i",
       videoPath,
+      "-map",
+      `0:${video.streamIndex}`,
       "-frames:v",
       "1",
       "-vf",
-      "setsar=1,format=rgb24",
+      `trim=start_frame=${index}:end_frame=${index + 1},setpts=PTS-STARTPTS,setsar=1,format=rgb24`,
       "-f",
       "image2",
       tempPath,

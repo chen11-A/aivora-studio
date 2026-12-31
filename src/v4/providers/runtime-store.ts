@@ -303,6 +303,11 @@ export class RuntimeStore {
     if (!account || account.scope.credentialRevision !== request.scope.credentialRevision) {
       throw new Error("供应商账户不存在或密钥修订已变化，禁止派发。");
     }
+    if (account.scope.provider !== (request.scope.provider ?? "google") ||
+        account.scope.billingScope !== request.scope.billingScope ||
+        account.scope.remoteProjectId !== request.scope.remoteProjectId) {
+      throw new Error("供应商、结算范围或项目已变化，请重新核对。");
+    }
     if (account.cooldownUntilMs > now) {
       throw new Error(account.lastRateLimitReason ?? "账户处于 429 限流冷却期，禁止盲目重试或切换更贵模型。");
     }
@@ -373,6 +378,7 @@ export class RuntimeStore {
       approval: { requestId: request.id, maxMicrosUsd: quote.maxMicrosUsd, expiresAt: quote.expiresAt },
       credit: markPaidApproval({
         requestId: request.id,
+        paidProvider: account.scope.provider,
         billingScope: request.scope.billingScope,
         proofId: `tier3-single-override:${account.scope.accountId}:${request.id}`,
         availableMicrosUsd: quote.maxMicrosUsd,

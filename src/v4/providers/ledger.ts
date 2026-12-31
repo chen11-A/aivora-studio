@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {isOperatorPromoEvidence} from "./operator-promo";
 import { canonicalJson } from "../core/json";
-import { isUntrustedPayment, validMoney, type FundingEvidence, type PreparedRequest } from "./contracts";
+import { isUntrustedPayment, validMoney, type FundingEvidence, type PreparedRequest, type ProviderName } from "./contracts";
 
 export type DispatchState = "submitting" | "candidate" | "stale" | "uncertain";
 export interface DispatchRecord {
@@ -98,7 +98,7 @@ export class DispatchLedger {
     try {
       if(!this.db.prepare("PRAGMA table_info(provider_dispatch)").all().some(column=>column.name==="validated_payload_sha256"))
         this.db.exec("ALTER TABLE provider_dispatch ADD COLUMN validated_payload_sha256 TEXT");
-      for(const name of ["funding_kind","operator_attestation_json"])if(!this.db.prepare("PRAGMA table_info(provider_dispatch)").all().some(c=>c.name===name))
+      for(const name of ["funding_kind","operator_attestation_json","paid_provider"])if(!this.db.prepare("PRAGMA table_info(provider_dispatch)").all().some(c=>c.name===name))
         this.db.exec("ALTER TABLE provider_dispatch ADD COLUMN "+name+" TEXT");
       this.db.prepare("INSERT OR IGNORE INTO provider_ledger_identity(singleton,identity) VALUES(1,?)").run(randomUUID());
       this.db.exec("COMMIT");
@@ -117,21 +117,49 @@ export class DispatchLedger {
     return this.db.prepare("SELECT * FROM provider_dispatch WHERE request_id = ?").get(requestId) as unknown as DispatchRecord | undefined;
   }
   scopeUsage(billingScope: string): { heldMicrosUsd: number; settledMicrosUsd: number } {
+    return this.usage("scope",billingScope);
+  }
+  /** A display subtotal is never proof of available funds. */
+  displayUsage(accountId?: string) {
+    return this.usage(accountId === undefined ? "all" : "account", accountId ?? "");
+  }
+  private usage(group: "all"|"scope"|"account", value:string) {
+    const predicate = group==="scope" ? "d.billing_scope=?" : group==="account" ? "d.account_id=?" : "1=1";
     const row = this.db.prepare(`
       SELECT
         COALESCE(SUM(CASE WHEN s.request_id IS NULL THEN d.bound_micros_usd ELSE 0 END), 0) AS held,
         COALESCE(SUM(COALESCE(s.actual_micros_usd, 0)), 0) AS settled
       FROM provider_dispatch d
       LEFT JOIN provider_settlement s ON d.request_id = s.request_id
-      WHERE d.billing_scope = ?
-    `).get(billingScope) as { held: number; settled: number };
+      WHERE ${predicate}
+    `).get(...(group==="all" ? [] : [value])) as { held: number; settled: number };
     return { heldMicrosUsd: row.held, settledMicrosUsd: row.settled };
+  }
+  /**
+   * "unverified" is a placeholder shared by unrelated vendors. Keep the full
+   * accounting hold visible. Only a finished, receipted paid request from a
+   * known different provider is unrelated to a new single-request approval.
+   * In-flight, uncertain, legacy and explicitly shared pools stay blocked.
+   */
+  pendingForApproval(billingScope: string, paidProvider?: ProviderName) {
+    const vendor = billingScope === "unverified" ? paidProvider ?? null : null;
+    return this.db.prepare(`
+      SELECT COUNT(*) AS pending, COALESCE(SUM(d.bound_micros_usd),0) AS held
+      FROM provider_dispatch d LEFT JOIN provider_settlement s ON d.request_id=s.request_id
+      WHERE d.billing_scope=? AND s.request_id IS NULL
+        AND NOT COALESCE((
+          d.funding_kind='explicit-paid-once' AND d.state='candidate' AND length(trim(d.response_id))>0
+          AND d.paid_provider IN ('google','openai','volcengine') AND d.paid_provider<>?
+        ),0)
+    `).get(billingScope,vendor) as { held:number;pending:number };
   }
   /** Reserve and durably mark possible submission before making the external call.
    * A crash after this commit never permits automatic retry, even if the call
    * had not yet left this process.
    */
   reserve(request: PreparedRequest, proof: FundingEvidence): void {
+    const vendor = proof.funding === "explicit-paid-once" ? proof.paidProvider : undefined;
+    if (vendor && vendor !== (request.scope.provider ?? "google")) throw Error("本笔授权的供应商已变化。");
     if (isUntrustedPayment(proof) || (proof.funding==="operator-verified-openai-promo-only"&&!isOperatorPromoEvidence(proof,request))||
         (request.scope.operatorPromoOnly===true&&proof.funding!=="operator-verified-openai-promo-only")||
         proof.requestId !== request.id || proof.billingScope !== request.scope.billingScope ||
@@ -139,14 +167,14 @@ export class DispatchLedger {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (this.find(request.id)) throw new Error("该请求已保留或提交，禁止重复请求。");
-      const row = this.db.prepare("SELECT COUNT(*) AS pending, COALESCE(SUM(d.bound_micros_usd),0) AS held FROM provider_dispatch d LEFT JOIN provider_settlement s ON d.request_id=s.request_id WHERE d.billing_scope = ? AND s.request_id IS NULL").get(proof.billingScope) as { held: number;pending:number };
+      const row = this.pendingForApproval(proof.billingScope,vendor);
       if(proof.funding==="operator-verified-openai-promo-only"&&row.pending)throw Error("此独立操作员组织已有未核销请求，不允许开始单次核证。");
       if (!validMoney(row.held) || proof.boundMicrosUsd > proof.availableMicrosUsd - row.held) throw new Error("该结算范围的赠金额度不足或仍有未核销请求。");
       this.db.prepare(`INSERT INTO provider_dispatch
-        (request_id,billing_scope,account_id,model,model_version,target_revision,proof_id,bound_micros_usd,funding_kind,operator_attestation_json,state)
-        VALUES (?,?,?,?,?,?,?,?,?,?, 'submitting')`).run(request.id, request.scope.billingScope, request.scope.accountId,
+        (request_id,billing_scope,account_id,model,model_version,target_revision,proof_id,bound_micros_usd,funding_kind,operator_attestation_json,paid_provider,state)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?, 'submitting')`).run(request.id, request.scope.billingScope, request.scope.accountId,
         request.scope.model, request.scope.modelVersion, request.target.revision, proof.proofId, proof.boundMicrosUsd, proof.funding,
-        proof.funding === "operator-verified-openai-promo-only" ? canonicalJson(proof.signed) : null);
+        proof.funding === "operator-verified-openai-promo-only" ? canonicalJson(proof.signed) : null, vendor ?? null);
       if (request.task === "video") {
         const parsedBody = (() => { try { return JSON.parse(request.body) as Record<string, unknown>; } catch { return {}; } })();
         this.db.prepare("INSERT INTO provider_video_receipt (request_id,scope_json,target_json,expected_json) VALUES (?,?,?,?)")

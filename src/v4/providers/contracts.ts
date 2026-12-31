@@ -74,6 +74,8 @@ export interface CreditEvidence {
   readonly expiresAt: number;
   // Paid evidence is minted by the main-process budget gate, never inferred from a balance.
   readonly funding: "provider-enforced-credits-only" | "explicit-paid-once";
+  /** Set by the local account check for this single paid approval. */
+  readonly paidProvider?: ProviderName;
 }
 const paidEvidence = new WeakSet<CreditEvidence>();
 export function markPaidApproval(proof:CreditEvidence) {

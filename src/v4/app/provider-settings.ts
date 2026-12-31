@@ -174,7 +174,8 @@ export class ProviderSettingsStore {
     const store = this.runtime!;
     const policy = store.getPolicy();
     const accounts: AccountView[] = store.listAccounts().map((acc) => {
-      const usage = store.ledger.scopeUsage(acc.scope.billingScope);
+      const usage = acc.fundingTier === "tier3_unverified" ? store.ledger.displayUsage(acc.scope.accountId) :
+        store.ledger.scopeUsage(acc.scope.billingScope);
       const proof = store.verifiedFunding(acc, Date.now());
       return {
         scope: acc.scope,
@@ -197,6 +198,7 @@ export class ProviderSettingsStore {
       secureStorage: this.isSecure(),
       accounts,
       routes,
+      ledgerTotals: store.ledger.displayUsage(),
       canDispatch,
       grantOnlyMode: policy.grantOnlyMode,
       autonomyTier: policy.autonomyTier,

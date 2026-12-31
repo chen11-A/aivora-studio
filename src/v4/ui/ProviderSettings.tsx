@@ -59,10 +59,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
     }).catch((error) => setStatus(String(error)));
   }, []);
 
-  const totalSpentMicros = (state?.accounts ?? []).reduce(
-    (sum, acc) => sum + (acc.heldMicrosUsd ?? 0) + (acc.settledMicrosUsd ?? 0),
-    0,
-  );
+  const totals = state?.ledgerTotals;
   const grantOnly = state?.grantOnlyMode !== false;
 
   return (
@@ -98,12 +95,13 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
                 onChange={(e) => void request({ kind: "setRuntimePolicy", grantOnlyMode: e.target.checked })}
               />
               <span>
-                强制赠金-only 零付费护栏（累计已预扣/结算 <strong className="num">${(totalSpentMicros / 1_000_000).toFixed(4)}</strong>）
+                强制仅用赠金
               </span>
             </label>
           )}
         </div>
 
+        {totals && <p className="hint">本机账本共预留 ${(totals.heldMicrosUsd / 1e6).toFixed(4)}，已核销 ${(totals.settledMicrosUsd / 1e6).toFixed(4)}。预留按费用上限记录，实际扣款以服务商账单为准。</p>}
         <div className="welcome-grid">
           <label className="field">
             服务商
@@ -186,7 +184,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
               </div>
               <p className="hint">
                 {account.checkedAt ? `${account.models.length} 个目录模型 · 仅已列出，未验证生成权限` : "未查询目录"}
-                {" · "}已用 <span className="num">${(accSpent / 1_000_000).toFixed(4)}</span>
+                {" · "}{account.fundingTier === "tier3_unverified" ? "本账户" : "本结算范围"}预留与已核销合计 <span className="num">${(accSpent / 1_000_000).toFixed(4)}</span>
               </p>
               <label className="field">
                 隔离赠金本机上限（美元，仅作限制）
