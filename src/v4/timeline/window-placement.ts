@@ -135,7 +135,7 @@ function replacePair(original:TimelineDocument,before:RenderPlan,take:Take,asset
     throw Error("原声来源、位置、采样或混音设置不连续，保留原剪辑。");
   const length=a.outputFrames+b.outputFrames,step=ticksPerFrame(before.frameRate);
   if(edit.targetStart!==0||edit.targetEnd!==length||edit.cut!==undefined||edit.contact!=="reviewed"||
-    edit.attempt?.first!==edit.sourceStart||edit.attempt.end!==edit.sourceStart+length)
+    !edit.attempt||edit.attempt.first<edit.sourceStart||edit.attempt.end>edit.sourceStart+length)
     throw Error("合并须整镜采用同一条原速连续源窗，不可内切。");
   const solution=solveSourceWindow({...edit,length,available:Math.floor((take.sourceOutTick-take.sourceInTick)/step)});
   if(!solution.ok)throw Error(solution.reason);

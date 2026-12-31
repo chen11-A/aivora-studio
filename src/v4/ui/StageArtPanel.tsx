@@ -1,3 +1,4 @@
+import { adjacentArtCuts, artContinuity } from "../stage/art-continuity";
 import { useState } from "react";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
 import { currentDirectorProposal, referenceRoleLabel, type DirectorShot } from "../film";
@@ -51,6 +52,9 @@ function ArtEditor({ snapshot: input, busy, edit, shots }: Props & { shots: Dire
     catch (e) { setPreview(undefined); setError(e instanceof Error ? e.message : String(e)); }
   };
   const diff = preview && previewArt(input, preview).diff;
+  let cuts:ReturnType<typeof adjacentArtCuts> = [];
+  let unavailable=false;
+  try { cuts=adjacentArtCuts(input); } catch { unavailable=true; }
   if (!active.length) return <p>当前分集尚无采用的镜头。</p>;
   return <div className="stack-8">
     <div className="row wrap">
@@ -82,6 +86,16 @@ function ArtEditor({ snapshot: input, busy, edit, shots }: Props & { shots: Dire
         {art.value.entities.map(e => <small key={e.entityId}>{name(e.entityId)} / {version(e.variantId)} · {
           art.value.references.filter(r => r.entityId === e.entityId)
             .map(r => referenceRoleLabel(r.role) + " " + r.sha256.slice(0,12)).join("、") || "未选图"}</small>)}
+        {unavailable && <small>当前剪辑不可解析，暂不能对照前镜。</small>}
+        {cuts.filter(({right})=>(right.shotId??right.clipId)===shot.id).map(pair=>{
+          const prior=shots.find(s=>s.id===(pair.left.shotId??pair.left.clipId));
+          return <details key={pair.right.clipId} data-testid="art-cut-comparison">
+            <summary>对照实际前镜 · {prior?.title??"未匹配导演镜头"} → {shot.title}</summary>
+            {prior ? artContinuity(input,prior,shot,[pair]).map((line,i)=>
+              <p className="hint" style={{overflowWrap:"anywhere"}} key={i}>{line}</p>)
+              : <small>前镜缺少可关联的导演记录，请核对剪辑来源。</small>}
+          </details>;
+        })}
         {art.issues.map((issue, i) => <p key={i} role="alert">{issue}</p>)}
       </article>;
     })}
@@ -129,3 +143,4 @@ function ArtEditor({ snapshot: input, busy, edit, shots }: Props & { shots: Dire
     </section>}
   </div>;
 }
+

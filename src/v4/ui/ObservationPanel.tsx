@@ -1,6 +1,7 @@
 import { ObservationVision } from "./ObservationVision";
 import { ObservationDecision, RevisionHistory } from "./ObservationDecision";
 import { picture } from "../film/feedback";
+import { inspectionTicks } from "../stage/inspection";
 import { useState } from "react";
 import { create } from "zustand";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
@@ -110,10 +111,18 @@ function ObservationSession({ snapshot, choices, busy }: ObservationProps) {
             snapshot.production.takeSelections.find(s => s.shotId === snapshot.production.takes.find(t => t.id === alternate)?.shotId)?.takeId;
           const clips = picture(snapshot).filter(c => c.takeId && c.takeId === takeId);
           if (!clips.length) return <button key={idx} disabled={locked} onClick={() => void observe(selection)}>{label} · 候选源段</button>;
-          return clips.map((c, i) => <button key={idx + ":" + c.id} disabled={locked}
-            onClick={() => void observe({ ...selection, clipId: c.id })}>
-            {label} · 第 {i+1}/{clips.length} 段 · 原片 {(c.sourceInTick/240000).toFixed(3)}–{(c.sourceOutTick/240000).toFixed(3)} 秒
-          </button>);
+          return clips.map((c, i) => {
+            const keys = selection.purpose === "take-review" ? inspectionTicks(snapshot, takeId, c.id) : [];
+            return <span key={idx + ":" + c.id}>
+              <button disabled={locked} onClick={() => void observe({ ...selection, clipId: c.id })}>
+                {label} · 第 {i+1}/{clips.length} 段 · 原片 {(c.sourceInTick/240000).toFixed(3)}–{(c.sourceOutTick/240000).toFixed(3)} 秒
+              </button>
+              {!!keys.length && <button disabled={locked || !!keyInput.trim()}
+                onClick={() => void observe({ ...selection, clipId: c.id, keyTicks:keys })}>
+                按排练时点抽实帧 · {keys.map(t => Number((t/240000).toFixed(4))).join(" / ")} 秒
+              </button>}
+            </span>;
+          });
         })}
         {running && <button onClick={() => void window.aivoraV4.request({ kind: "cancelRender" })}>取消观察</button>}
       </div>

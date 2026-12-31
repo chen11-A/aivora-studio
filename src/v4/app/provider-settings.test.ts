@@ -50,7 +50,8 @@ describe("provider route preferences are listed-only, restricted to implemented 
   const root=await mkdtemp(join(tmpdir(),"aivora-provider-settings-"));
   const path=join(root,"settings.json");
   const original=[draft("director",google),draft("video",openai),draft("voice",openai),draft("image",openai)];
-  const state={version:1,accounts:accounts.map(account=>({...account,keyCipher:"fixture-not-a-real-key"})),routes:original};
+  const state={version:1,accounts:accounts.map(account=>({...account,checkedAt:Date.now(),
+    models:[...account.models,{...account.models[0]!,id:account===google?"gemini-omni-1.2-flash":"gpt-4.1-mini"}],keyCipher:"fixture-not-a-real-key"})),routes:original};
   const fetch=vi.fn(()=>{throw Error("unexpected live query");});vi.stubGlobal("fetch",fetch);
   try{
    await writeFile(path,JSON.stringify(state));const before=await readFile(path);
@@ -64,13 +65,15 @@ describe("provider route preferences are listed-only, restricted to implemented 
    }
    await expect(store.request({kind:"chooseProviderRoute",task:"vision",accountId:"g",modelId:"unclassified-model"})).rejects.toThrow("适配器");
    await expect(store.request({kind:"chooseProviderRoute",task:"vision",accountId:"o",modelId:"not-listed"})).rejects.toThrow("模型列表");
+   await expect(store.request({kind:"chooseProviderRoute",task:"vision",accountId:"o",modelId:"unclassified-model"})).rejects.toThrow("兼容性待核");
+   await expect(store.request({kind:"chooseProviderRoute",task:"video",accountId:"g",modelId:"unclassified-model"})).rejects.toThrow("兼容性待核");
    expect(await readFile(path)).toEqual(before);
-   const chosen=await store.request({kind:"chooseProviderRoute",task:"vision",accountId:"o",modelId:"unclassified-model"});
-   expect(chosen.routes).toEqual([...original,draft("vision",openai)]);
+   const chosen=await store.request({kind:"chooseProviderRoute",task:"vision",accountId:"o",modelId:"gpt-4.1-mini"});
+   expect(chosen.routes).toEqual([...original,{...draft("vision",openai),modelId:"gpt-4.1-mini"}]);
    expect(chosen.canDispatch).toBe(false);expect(chosen.accounts.flatMap(item=>item.models).every(model=>model.status==="listed-only")).toBe(true);
-   const fixed=await store.request({kind:"chooseProviderRoute",task:"video",accountId:"g",modelId:"unclassified-model"});
+   const fixed=await store.request({kind:"chooseProviderRoute",task:"video",accountId:"g",modelId:"gemini-omni-1.2-flash"});
    expect(fixed.routes.filter(item=>item.task!=="video")).toEqual(chosen.routes.filter(item=>item.task!=="video"));
-   expect(fixed.routes.find(item=>item.task==="video")).toEqual(draft("video",google));
+   expect(fixed.routes.find(item=>item.task==="video")).toEqual({...draft("video",google),modelId:"gemini-omni-1.2-flash"});
    const cleared=await store.request({kind:"clearProviderRoute",task:"voice"});
    expect(cleared.routes).toEqual(fixed.routes.filter(item=>item.task!=="voice"));
    const reopened=await new ProviderSettingsStore(path).request({kind:"providerSettings"});

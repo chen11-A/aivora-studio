@@ -2,12 +2,13 @@ import { canonicalJson } from "../core/json";
 import type { ProjectContent } from "../core/types";
 import { currentAssetCandidates, currentDirectorProposal } from "../film";
 import { compileOverlay, overlayTimelineBasis } from "../overlay/domain";
-import { assertWindowSourceAllowed, compileTimeline, originalSpan, ticksPerFrame, validateRegisteredWindows,
-  type TimelineDocument, type WindowEdit } from "../timeline";
+import { assertWindowSourceAllowed, compileTimeline, originalSpan, solveSourceWindow, ticksPerFrame, validateRegisteredWindows,
+  type TimelineDocument, type WindowEdit, type WindowEvidence } from "../timeline";
+import { assertActionTiming } from "./window-timing";
 
 /** The UI previews the same decision that production-state independently recomputes. */
 export function prepareJoinWindow(content: ProjectContent<TimelineDocument>, shotId: string,
-  takeId: string, sourceStart: number): WindowEdit {
+  takeId: string, sourceStart: number, review?: WindowEvidence): WindowEdit {
   const { timeline, production: p, assets, film } = content;
   const episode = p.activeEpisodeId;
   const shot = content.shots.find(s => s.id === shotId);
@@ -50,6 +51,14 @@ export function prepareJoinWindow(content: ProjectContent<TimelineDocument>, sho
   const available = Math.floor((take.sourceOutTick - take.sourceInTick) / step);
   if (!Number.isSafeInteger(sourceStart) || sourceStart < 0 || sourceStart + length > available)
     throw Error("候选原速长度不足或起帧超出可用范围。");
+  const anchors = review?.anchors ?? [];
+  const pacing = review?.pacing;
+  const attempt = review?.attempt ?? { id: takeId, first: sourceStart, end: sourceStart + length };
+  assertActionTiming(content,shotId,{attempt,anchors,pacing},0,length);
+  const solution = solveSourceWindow({length, available, usableStart:0, usableEnd:available, attempt, anchors, pacing});
+  if (!solution.ok) throw Error(solution.reason + (solution.gap ? ` 相差 ${solution.gap} 帧。` : ""));
+  if (sourceStart < solution.min || sourceStart > solution.max)
+    throw Error(`该起帧不满足完整动作和声点。原速可选 ${solution.min}–${solution.max}。`);
 
   const overlays = p.episodeOverlays.filter(o => o.episodeId === episode);
   const overlay = overlays[0];
@@ -63,13 +72,16 @@ export function prepareJoinWindow(content: ProjectContent<TimelineDocument>, sho
         throw Error("仅支持已绑定且位置固定的静图 V2，动态叠加或来源不明请单独处理。");
     }
   }
+  // An unchanged full-take review without cues keeps its historic undo/redo basis.
+  const plain = !pacing && !anchors.length && !attempt.movement && attempt.id===takeId &&
+    attempt.first===sourceStart && attempt.end===sourceStart+length;
   const basis = canonicalJson({ project: content.project.id, episode, spans, originals, candidate, sourceStart,
-    overlay: overlay?.document });
+    overlay: overlay?.document, ...(plain?{}:{attempt, anchors, pacing}) });
   return {
     clipId: placement.clipId, priorTakeId: selected.takeId, priorSha256: current(selected.takeId).hash,
     takeSha256: candidate.hash, targetStart: 0, targetEnd: length, sourceStart, usableStart: 0, usableEnd: available,
-    contact: "reviewed", attempt: { id: takeId, first: sourceStart, end: sourceStart + length },
-    anchors: [], sourceApproved: true, join: { firstId: a.clipId, secondId: b.clipId, basis, reviewed: true,
+    contact: "reviewed", attempt, anchors, ...(pacing ? {pacing} : {}),
+    sourceApproved: true, join: { firstId: a.clipId, secondId: b.clipId, basis, reviewed: true,
       ...(overlay ? { rebindStill: true } : {}) },
   };
 }

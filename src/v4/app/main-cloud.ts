@@ -1,3 +1,4 @@
+import { withCloudDecision } from "./single-cloud-review";
 import { reviewCloud } from "./cloud-review";
 import { prepareBatchReview } from "../production/batch-review";
 import { join } from "node:path";
@@ -6,7 +7,7 @@ import { fingerprint } from "../media/process";
 import type { EvidenceApproval } from "../observations";
 import type { RuntimeStore } from "../providers";
 import { dispatchCloudCharacterVoice, dispatchCloudSpeechAlignment } from "./cloud-audio-gateway";
-import { dispatchCloudDirectorProposal, dispatchCloudReferenceImage } from "./cloud-gateway";
+import { dispatchCloudDirectorProposal, dispatchCloudReferenceImage, type CloudGatewayContext } from "./cloud-gateway";
 import {
   dispatchCloudShotVideo,
   dispatchCloudVideoBatch,
@@ -14,7 +15,7 @@ import {
 } from "./cloud-video-gateway";
 import { reviewDesktopVision } from "./cloud-vision-gateway";
 import type { VisionApprovalSession } from "./vision-review";
-import type { BatchReview, DesktopRequest, Snapshot, VisionResponse, WorkerRequest, WorkerResponse } from "./contracts";
+import type { BatchReview, DesktopRequest, SingleCloudRequest, SingleCloudResponse, Snapshot, VisionResponse, WorkerRequest, WorkerResponse } from "./contracts";
 import type { ProviderSettingsStore } from "./provider-settings";
 
 export type CloudDesktopRequest = Extract<
@@ -26,6 +27,8 @@ export type CloudDesktopRequest = Extract<
       | "cloudVideo"
       | "cloudVoice"
       | "cloudSpeechAlign"
+      | "confirmCloud"
+      | "cancelCloud"
       | "cloudVision"
       | "prepareBatch"
       | "authorizeBatch";
@@ -39,6 +42,8 @@ export function isCloudDesktopRequest(request: { kind: string }): request is Clo
     "cloudVideo",
     "cloudVoice",
     "cloudSpeechAlign",
+    "confirmCloud",
+    "cancelCloud",
     "cloudVision",
     "prepareBatch",
     "authorizeBatch",
@@ -46,6 +51,9 @@ export function isCloudDesktopRequest(request: { kind: string }): request is Clo
 }
 
 export interface MainCloudHost {
+  readonly instanceKey?: string;
+  readonly currentInstance?: () => string;
+  readonly sessionEpoch?: number;
   readonly runtimeStore: RuntimeStore;
   readonly providers: ProviderSettingsStore;
   readonly stagingRoot: string;
@@ -75,20 +83,14 @@ async function currentProjectSnapshot(
   return current;
 }
 
-export async function executeMainCloudRequest(
-  request: CloudDesktopRequest,
+async function executeSingleCloudRequest(
+  request: SingleCloudRequest,
   host: MainCloudHost,
-): Promise<WorkerResponse | VisionResponse> {
-  const ctx = {
-    assertCurrent: async () => { await currentProjectSnapshot(host.send,request.projectId,request.revision); },
-    runtimeStore: host.runtimeStore,
-    providerSettings: host.providers,
-    stagingRoot: host.stagingRoot,
-  };
-
+  ctx: CloudGatewayContext,
+  current: Extract<WorkerResponse, {kind:"project"}>,
+): Promise<WorkerResponse> {
   switch (request.kind) {
     case "cloudDirector": {
-      const current = await currentProjectSnapshot(host.send, request.projectId, request.revision);
       await dispatchCloudDirectorProposal(ctx, current.snapshot, {
         targetSeconds: request.targetSeconds,
         maximumShotSeconds: request.maximumShotSeconds,
@@ -96,7 +98,6 @@ export async function executeMainCloudRequest(
       return current;
     }
     case "cloudImage": {
-      const current = await currentProjectSnapshot(host.send, request.projectId, request.revision);
       await dispatchCloudReferenceImage(ctx, current.snapshot, {
         entityId: request.entityId,
         role: request.role,
@@ -106,7 +107,10 @@ export async function executeMainCloudRequest(
       return current;
     }
     case "cloudVideo": {
-      const current = await currentProjectSnapshot(host.send, request.projectId, request.revision);
+      if (request.reshootMode !== undefined && !["seam-bridge","tail-extend","shot-endpoints","local-comfy-control"].includes(request.reshootMode))
+        throw Error("重拍模式不受支持，请重新选择。");
+      if (current.snapshot.production.takeSelections.some(s=>s.shotId===request.shotId && s.locked))
+        throw Error("当前镜头已锁定，请先解除锁定再生成。");
       const ctrl = new AbortController();
       host.setActiveController(ctrl);
       try {
@@ -135,7 +139,6 @@ export async function executeMainCloudRequest(
       }
     }
     case "cloudVoice": {
-      const current = await currentProjectSnapshot(host.send, request.projectId, request.revision);
       await dispatchCloudCharacterVoice(ctx, current.snapshot, {
         shotId: request.shotId,
         beatId: request.beatId,
@@ -147,7 +150,6 @@ export async function executeMainCloudRequest(
       return current;
     }
     case "cloudSpeechAlign": {
-      const current = await currentProjectSnapshot(host.send, request.projectId, request.revision);
       await dispatchCloudSpeechAlignment(
         ctx,
         current.snapshot,
@@ -162,6 +164,26 @@ export async function executeMainCloudRequest(
       );
       return current;
     }
+  }
+}
+
+export async function executeMainCloudRequest(
+  request: CloudDesktopRequest,
+  host: MainCloudHost,
+): Promise<WorkerResponse | VisionResponse | SingleCloudResponse> {
+  const ctx = {
+    assertCurrent: async () => { await currentProjectSnapshot(host.send,request.projectId,request.revision); },
+    runtimeStore: host.runtimeStore,
+    providerSettings: host.providers,
+    stagingRoot: host.stagingRoot,
+  };
+
+  switch (request.kind) {
+    case "cloudDirector": case "cloudImage": case "cloudVideo": case "cloudVoice": case "cloudSpeechAlign":
+    case "confirmCloud": case "cancelCloud":
+      return withCloudDecision(host, request,
+        draft => currentProjectSnapshot(host.send,draft.projectId,draft.revision),
+        (draft,single,current) => executeSingleCloudRequest(draft,host,{...ctx,single},current));
     case "cloudVision": {
       if (request.phase === "cancel") {
         host.vision.cancel(request.digest);

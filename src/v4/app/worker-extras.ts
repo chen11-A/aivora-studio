@@ -50,7 +50,7 @@ export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequ
   "localSpeechAlign","listGeneratedVoices","generateTitleCard",
  ].includes(request.kind);
 }
-function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
+export function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
  const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{id:string;sourceInTick:number;sourceOutTick:number;assetId:string},keyTicks?:number[]):ObservationTarget=>{
   const take=snapshot.production.takes.find(item=>item.id===takeId);
   const asset=snapshot.assets.find(item=>item.id===take?.assetId&&item.kind==="video");
@@ -81,7 +81,10 @@ function observationBasis(snapshot:Snapshot,selection:ObservationSelection):Obse
   targets=[takeTarget(adopted,"adopted",placement(adopted,selection.clipId),selection.keyTicks),takeTarget(alternate.id,"alternate")];
  }else{
   const adopted=snapshot.production.takeSelections.some(item=>item.takeId===selection.takeId);
-  targets=[takeTarget(selection.takeId,adopted?"adopted":"alternate",placement(selection.takeId,selection.clipId),selection.keyTicks)];
+  if(selection.registeredWindow===true&&(selection.clipId!==undefined||adopted))
+    throw Error("试排完整登记窗仅用于未采用的候选，不得混用当前放置。");
+  const occurrence=selection.registeredWindow===true?undefined:placement(selection.takeId,selection.clipId);
+  targets=[takeTarget(selection.takeId,adopted?"adopted":"alternate",occurrence,selection.keyTicks)];
  }
  return {...identity(snapshot),purpose:selection.purpose,targets};
 }

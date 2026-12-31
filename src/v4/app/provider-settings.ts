@@ -12,15 +12,24 @@ import {
   type ProviderAccountScope,
 } from "../providers";
 import {
-  hasProviderTaskAdapter,
+  compatibleRouteDraftReason,
   isModelTask,
   isRouteDispatchReady,
-  listedRouteChoices,
   type AccountView,
   type ProviderSettingsRequest,
   type ProviderSettingsView,
   type RouteView,
 } from "./provider-settings-contract";
+
+function checkedRoute(account: AccountView, request: Extract<ProviderSettingsRequest, {kind:"chooseProviderRoute"}>): RouteView {
+  const route = {
+    task: request.task, accountId: account.scope.accountId,
+    credentialRevision: account.scope.credentialRevision, modelId: request.modelId,
+  };
+  const reason = compatibleRouteDraftReason([account], route);
+  if (reason) throw new Error(`${reason}。请核对当前账户的官方模型列表。`);
+  return route;
+}
 
 type StoredJson = {
   version: 1;
@@ -96,6 +105,8 @@ export class ProviderSettingsStore {
         ) {
           throw Error("当前导演账户不是独立操作员批准项目/模型，或系统密钥库不可用。");
         }
+        const problem = compatibleRouteDraftReason([account], route);
+        if (problem) throw Error(problem);
         const secret = this.decrypt(account.keyCipher);
         if (!secret.trim()) throw Error("当前批准账户没有真实密钥。");
         return { accountId: account.scope.accountId, credentialRevision: account.scope.credentialRevision, secret };
@@ -114,6 +125,8 @@ export class ProviderSettingsStore {
       ) {
         throw Error("当前导演账户不是独立操作员批准项目/模型，或系统密钥库不可用。");
       }
+      const problem = compatibleRouteDraftReason([account], route);
+      if (problem) throw Error(problem);
       const secret = this.decrypt(account.keyCipher);
       if (!secret.trim()) throw Error("当前批准账户没有真实密钥。");
       return { accountId: account.scope.accountId, credentialRevision: account.scope.credentialRevision, secret };
@@ -355,19 +368,7 @@ export class ProviderSettingsStore {
     if (request.kind === "chooseProviderRoute") {
       const account = store.findAccount(request.accountId);
       if (!account) throw new Error("模型账户不存在。");
-      if (!isModelTask(request.task) || !hasProviderTaskAdapter(account.scope.provider, request.task)) {
-        throw new Error("此供应商尚无该任务适配器。");
-      }
-      const viewAcc: AccountView = { scope: account.scope, label: account.label, models: account.models, videoOnly: account.videoOnly };
-      if (!listedRouteChoices([viewAcc], request.task).some((choice) => choice.model.id === request.modelId)) {
-        throw new Error("请先发现此账户的官方模型列表（已过滤停用/退役型号）。");
-      }
-      store.setRoute({
-        task: request.task,
-        accountId: account.scope.accountId,
-        credentialRevision: account.scope.credentialRevision,
-        modelId: request.modelId,
-      });
+      store.setRoute(checkedRoute(account, request));
       return this.buildRuntimeView();
     }
     throw new Error("未知模型设置操作。");
@@ -436,19 +437,9 @@ export class ProviderSettingsStore {
       state.routes = state.routes.filter((route) => route.accountId !== account.scope.accountId);
       await this.saveJson(state);
     } else if (request.kind === "chooseProviderRoute") {
-      if (!isModelTask(request.task) || !hasProviderTaskAdapter(account.scope.provider, request.task)) {
-        throw new Error("此供应商尚无该任务适配器。");
-      }
-      if (!listedRouteChoices([account], request.task).some((choice) => choice.model.id === request.modelId)) {
-        throw new Error("请先发现此账户的官方模型列表。");
-      }
+      const selected = checkedRoute(account, request);
       state.routes = state.routes.filter((route) => route.task !== request.task);
-      state.routes.push({
-        task: request.task,
-        accountId: account.scope.accountId,
-        credentialRevision: account.scope.credentialRevision,
-        modelId: request.modelId,
-      });
+      state.routes.push(selected);
       await this.saveJson(state);
     } else {
       throw new Error("未知模型设置操作。");

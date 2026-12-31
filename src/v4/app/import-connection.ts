@@ -13,7 +13,7 @@ type Vault = {
 
 // The renderer only chooses a source type. The main process owns paths,
 // account identity, encryption, and the fixed official endpoints.
-function fileKey(path:string,provider:Provider):string {
+function fileKey(path:string,provider:Provider,paired:boolean):string {
   const invalid = "请指定仅含一条对应服务密钥的 UTF-8 文本。";
   const bytes=Buffer.alloc(4097);
   try {
@@ -24,13 +24,20 @@ function fileKey(path:string,provider:Provider):string {
       if (!info.isFile() || info.size>4096 || info.size===0) throw Error();
       const n=readSync(fd,bytes,0,bytes.length,0);
       if(n!==info.size) throw Error();
-      const input=bytes.toString("utf8",0,n).trim();
-      if(/[\r\n]/.test(input))throw Error();
-      const match=provider==="google"
-        ? /^(?:(?:GOOGLE_API_KEY|GEMINI_API_KEY)\s*=\s*)?(["']?)((?:AIza|AQ\.)[\w.-]{24,})\1$/.exec(input)
-        : /^(?:OPENAI_API_KEY\s*=\s*)?(["']?)(sk-proj-[\w-]{16,})\1$/.exec(input);
-      if(!match) throw Error();
-      return match[2]!;
+      const lines=new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(0,n))
+        .split(/\r\n?|\n/).map(s=>s.trim()).filter(Boolean);
+      if(lines.length!==(paired?2:1))throw Error();
+      const found=new Map<Provider,string>();
+      for (const line of lines) {
+        const google=/^(?:(?:GOOGLE_API_KEY|GEMINI_API_KEY)\s*=\s*)?(["']?)((?:AIza|AQ\.)[\w.-]{24,})\1$/.exec(line);
+        const match=google ?? /^(?:OPENAI_API_KEY\s*=\s*)?(["']?)(sk-proj-[\w-]{16,})\1$/.exec(line);
+        const key=google?"google":"openai";
+        if(!match||found.has(key))throw Error();
+        found.set(key,match[2]!);
+      }
+      const selected=found.get(provider);
+      if(!selected)throw Error();
+      return selected;
     } finally { closeSync(fd); }
   } catch { throw Error(invalid); }
   finally { bytes.fill(0); }
@@ -59,10 +66,10 @@ function oldConnection(path:string,provider:Provider,vault:Vault) {
   } finally { db.close(); }
 }
 
-export type ImportOrigin="v3-google"|"v3-openai"|"file-openai"|"file-google";
+export type ImportOrigin="v3-google"|"v3-openai"|"file-openai"|"file-google"|"file-pair-openai"|"file-pair-google";
 export function importProvider(origin:ImportOrigin):Provider {
-  if(origin==="v3-google"||origin==="file-google")return "google";
-  if(origin==="v3-openai"||origin==="file-openai")return "openai";
+  if(origin==="v3-google"||origin==="file-google"||origin==="file-pair-google")return "google";
+  if(origin==="v3-openai"||origin==="file-openai"||origin==="file-pair-openai")return "openai";
   throw Error("不支持此来源。");
 }
 export function importConnection(store:RuntimeStore,vault:Vault,origin:ImportOrigin,path:string) {
@@ -70,7 +77,7 @@ export function importConnection(store:RuntimeStore,vault:Vault,origin:ImportOri
   const provider=importProvider(origin);
   let cipher:string;
   try {
-    const secret=origin.startsWith("file-")?fileKey(path,provider):oldConnection(path,provider,vault);
+    const secret=origin.startsWith("file-")?fileKey(path,provider,origin.startsWith("file-pair-")):oldConnection(path,provider,vault);
     if(!secret || /\s/.test(secret) || secret.length>4096) throw Error();
     if(provider==="openai") projectHeaders(KEY_PROJECT,secret);
     const encrypted=vault.encryptString(secret);
@@ -78,6 +85,7 @@ export function importConnection(store:RuntimeStore,vault:Vault,origin:ImportOri
     cipher=encrypted.toString("base64");
   } catch(error) {
     if(error instanceof MigrationIssue)throw error;
+    if(origin.startsWith("file-pair-")) throw Error("未导入。合并文本需各一条 OpenAI 项目和 Google API 密钥，每条单独一行，不含其他文字。请同时检查系统密钥库。");
     if(origin==="file-google") throw Error("未导入。请使用仅含 Google 视频连接的 UTF-8 文本，或手动录入。");
     throw Error(origin==="file-openai"?"未导入。请核对项目密钥格式或系统密钥库。":
       "未导入。需同一系统用户、唯一启用的官方 API 连接、有效的旧版系统密钥库。OpenAI 仅支持项目密钥。");
@@ -85,7 +93,7 @@ export function importConnection(store:RuntimeStore,vault:Vault,origin:ImportOri
   store.importIfMissing({
     scope:{provider,accountId:randomUUID(),credentialRevision:randomUUID(),billingScope:"unverified",
       remoteProjectId:provider==="openai"?KEY_PROJECT:"unverified"},
-    label:provider==="google"?(origin==="file-google"?"Google Gemini · 视频文件导入":"Google Gemini · 旧版视频"):origin==="file-openai"?"OpenAI · 项目文件":"OpenAI · 旧版项目",
+    label:provider==="google"?(origin.startsWith("file-")?"Google Gemini · 视频文件导入":"Google Gemini · 旧版视频"):origin.startsWith("file-")?"OpenAI · 项目文件":"OpenAI · 旧版项目",
     fundingTier:"tier3_unverified",grantCeilingMicrosUsd:0,models:[],cooldownUntilMs:0,
     videoOnly:provider==="google",keyCipher:cipher,
   });

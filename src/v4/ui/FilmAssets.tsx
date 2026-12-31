@@ -297,7 +297,7 @@ function EntityCard({
                   );
                 }}
               >
-                <Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> AI 生成设定图
+                <Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> AI 生成设定图 · 核价
               </button>
             </div>
           )}

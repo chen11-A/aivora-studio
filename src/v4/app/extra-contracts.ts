@@ -17,7 +17,7 @@ import type {SpeechCueSuggestion} from "../core/speech-state";
 import type {FrameRate} from "../timeline";
 type Identity={projectId:string;revision:number};
 export type ObservationSelection =
- | {purpose:"take-review";takeId:string;clipId?:string;keyTicks?:number[]}
+ | {purpose:"take-review";takeId:string;clipId?:string;keyTicks?:number[];registeredWindow?:true}
  | {purpose:"comparison";alternateTakeId:string;clipId?:string;keyTicks?:number[]}
  | {purpose:"seam";previousClipId:string;nextClipId:string};
 export type ExtraDesktopRequest =

@@ -1,11 +1,11 @@
 import { planHash } from "./cloud-review";
 import { shotStudio } from "../stage/studio";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { bindVideoReturn, stageVideoReturn, withVideoOrder, type ReturnPlan } from "./video-order";
 import { join } from "node:path";
 import { canonicalJson } from "../core/json";
 import { currentDirectorProposal } from "../film";
-import { probeMedia, type MediaTools, type ResolveMedia } from "../media";
+import type { MediaTools, ResolveMedia } from "../media";
 import type { BatchReview } from "../production/batch-review";
 import {
   classifyGenerationFailure,
@@ -30,9 +30,8 @@ import {
   type VideoCandidate,
 } from "../providers";
 import { ticksToSeconds } from "../timeline";
-import { resolveActiveCapability, routeSeal, guardedTransport, type CloudGatewayContext } from "./cloud-gateway";
+import { authorizeCloudRequest, resolveActiveCapability, routeSeal, guardedTransport, type CloudGatewayContext } from "./cloud-gateway";
 import type { Snapshot } from "./contracts";
-import type { StagedReceiptPayload } from "./receipt-ingestor";
 
 const sha256Hex = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
 
@@ -200,7 +199,7 @@ export async function dispatchCloudShotVideo(
     throw Error("批准已过期，或参考内容、模型、资金、镜头已变化。");
   const isVolc = scope.provider === "volcengine";
   const resolution = options.resolution ?? (isVolc ? "720p" : "720p");
-  const attemptId = randomUUID();
+  const attemptId = ctx.single?.attemptId ?? randomUUID();
   const target: Target = {
     projectId: snapshot.project.id,
     targetId: `${shotId}:${attemptId}`,
@@ -232,7 +231,7 @@ export async function dispatchCloudShotVideo(
         references: plan.references,
       }, now());
 
-  const auth = ctx.runtimeStore.authorizeRequest(
+  const auth = authorizeCloudRequest(ctx,
     prepared,
     "video",
     {
@@ -241,102 +240,75 @@ export async function dispatchCloudShotVideo(
       referenceImageCount: plan.references.length,
     },
     { now: now(), ...(options.review?.paid ? {singleRequestOverrideId:prepared.id} : options.singleRequestOverrideId ? { singleRequestOverrideId: options.singleRequestOverrideId } : {}) },
+    seal, planHash(plan,seal),
   );
 
   if (reviewed && auth.quote && auth.quote.maxMicrosUsd !== reviewed.ceiling) throw Error("报价已变化。");
   const transport = guardedTransport(ctx,"video",seal,Math.min(auth.credit.expiresAt,options.review?.expiresAt??Infinity));
-  let capturedCandidate: { responseId: string; candidate: VideoCandidate } | undefined;
-
-  const sharedDeps = {
-    ledger: ctx.runtimeStore.ledger,
-    approval: auth.approval,
-    verifyCreditOnly: () => auth.credit,
-    resolveCredential: (s: ProviderScope) => ctx.providerSettings.resolveCredentialForScope({
-      provider: s.provider ?? "google",
-      accountId: s.accountId,
-      credentialRevision: s.credentialRevision,
-      billingScope: s.billingScope,
-      remoteProjectId: s.remoteProjectId,
-    }),
-    currentCapability: () => capability,
-    currentTarget: (id: string) => (id === target.targetId ? target : null),
-    transport,
-    timeoutMs: 60_000,
-    signal: options.signal,
-    now,
-    persistCandidate: async (val: { requestId: string; responseId: string; candidate: VideoCandidate }) => {
-      capturedCandidate = { responseId: val.responseId, candidate: val.candidate };
-    },
-  };
-
-  let jobResult: OmniJobResult = isVolc
-    ? await submitSeedanceVideo(prepared, { ...sharedDeps, ...(account?.baseUrl ? { baseUrl: account.baseUrl } : {}) })
-    : await submitOmniVideo(prepared, sharedDeps);
-
-  const pollIntervalMs = options.pollIntervalMs ?? 1500;
-  const maxPolls = options.maxPolls ?? 40;
-  let polls = 0;
-  while (jobResult.kind === "pending" && polls < maxPolls) {
-    await sleep(pollIntervalMs, options.signal);
-    polls += 1;
-    jobResult = isVolc
-      ? await resumeSeedanceVideo(prepared.id, { ...sharedDeps, ...(account?.baseUrl ? { baseUrl: account.baseUrl } : {}) })
-      : await resumeOmniVideo(prepared.id, sharedDeps);
-  }
-
-  if ((jobResult.kind !== "candidate") || !capturedCandidate) {
-    const errMsg = "message" in jobResult ? jobResult.message : "视频任务超时仍未完成，任务 ID 已保存在全局账本中。";
-    return {
-      shotId,
-      requestId: prepared.id,
-      status: "failed",
-      error: errMsg,
-      failureCategory: classifyGenerationFailure(errMsg),
+  return withVideoOrder<DispatchedVideoOutcome>(prepared.id, async () => {
+    let origin:ReturnPlan | undefined;
+    const result:{staged?:Awaited<ReturnType<typeof stageVideoReturn>>}={};
+    const checkOwner=async()=>{
+      await ctx.assertCurrent?.();
+      const live=ctx.runtimeStore.findAccount(scope.accountId);
+      if(!live || live.scope.credentialRevision!==scope.credentialRevision || live.scope.provider!==scope.provider ||
+          live.scope.billingScope!==scope.billingScope || live.scope.remoteProjectId!==scope.remoteProjectId ||
+          live.baseUrl!==account?.baseUrl) throw Error("原单账户已变更，保留受理号。");
     };
-  }
 
-  await mkdir(ctx.stagingRoot, { recursive: true });
-  const stagedPath = join(ctx.stagingRoot, `vid-${prepared.id}.mp4`);
-  await writeFile(stagedPath, capturedCandidate.candidate.bytes);
-  const probed = await probeMedia(stagedPath, tools, options.signal);
-  if (probed.kind !== "video" || !probed.video) {
-    throw new Error("云端视频回片未能通过本地 FFprobe 解码校验。");
-  }
+    const sharedDeps = {
+      ledger: ctx.runtimeStore.ledger,
+      approval: auth.approval,
+      verifyCreditOnly: () => auth.credit,
+      resolveCredential: (s: ProviderScope) => ctx.providerSettings.resolveCredentialForScope({
+        provider: s.provider ?? "google",
+        accountId: s.accountId,
+        credentialRevision: s.credentialRevision,
+        billingScope: s.billingScope,
+        remoteProjectId: s.remoteProjectId,
+      }),
+      currentCapability: () => capability,
+      currentTarget: (id: string) => (id === target.targetId ? target : null),
+      transport: async (url:string,init:RequestInit) => {
+        if(init.method==="POST") {
+          origin = bindVideoReturn(ctx.runtimeStore,prepared,{
+            projectId:snapshot.project.id, revision:snapshot.revision, jobId:attemptId,
+            mode:plan.mode, continuityMode:plan.continuityMode, requestHash:sha256Hex(prepared.body),
+            selected:plan.selectedReferenceIds??[], sent:plan.references.map(r=>r.sha256),
+            basis:{shotId, scriptRevision:snapshot.film.scriptRevision, outlineId:outline.id,
+              proposalId:proposal.id, referenceCandidateIds:plan.selectedReferenceIds??plan.referenceCandidateIds},
+          });
+        } else await checkOwner();
+        return transport(url,init);
+      },
+      timeoutMs: 60_000,
+      signal: options.signal,
+      now,
+      persistCandidate: async (val: { requestId: string; responseId: string; candidate: VideoCandidate }) => {
+        if(!origin || val.requestId!==prepared.id)throw Error("视频回执与原单不一致。");
+        result.staged=await stageVideoReturn(ctx,tools,origin,val,checkOwner,options.signal);
+      },
+    };
 
-  const payload: StagedReceiptPayload = {
-    kind: "video-candidate",
-    jobId: attemptId,
-    basis: {
-      shotId,
-      scriptRevision: snapshot.film.scriptRevision,
-      outlineId: outline.id,
-      proposalId: proposal.id,
-      referenceCandidateIds: plan.selectedReferenceIds ?? plan.referenceCandidateIds,
-    },
-  };
-  const receipt = ctx.runtimeStore.stageCompletedReceipt({
-    requestId: prepared.id,
-    responseId: capturedCandidate.responseId,
-    projectId: snapshot.project.id,
-    task: "video",
-    targetId: shotId,
-    basis: { shotId, proposalId: proposal.id, mode: plan.mode, continuityMode: plan.continuityMode,
-      selected:plan.selectedReferenceIds ?? [], sent:plan.references.map(r=>r.sha256), receipt:capturedCandidate.responseId,
-      adherence:"unverified", requestHash:sha256Hex(prepared.body) },
-    payload,
-    mediaPath: stagedPath,
-    mediaSha256: capturedCandidate.candidate.digest,
-    now: now(),
+    let jobResult: OmniJobResult = isVolc
+      ? await submitSeedanceVideo(prepared, { ...sharedDeps, ...(account?.baseUrl ? { baseUrl: account.baseUrl } : {}) })
+      : await submitOmniVideo(prepared, sharedDeps);
+
+    const pollIntervalMs = options.pollIntervalMs ?? 1500;
+    const maxPolls = options.maxPolls ?? 40;
+    let polls = 0;
+    while (jobResult.kind === "pending" && polls < maxPolls) {
+      await sleep(pollIntervalMs, options.signal);
+      polls += 1;
+      jobResult = isVolc
+        ? await resumeSeedanceVideo(prepared.id, { ...sharedDeps, ...(account?.baseUrl ? { baseUrl: account.baseUrl } : {}) })
+        : await resumeOmniVideo(prepared.id, sharedDeps);
+    }
+    if(result.staged) return {shotId,requestId:prepared.id,status:"succeeded",...result.staged};
+    const message="message" in jobResult?jobResult.message:"未取得完整回片。";
+    const error=message+" 请在本工程的云端原单中核对，勿重新提交。";
+    return {shotId,requestId:prepared.id,status:"failed",error,failureCategory:classifyGenerationFailure(error)};
   });
-
-  return {
-    shotId,
-    requestId: prepared.id,
-    receiptId: receipt.receiptId,
-    stagedVideoPath: stagedPath,
-    durationTick: probed.durationTick,
-    status: "succeeded",
-  };
 }
 
 /**

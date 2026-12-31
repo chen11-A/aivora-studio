@@ -89,6 +89,15 @@ export function ObservationVision({ result, selected, busy, lock }: {
         placeholder="例如，核对纸张和指尖相对书页的位置。分清看见的问题和可行的局部修正。"
         onChange={e => setQuestion(e.target.value)} />
     </label>
+    {!review && !question && <div className="row wrap">
+      {["门框、铰链与人物过门进度。反打时门是否重推，服饰和灯位是否连续？",
+        "同一摊开的书、压页和手的位置。按帧分清留缝、触纸、夹紧、平抽和上掀。字迹与署名实际能读到什么？",
+        "分别抄录票面与手记里确实看清的车次、字样及所属物件，说明遮挡与前后差异。"].map((topic,i)=>
+        <button key={topic} disabled={busy} onClick={() => setQuestion(
+          "先独立描述逐帧可见事实，注明证据帧，无法判断的地方明确保留。核对" + topic +
+          "检查用色、材质、光向与人物身份。再单列最小修订动作和应保留的部分，不推测声音。"
+        )}>{["过门连戏","手与纸","票据对读"][i]} · 填入检查重点</button>)}
+    </div>}
     {!review && <button data-testid="vision-prepare" disabled={busy} onClick={() => void run()}>
       <Eye size={14} strokeWidth={1.75} aria-hidden="true" /> 核对 GPT 审片 · {ids.length ? ids.length + " 张选中帧" : "整张接触表"}（暂不上传）
     </button>}

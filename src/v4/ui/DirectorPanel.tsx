@@ -169,6 +169,10 @@ export function DirectorPanel({
               <Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> AI 导演分镜 · 查看分单
             </button>
           )}
+          {act && <button disabled={busy || !active}
+            onClick={() => void act({kind:"cloudDirector",projectId:snapshot.project.id,revision:snapshot.revision}, "云端导演提案")}>
+            云端导演 · 整份提纲核价
+          </button>}
           <button className="primary" disabled={busy || !active} onClick={() => edit({ type: "proposeDirector" }, "生成本地导演计划")}>
             {latest ? "重新拟定计划" : "生成本地导演计划"}
           </button>

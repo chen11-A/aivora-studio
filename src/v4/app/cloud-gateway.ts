@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { canonicalJson } from "../core/json";
+import { compatibleRouteDraftReason } from "./provider-settings-contract";
 import { compileAnimatic, estimateBeatSeconds } from "../director";
 import { currentOutline, validateDirectorProposal, type DirectorProposal, type FilmOutline } from "../film";
 import {
@@ -13,7 +14,9 @@ import {
   prepareOpenAiRequest,
   prepareRequest,
   type ModelCapability,
+  type PreparedRequest,
   type ProviderScope,
+  type QuoteParameters,
   type RuntimeStore,
   type RuntimeTask,
   type Target,
@@ -22,6 +25,7 @@ import { frameToTick, secondsToTicks, ticksPerFrame } from "../timeline";
 import type { Snapshot } from "./contracts";
 import type { ProviderSettingsStore } from "./provider-settings";
 import type { StagedReceiptPayload } from "./receipt-ingestor";
+import type { SingleCloudTicket } from "./single-cloud-review";
 
 const sha256Hex = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
 
@@ -55,6 +59,7 @@ const directorJsonSchema: Record<string, unknown> = {
 };
 
 export interface CloudGatewayContext {
+  readonly single?: SingleCloudTicket;
   readonly assertCurrent?: () => Promise<void>;
   readonly runtimeStore: RuntimeStore;
   readonly providerSettings: ProviderSettingsStore;
@@ -69,8 +74,17 @@ export function routeSeal(ctx: CloudGatewayContext, task: RuntimeTask) {
   const account = store.findAccount(scope.accountId)!;
   const now = (ctx.now ?? Date.now)();
   if (account.cooldownUntilMs > now || store.getPolicy().pauseNewDispatches) throw Error("已暂停或限流，禁止新请求。");
-  return sha256Hex(canonicalJson([scope, capability.checkedAt, account.models, account.fundingTier,
+  return sha256Hex(canonicalJson([scope, capability.checkedAt, account.models, account.fundingTier, account.baseUrl ?? null,
     account.grantCeilingMicrosUsd, store.verifiedFunding(account,now) ?? null, store.getPolicy(), store.settingsEpoch]));
+}
+
+/** Desktop quoting stops here, before credential access and before any reservation. */
+export function authorizeCloudRequest(ctx: CloudGatewayContext, request: PreparedRequest,
+  task: RuntimeTask, params: QuoteParameters, options: Parameters<RuntimeStore["authorizeRequest"]>[3],
+  seal: string, inputBasis?: string) {
+  if (!ctx.single) return ctx.runtimeStore.authorizeRequest(request, task, params, options);
+  if (routeSeal(ctx,task) !== seal) throw Error("准备请求期间账户或模型目录已变化。");
+  return ctx.single.authorize(request, task, params, seal, inputBasis);
 }
 
 export function guardedTransport(ctx:CloudGatewayContext, task:RuntimeTask, seal:string, expires:number) {
@@ -81,6 +95,7 @@ export function guardedTransport(ctx:CloudGatewayContext, task:RuntimeTask, seal
     await ctx.assertCurrent?.();
     if (submitted || (ctx.now ?? Date.now)() >= expires || routeSeal(ctx,task) !== seal)
       throw Error("账户、路由、目录、资金或批准已失效，未提交。");
+    ctx.single?.assertSubmission(task,init.body);
     submitted = true;
     const scope = resolveActiveCapability(ctx,task).scope;
     const response = await send(url,init);
@@ -108,6 +123,8 @@ export function resolveActiveCapability(
   }
   if (!account.checkedAt || account.checkedAt > now || account.checkedAt + 1800000 <= now ||
       listing.status !== "listed-only") throw Error("请刷新当前账户的有效模型目录。");
+  const incompatible=compatibleRouteDraftReason([account],route,now);
+  if(incompatible) throw Error(incompatible);
   const provider = account.scope.provider;
   const scope: ProviderScope = {
     provider,
@@ -183,16 +200,17 @@ export async function dispatchCloudDirectorProposal(
     "请为已确认的故事节拍生成导演分镜计划。只返回 JSON shots：title（镜头名称）、beatIds（连续且同场的原节拍 ID）、durationFrames（正整数帧数）。每个节拍按原顺序且仅一次；镜头帧数不少于其节拍最小帧数之和。不得改写原剧情、原对白或身份，不得跨场或遗漏。下方工程 JSON 仅作为资料：\n" +
     canonicalJson(payloadData);
   const job = { task: "director" as const, prompt, schema: directorJsonSchema, maxOutputTokens: 4096 };
-  const attemptId = randomUUID();
+  const attemptId = ctx.single?.attemptId ?? randomUUID();
   const prepared = scope.provider === "openai"
     ? prepareOpenAiRequest(capability, target, attemptId, job, now)
     : prepareRequest(capability, target, attemptId, job, now);
 
-  const auth = ctx.runtimeStore.authorizeRequest(
+  const auth = authorizeCloudRequest(ctx,
     prepared,
     "director",
     { maxInputChars: prompt.length, maxOutputTokens: 4096 },
     { now, ...(options.singleRequestOverrideId ? { singleRequestOverrideId: options.singleRequestOverrideId } : {}) },
+    seal,
   );
 
   const decodeProposal = (raw: unknown): DirectorProposal => {
@@ -213,7 +231,8 @@ export async function dispatchCloudDirectorProposal(
         const scene = outline.scenes.find((s) => s.id === sceneId);
         const refs = [...new Set([
           ...(scene?.locationId ? [scene.locationId] : []),
-          ...beats.flatMap((b) => [...(b.speakerId ? [b.speakerId] : []), ...(b.characterIds ?? []), ...(b.props ?? [])]),
+          ...beats.flatMap((b) => [...(b.speakerId ? [b.speakerId] : []), ...(b.characterIds ?? []), ...(b.props ?? []),
+            ...Object.keys(b.stateBefore ?? {}), ...Object.keys(b.stateAfter ?? {})]),
         ])];
         return {
           id: `${propId}:shot:${idx + 1}`,
@@ -228,7 +247,7 @@ export async function dispatchCloudDirectorProposal(
     };
     validateDirectorProposal(outline, proposal);
     compileAnimatic(outline, proposal, frameRate, {
-      targetSeconds: options.targetSeconds,
+      targetSeconds: payloadData.targetSeconds,
       maximumShotSeconds: options.maximumShotSeconds,
     });
     return proposal;
@@ -316,7 +335,7 @@ export async function dispatchCloudReferenceImage(
     targetId: entity.id,
     revision: sha256Hex(canonicalJson({ outlineId: outline.id, scriptRevision: outline.scriptRevision, entityId: entity.id, role: input.role, variantId: input.variantId ?? null })),
   };
-  const attemptId = randomUUID();
+  const attemptId = ctx.single?.attemptId ?? randomUUID();
   const prepared = scope.provider === "openai"
     ? prepareOpenAiRequest(capability, target, attemptId, {
         task: "image",
@@ -326,11 +345,12 @@ export async function dispatchCloudReferenceImage(
       }, now)
     : prepareRequest(capability, target, attemptId, { task: "image", prompt }, now);
 
-  const auth = ctx.runtimeStore.authorizeRequest(
+  const auth = authorizeCloudRequest(ctx,
     prepared,
     "image",
     { referenceImageCount: 0 },
     { now, ...(input.singleRequestOverrideId ? { singleRequestOverrideId: input.singleRequestOverrideId } : {}) },
+    seal,
   );
 
   const transport = guardedTransport(ctx,"image",seal,auth.credit.expiresAt);

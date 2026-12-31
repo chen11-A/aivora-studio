@@ -1,4 +1,7 @@
 import { WorkspaceActions, recall, remember, useSettingsFocus } from "./WorkspaceActions";
+import { requestWithCloudReview } from "./CloudReviewDialog";
+import { CloudOrders } from "./CloudOrders";
+import { acceptsProjectRefresh } from "./project-refresh";
 import { AlertCircle, ArrowRight, CheckCircle2, Film, FolderOpen, GitBranch, LayoutGrid, Redo2, RotateCcw, Settings, Undo2, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AnimaticVoiceSelection } from "../animatic";
@@ -14,7 +17,6 @@ import { ShotCanvasView } from "./ShotCanvasView";
 import { ShotGroupPanel } from "./ShotGroupPanel";
 import { BatchPanel, TakePanel } from "./TakePanel";
 import { ScriptStageView, WelcomeView } from "./WelcomeAndScriptStage";
-
 const stages = ["剧本", "角色场景", "分镜", "剪辑"] as const;
 type Project = { directory: string;instanceKey?:string; snapshot: Snapshot };
 type PendingReorderFocus = ReorderFocus & { ticket: number };
@@ -145,10 +147,10 @@ export function App() {
   }
 
   useEffect(() => {
-    const unsubscribe = window.aivoraV4.onExternalUpdate?.(({ directory, snapshot: extSnap }) => {
-      if (latest.current && latest.current.directory === directory && extSnap.revision !== latest.current.snapshot.revision) {
-        applyProject({ kind: "project", directory, snapshot: extSnap });
-        setStatus(`已同步外部 MCP 提交 · 修订 ${extSnap.revision}`);
+    const unsubscribe = window.aivoraV4.onExternalUpdate?.(update => {
+      if (latest.current && acceptsProjectRefresh(latest.current,update) && update.snapshot.revision !== latest.current.snapshot.revision) {
+        applyProject({kind:"project",...update});
+        setStatus(`已同步外部 MCP 提交 · 修订 ${update.snapshot.revision}`);
       }
     });
     return () => unsubscribe?.();
@@ -180,8 +182,9 @@ export function App() {
     setActivity(description);
     setFailed(false);
     try {
-      const response = await window.aivoraV4.request(message);
+      const response = await requestWithCloudReview(message);
       if (response.kind === "project") {
+        if(!["new","open","reopen"].includes(message.kind)&&!acceptsProjectRefresh(latest.current,response))return;
         const movedFrame = applyProject(response, message, focus);
         setStatus(`${description}完成 · 修订 ${response.snapshot.revision}${response.lastProjectWarning ? ` · ${response.lastProjectWarning}` : ""}`);
         if (movedFrame !== undefined) void seek(movedFrame, true);
@@ -203,7 +206,7 @@ export function App() {
       actionFailed(error);
       try {
         const refreshed = await window.aivoraV4.request({ kind: "snapshot" });
-        if (refreshed.kind === "project") applyProject(refreshed);
+        if (refreshed.kind === "project" && acceptsProjectRefresh(latest.current,refreshed)) applyProject(refreshed);
       } catch { /* reopen remains available */ }
     } finally {
       actionLock.current = false;
@@ -321,11 +324,8 @@ export function App() {
   }
 
   const syncProject = (response: Extract<DesktopResponse, { kind: "project" }>) => {
-    if (latest.current?.directory === response.directory && (!response.instanceKey||response.instanceKey===latest.current.instanceKey) && latest.current.snapshot.project.id === response.snapshot.project.id && latest.current.snapshot.revision <= response.snapshot.revision) {
-      applyProject(response);
-    }
+    if (acceptsProjectRefresh(latest.current,response)) applyProject(response);
   };
-
   const shotCount = visibleShots.length;
   const totalTime = plan ? `${ticksToSeconds(plan.totalTicks).toFixed(2)} s` : "—";
   const currentIntent: ProjectIntent = snapshot?.project.intent ?? {
@@ -383,6 +383,7 @@ export function App() {
       {settings && <ProviderSettings close={() => setSettings(false)} canConfigureMedia={!snapshot && !activity && !rendering} />}
 
       <main>
+        {snapshot&&project?.instanceKey&&<CloudOrders key={JSON.stringify([project.instanceKey,snapshot.revision])} projectId={snapshot.project.id} revision={snapshot.revision} instanceKey={project.instanceKey} busy={!!activity||!!rendering} onProject={syncProject}/>}
         {snapshot && (
           <div className="episode-strip row wrap">
             <label className="row">
@@ -430,7 +431,7 @@ export function App() {
             {/* Only this scoped review/draft owner survives view-only navigation; all other stages unmount. */}
             <ShotGroupPanel key={JSON.stringify([project?.directory, snapshot.project.id, snapshot.revision, activeEpisodeId, groupSession])} snapshot={snapshot} busy={!!activity} active={stage === 2} edit={edit} />
             {stage === 2 && <>
-            <BatchPanel snapshot={snapshot} shotIds={visibleShots.map((shot) => shot.id)} busy={!!activity} />
+            <BatchPanel key={JSON.stringify([project?.instanceKey,snapshot.revision,groupSession])} snapshot={snapshot} shotIds={visibleShots.map((shot) => shot.id)} busy={!!activity||!!rendering} act={act} />
             {shotView === "canvas" ? (
               <ShotCanvasView snapshot={snapshot} busy={!!activity || !!rendering} edit={edit} act={act} />
             ) : (
@@ -486,7 +487,6 @@ export function App() {
           </section>
         )}
       </main>
-
       <footer className="statusbar">
         <span className={failed ? "status error" : "status"} role="status">
           {failed ? <AlertCircle size={13} strokeWidth={1.75} aria-hidden="true" /> : <CheckCircle2 size={13} strokeWidth={1.75} aria-hidden="true" />}

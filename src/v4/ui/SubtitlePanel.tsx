@@ -75,6 +75,12 @@ export function SubtitlePanel({
   const draftScope = JSON.stringify([snapshot.project.id, episodeId, lineId, lang.trim(), variant?.revision]);
   const translation = draft?.scope === draftScope ? draft.text : (variant?.text ?? "");
   const saved = !!variant && translation === variant.text;
+  const boundCue = compiled.cues.find(cue=>cue.lineId===currentLine?.id && cue.language===lang.trim());
+  const boundVoice = variant?.voice;
+  const boundAudio = !saved || document.language !== lang.trim() || !boundVoice || !boundCue ? [] :
+    plan.audioSpans.filter(span=>span.assetId===boundVoice.assetId &&
+      span.sourceInTick===boundVoice.sourceInTick && span.sourceOutTick===boundVoice.sourceOutTick &&
+      span.timelineStartTick>=boundCue.startTick && span.timelineEndTick<=boundCue.endTick);
   const alignScope = JSON.stringify([snapshot.revision, draftScope, translation, voiceAsset, voiceEnd, clip?.id]);
   const alignJob = useRef(0);
   useLayoutEffect(() => {
@@ -375,9 +381,19 @@ export function SubtitlePanel({
                     )
                   }
                 >
-                  <Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> AI 角色配音
+                  <Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> AI 角色配音 · 核价
                 </button>
               )}
+              {act && <>
+                <button disabled={busy || boundAudio.length!==1} onClick={()=>{
+                  if (boundAudio.length!==1) return;
+                  void act({kind:"cloudSpeechAlign",projectId:snapshot.project.id,revision:snapshot.revision,
+                    lineId:currentLine.id,language:lang.trim(),audioClipId:boundAudio[0]!.clipId},"云端语音对齐");
+                }}>云端语音对齐 · 核价</button>
+                <small className="hint">{boundAudio.length===1 ?
+                  "核价后可授权上传当前已绑定并应用的独立短 WAV，未绑定的试听素材不会上传。" :
+                  "云端对齐需选择当前烧录语言，并在该字幕区间应用一段唯一匹配的独立短 WAV。"}</small>
+              </>}
               {!saved && <small className="hint">请先保存该语种文本，再对齐或生成配音。</small>}
               <small className="hint">独立试听当前支持可精确核验的短 PCM WAV；其它导入格式仍可按原流程绑定。</small>
             </div>

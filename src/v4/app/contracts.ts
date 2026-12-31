@@ -105,14 +105,34 @@ export type RevisionEdit =
   | { type:"addFilmVariant";entityId:string;name:string;description?:string }
   | { type: "undo" }
   | { type: "redo" };
-export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | GroupCutRequest | ReleaseGroupCuts | SpeechAuditionRequest | ReleaseSpeechAudition | ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest | ComfyDesktopRequest
-  | {kind:"importConnection";origin:import("./import-connection").ImportOrigin}
-  | {kind:"inspectComfy";origin:string}
+/** These messages only compile and quote. Only confirmCloud can authorize a normal desktop request. */
+export type SingleCloudRequest =
   | { kind: "cloudDirector"; projectId: string; revision: number; targetSeconds?: number; maximumShotSeconds?: number }
   | { kind: "cloudImage"; projectId: string; revision: number; entityId: string; role: string; variantId?: string; visualDirection: string }
-  | { kind: "cloudVideo"; projectId: string; revision: number; shotId: string; reshootMode?: "seam-bridge" | "tail-extend" | "local-comfy-control"; splitAtFrame?: number; nextShotId?: string; instruction?: string }
+  | { kind: "cloudVideo"; projectId: string; revision: number; shotId: string; reshootMode?: "seam-bridge" | "tail-extend" | "local-comfy-control" | "shot-endpoints"; splitAtFrame?: number; nextShotId?: string; instruction?: string }
   | { kind: "cloudVoice"; projectId: string; revision: number; shotId: string; beatId: string; subtitle?: { lineId: string; language: string }; voice?: string; style?: string }
-  | { kind: "cloudSpeechAlign"; projectId: string; revision: number; lineId: string; language: string; audioClipId: string; diarization?: boolean }
+  | { kind: "cloudSpeechAlign"; projectId: string; revision: number; lineId: string; language: string; audioClipId: string; diarization?: boolean };
+export type CloudDecision = {projectId:string; revision:number; digest:string} & (
+  | {kind:"confirmCloud"; consent:true; paidLimitMicrosUsd?:number}
+  | {kind:"cancelCloud"}
+);
+export interface SingleCloudReview {
+  projectId: string; projectTitle: string; revision: number; target: string;
+  action: SingleCloudRequest["kind"]; digest: string; requestId: string;
+  provider: string; account: string; accountId: string; credentialRevision: string;
+  remoteProjectId: string; billingScope: string; model: string; modelVersion: string;
+  checkedAt: number; expiresAt: number;
+  paid: boolean; ceilingMicrosUsd: number; priceSource: string; reason?: string;
+  bodySha256: string; requestText: string; details: string;
+  media: {role:string; mimeType:string; sha256:string; byteLength:number}[];
+}
+export type SingleCloudResponse = {kind:"cloudReview";review:SingleCloudReview};
+export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | GroupCutRequest | ReleaseGroupCuts | SpeechAuditionRequest | ReleaseSpeechAudition | ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest | ComfyDesktopRequest
+  | import("./order-contract").OrderRequest
+  | import("./letter-motion").LetterRequest
+  | SingleCloudRequest | CloudDecision
+  | {kind:"importConnection";origin:import("./import-connection").ImportOrigin}
+  | {kind:"inspectComfy";origin:string}
   | VisionRequest
   | { kind: "new"; title: string; fixture: boolean; size?: "1080" | "360"; aspectRatio?: "16:9" | "9:16" }
   | {kind:"backupProject";projectId:string;revision:number}|{kind:"restoreProject"}
@@ -138,6 +158,9 @@ export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | Group
 export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "audio">;
 
 export type DesktopResponse = (GroupSemanticResult&{url:string}) | (GroupCutResult&{url?:string}) | ExtraDesktopResponse | ComfyWorkerData | (SpeechAuditionResult&{url:string})
+  | import("./order-contract").OrderResponse
+  | import("./letter-motion").LetterResponse
+  | SingleCloudResponse
   | VisionResponse
   | {kind:"projectCopy";directory:string;projectId:string;revision:number}
   | {kind:"seriesExport";directory:string;written:number;reused:number}
@@ -203,5 +226,5 @@ export type WorkerReply =
 
 export interface V4Desktop {
   request(message: DesktopRequest): Promise<DesktopResponse>;
-  onExternalUpdate?(listener: (payload: { directory: string; snapshot: Snapshot }) => void): () => void;
+  onExternalUpdate?(listener: (payload: { directory: string; snapshot: Snapshot; instanceKey?: string }) => void): () => void;
 }

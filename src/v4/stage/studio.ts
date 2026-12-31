@@ -47,11 +47,16 @@ export function validateStudio(studio?: StudioState) {
   }
 }
 
+function compatible<T extends {basis:string}>(entry:T|undefined,input:Input,shot:DirectorShot) {
+  if (!entry || entry.basis.includes('"visibleCutVersion":2')) return entry;
+  const cut = cutState(input,shot);
+  return cut.acceptsBasis(entry.basis) ? {...entry,basis:cut.basis} : entry;
+}
 export function findPlan(input: Input, shot: DirectorShot) {
-  return input.stage?.studio?.plans.find(p => p.key === artKey(input, "shot", shot.id));
+  return compatible(input.stage?.studio?.plans.find(p => p.key === artKey(input, "shot", shot.id)),input,shot);
 }
 export function findReview(input: Input, shot: DirectorShot) {
-  return input.stage?.studio?.reviews.find(r => r.key === artKey(input, "shot", shot.id));
+  return compatible(input.stage?.studio?.reviews.find(r => r.key === artKey(input, "shot", shot.id)),input,shot);
 }
 // An exterior/interior pair can be one doorway, but only by explicit link.
 export function doorwaySource(input: Input, shot: DirectorShot) {
@@ -82,6 +87,17 @@ function previousEvidence(input: Input, shot: DirectorShot, plan: Rehearsal) {
   const entry = findPlan(input, prior);
   const observations = review?.basis === cut.basis ? review.observations : [];
   return { prior, cut, entry, observations, basis: canonicalJson({ id: prior.id, cut: cut.basis, plan: entry?.plan, observations }) };
+}
+// A legacy rehearsal stored the entire preceding cut inside the previous-shot record.
+// Validate both layers. A changed observation or different plan must still invalidate it.
+export function matchesPrior(stored: string | undefined, prev: ReturnType<typeof previousEvidence>) {
+  if (stored === prev?.basis) return true;
+  if (!stored || !prev) return false;
+  try {
+    const old = JSON.parse(stored);
+    return typeof old?.cut === "string" && prev.cut.acceptsBasis(old.cut) &&
+      stored === canonicalJson({id:prev.prior.id,cut:old.cut,plan:prev.entry?.plan,observations:prev.observations});
+  } catch { return false; }
 }
 export function applyStudioChange<T>(content: ProjectContent<T>, change: StudioChange): void {
   const input = content as unknown as Input;
@@ -115,7 +131,7 @@ export function applyStudioChange<T>(content: ProjectContent<T>, change: StudioC
       if (!sample || sample.combined || sample.source.stale || !sample.source.sha256 || !sample.source.takeId)
         throw Error("请选择有明确源文件和候选的单一可见帧");
       const old = studio.reviews.find(r => r.key === key);
-      const observations = old?.basis === cut.basis ? old.observations.filter(x => x.frame !== o.frame) : [];
+      const observations = old && cut.acceptsBasis(old.basis) ? old.observations.filter(x => x.frame !== o.frame) : [];
       observations.push(detached(o));
       studio.reviews = studio.reviews.filter(r => r.key !== key);
       studio.reviews.push({ key, basis: cut.basis, observations: observations.sort((a,b) => a.frame - b.frame) });
@@ -193,7 +209,7 @@ export function joinIssues(input: Input, shot: DirectorShot, p: Rehearsal, cut: 
       end.source.retime?.kind === "hold" || previousShot(input,shot,{...p,relation:"auto"})?.id !== prev.prior.id ||
       (cut.firstFrame !== undefined && (end.frame+1 !== cut.firstFrame || cut.at(cut.firstFrame)?.combined)))
       issues.push("前镜留缝依据失效，须核实同场相邻镜的单一裁后出点。");
-    else if (entry.previousBasis !== previousEvidence(input, prev.prior, prior)?.basis ||
+    else if (!matchesPrior(entry.previousBasis, previousEvidence(input, prev.prior, prior)) ||
       joinIssues(input,prev.prior,prior,upstream).length)
       issues.push("留缝镜的上游依据已变化或未通过，请先复核翻页出点。");
     else if (prior.hand !== p.hand || prior.edge !== p.edge || prior.anchor !== p.anchor ||
@@ -209,7 +225,7 @@ export function joinIssues(input: Input, shot: DirectorShot, p: Rehearsal, cut: 
     if (entry && prior?.action === "pull") {
       if (prior.contactMode === "first-touch") {
         const earlier = previousEvidence(input, prev.prior, prior);
-        if (entry.previousBasis !== earlier?.basis || joinIssues(input,prev.prior,prior,upstream).length)
+        if (!matchesPrior(entry.previousBasis, earlier) || joinIssues(input,prev.prior,prior,upstream).length)
           issues.push("留缝到首次触纸的上游出点或记录需重新核对。");
         if (upstream.firstFrame === undefined || upstream.at(upstream.firstFrame)?.combined ||
             upstream.spans.length !== 1 || upstream.firstFrame+upstream.spans[0]!.outputFrames-1 !== upstream.lastFrame)
@@ -241,7 +257,7 @@ export function shotStudio(input: Input, shot: DirectorShot) {
   if (entry) {
     const p = entry.plan, cut = cutState(input, shot);
     const prev = previousEvidence(input, shot, p);
-    if (entry.basis !== cut.basis || entry.previousBasis !== prev?.basis)
+    if (entry.basis !== cut.basis || !matchesPrior(entry.previousBasis, prev))
       issues.push("空间排练依据已变化，请复核本镜和上镜的实际裁点、机位与选版。");
     issues.push(...joinIssues(input, shot, p, cut));
     if (p.relation !== "auto") {
@@ -252,3 +268,5 @@ export function shotStudio(input: Input, shot: DirectorShot) {
   }
   return { issues, visualStyle: art.visualStyle, references: art.references, basis, motion, continuityMode };
 }
+
+

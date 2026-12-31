@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
 import type { DirectorShot } from "../film";
-import { contactReport, emptyObservation, markerNames, phases, validateObservation, type Mark, type Observation } from "../stage/contact";
+import { pullTiming, contactReport, emptyObservation, markerNames, phases, validateObservation, type Mark, type Observation } from "../stage/contact";
 import type { CutState } from "../stage/cut-state";
-import { findReview } from "../stage/studio";
+import { findPlan, findReview } from "../stage/studio";
 import { ticksToSeconds } from "../timeline";
 import { acceptsRender } from "./render-identity";
 
@@ -16,6 +16,8 @@ type Props = {
 };
 const markerKeys = Object.keys(markerNames) as Mark[];
 export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
+  const saved = findPlan(snapshot,shot);
+  const plan = saved?.basis === cut.basis ? saved.plan : undefined;
   const prior = findReview(snapshot, shot);
   const active = prior?.basis === cut.basis ? prior : undefined;
   const observations = active?.observations ?? [];
@@ -66,6 +68,11 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
   const safeA = record?.marks.safeA, safeB = record?.marks.safeB;
   const canObserve = actual && !actual.combined && !actual.source.stale && actual.source.takeId && actual.source.sha256;
   return <div className="stack-8">
+    {plan?.action==="pull" && <p className="hint" data-testid="stage-pull-timing">
+      已保存计划为排练假设。以下按人工观察与候选入点比较，负值为提前，正值为延后。
+      {pullTiming(observations,cut,plan)}
+    </p>}
+    {saved && !plan && <small>排练依据已变化，复核并重新保存后才能引用部位和比较时点。</small>}
     {prior && !active && <p className="hint">旧观察已失效。再次记录将以当前裁窗重建，不继承旧标点。历史可用工程撤销恢复。</p>}
     {observations.length > 0 && <div className="row wrap">
       {observations.map(o => <button key={o.frame} onClick={() => select(o.frame)}>第 {o.frame} 帧 · 第 {o.attempt} 次 · {phases[o.phase]}</button>)}
@@ -131,11 +138,16 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
           <option value="unknown">未知</option><option value="clear">可清楚辨认</option><option value="finger">手指遮挡</option>
           <option value="sheet">压页遮挡</option><option value="reflection">反光</option>
         </select></label>
+        {plan?.anchor.trim() && <button type="button" data-testid="stage-use-plan-anchor"
+          disabled={busy || record.anchor===plan.anchor}
+          onClick={()=>setRecord({...record,anchor:plan.anchor})}>
+          {record.anchor===plan.anchor ? "与计划标识相同" : "确认实帧为计划部位并填入"} · {plan.anchor}
+        </button>}
         <label className="field">实物与部位标识<input data-testid="stage-observed-anchor" placeholder="据实填写，无法确认则留空" value={record.anchor}
           maxLength={300} onChange={e => setRecord({...record,anchor:e.target.value})}/></label>
         <label className="field">第几次尝试<input type="number" min={1} value={record.attempt} onChange={e => setRecord({...record,attempt:Number(e.target.value)})}/></label>
         {reading("纸张全长（相当于几页宽）","length",10)}
-        <label className="field">观察笔记<input value={record.note} placeholder="同一压边、抬纸、书页字迹、票号或露字时点" maxLength={500} onChange={e=>setRecord({...record,note:e.target.value})}/></label>
+        <label className="field">观察笔记（自由描述，不参与部位匹配）<input value={record.note} placeholder="同一压边、抬纸、书页字迹、票号或露字时点" maxLength={500} onChange={e=>setRecord({...record,note:e.target.value})}/></label>
       </div>
       <details><summary>过门与铃声</summary>
         <div className="welcome-grid">
@@ -158,3 +170,4 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
     </div>}
   </div>;
 }
+

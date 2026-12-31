@@ -25,7 +25,7 @@ import {
   type TranscriptionCapability,
 } from "../speech-align";
 import { ticksToSeconds } from "../timeline";
-import { resolveActiveCapability, routeSeal, guardedTransport, type CloudGatewayContext } from "./cloud-gateway";
+import { authorizeCloudRequest, resolveActiveCapability, routeSeal, guardedTransport, type CloudGatewayContext } from "./cloud-gateway";
 import type { Snapshot } from "./contracts";
 import type { StagedReceiptPayload } from "./receipt-ingestor";
 
@@ -60,16 +60,17 @@ export async function dispatchCloudCharacterVoice(
   const prepared = prepareGoogleSpeechRequest(
     capability,
     target,
-    randomUUID(),
+    ctx.single?.attemptId ?? randomUUID(),
     { text: binding.spokenText, voice, style },
     now(),
   );
 
-  const auth = ctx.runtimeStore.authorizeRequest(
+  const auth = authorizeCloudRequest(ctx,
     prepared,
     "voice",
-    { maxInputChars: binding.spokenText.length },
+    { maxInputChars: binding.spokenText.length + style.length },
     { now: now(), ...(options.singleRequestOverrideId ? { singleRequestOverrideId: options.singleRequestOverrideId } : {}) },
+    seal,
   );
 
   const transport = guardedTransport(ctx,"voice",seal,auth.credit.expiresAt);
@@ -176,7 +177,7 @@ export async function dispatchCloudSpeechAlignment(
     targetId: binding.lineId,
     revision: binding.bindingId,
   };
-  const prepared = prepareTranscription(cap, target, randomUUID(), {
+  const prepared = prepareTranscription(cap, target, ctx.single?.attemptId ?? randomUUID(), {
     audio: approvedAudio,
     placement: binding.placement,
     expectedTurns: binding.expectedTurns,
@@ -184,11 +185,12 @@ export async function dispatchCloudSpeechAlignment(
     languageCodes: [binding.language],
   }, now());
 
-  const auth = ctx.runtimeStore.authorizeRequest(
+  const auth = authorizeCloudRequest(ctx,
     prepared.request,
     "speech-alignment",
     { durationSec: Math.max(1, Math.ceil(ticksToSeconds(approvedAudio.durationTick))) },
     { now: now(), ...(options.singleRequestOverrideId ? { singleRequestOverrideId: options.singleRequestOverrideId } : {}) },
+    seal,
   );
 
   const transport = guardedTransport(ctx,"speech-alignment",seal,auth.credit.expiresAt);

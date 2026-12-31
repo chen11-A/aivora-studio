@@ -1,7 +1,7 @@
 import {ManualReturn} from "./ManualReturn";
 import {ContinuityReference} from "./ContinuityReference";
 import {ComfyShotPanel} from "./ComfyShotPanel";
-import type {DesktopResponse} from "../app/contracts";
+import type {DesktopRequest,DesktopResponse} from "../app/contracts";
 import {ObservationPanel} from "./ObservationPanel";
 import type {ObservationSelection} from "../app/extra-contracts";
 import {useState} from "react";
@@ -53,7 +53,7 @@ export function TakePanel({snapshot,shotId,busy,edit,onProject}:{snapshot:Snapsh
  </details>;
 }
 
-export function BatchPanel({snapshot,shotIds,busy}:{snapshot:Snapshot;shotIds:string[];busy:boolean}){
+export function BatchPanel({snapshot,shotIds,busy,act}:{snapshot:Snapshot;shotIds:string[];busy:boolean;act:(request:DesktopRequest,description:string)=>Promise<void>}){
  const proposal=currentDirectorProposal(snapshot.film);
  const available=proposal?.shots.filter(shot=>shotIds.includes(shot.id)&&!snapshot.production.takeSelections.some(item=>item.shotId===shot.id&&item.locked))??[];
  const [selected,setSelected]=useState<string[]>([]);const [review,setReview]=useState<BatchReview>();const [error,setError]=useState("");const [requesting,setRequesting]=useState(false);
@@ -80,8 +80,8 @@ export function BatchPanel({snapshot,shotIds,busy}:{snapshot:Snapshot;shotIds:st
  {valid.canDispatch&&<button disabled={busy||requesting||!!valid.sampleDigest&&approved!==valid.sampleDigest||
    !!valid.paid&&(!limit||Math.floor(Number(limit)*1e6)<(valid.estimatedCeilingMicrosUsd??Infinity))}
  onClick={()=>{setReview(undefined);setError("");setRequesting(true);
- void window.aivoraV4.request({kind:"authorizeBatch",projectId:valid.projectId,revision:valid.revision,digest:valid.digest,
- ...(valid.paid?{paidLimitMicrosUsd:Math.floor(Number(limit)*1e6)}:{}),...(approved?{sampleDigest:approved}:{})})
+ void act({kind:"authorizeBatch",projectId:valid.projectId,revision:valid.revision,digest:valid.digest,
+ ...(valid.paid?{paidLimitMicrosUsd:Math.floor(Number(limit)*1e6)}:{}),...(approved?{sampleDigest:approved}:{})},"批次回片核对")
  .catch(e=>setError(e instanceof Error?e.message:String(e))).finally(()=>setRequesting(false));}}>
  {valid.paid?"确认实付并提交这一镜":"批准本批次并立即发送"}</button>}
  <button onClick={()=>setReview(undefined)}>取消批次</button></div></section>}

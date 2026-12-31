@@ -1,0 +1,194 @@
+import { randomUUID } from "node:crypto";
+import { canonicalJson, detached } from "../core/json";
+import { digest } from "../providers/contracts";
+import { quoteMaxCostCeiling, type PreparedRequest, type QuoteParameters, type RuntimeStore, type RuntimeTask } from "../providers";
+import type { CloudDecision, SingleCloudRequest, SingleCloudResponse, SingleCloudReview, Snapshot } from "./contracts";
+
+export interface SingleCloudTicket {
+  readonly attemptId: string;
+  authorize(request: PreparedRequest, task: RuntimeTask, params: QuoteParameters, seal: string, basis?: string):
+    ReturnType<RuntimeStore["authorizeRequest"]>;
+  assertSubmission(task: RuntimeTask, body: RequestInit["body"]): void;
+}
+
+interface Host {
+  readonly runtimeStore: RuntimeStore;
+  /** The session object is stable across calls, unlike the scoped RuntimeStore proxy. */
+  readonly vision: object;
+  readonly instanceKey?: string;
+  readonly sessionEpoch?: number;
+  readonly currentInstance?: () => string;
+}
+interface Ticket {
+  request: SingleCloudRequest;
+  attemptId: string;
+  issuedAt: number;
+  digest?: string;
+  expiresAt?: number;
+  submitting?: boolean;
+}
+const sessions = new WeakMap<object, Ticket>();
+
+/** The gateways stage receipts on success. Interrupt before their authorization line on a quote,
+ * so preparation uses the exact same provider compiler without constructing a fake receipt. */
+class QuoteReady extends Error {
+  constructor(readonly review: SingleCloudReview) { super("本地报价已准备"); }
+}
+
+function requestSummary(source: SingleCloudRequest, prepared: PreparedRequest, params: QuoteParameters) {
+  // Only decode bodies produced by our adapters. No binary payload or credential goes over IPC.
+  const wire = JSON.parse(prepared.body);
+  const media: SingleCloudReview["media"] = [];
+  const attach = (role: string, mimeType: string, data: string) => {
+    const bytes = Buffer.from(data,"base64");
+    const sha256 = digest(bytes);
+    media.push({role, mimeType, sha256, byteLength:bytes.length});
+    return "SHA-256 " + sha256;
+  };
+  const parts = Array.isArray(wire.input) ? wire.input : wire.content ?? [];
+  for (const part of parts) {
+    if (typeof part.data === "string") {
+      const role = part.type === "audio" ? "独立配音 WAV" :
+        wire.generation_config?.video_config?.task === "image_to_video" ? (media.length ? "尾帧" : "首帧") : "普通参考";
+      part.data = attach(role, part.mime_type, part.data);
+    }
+    if (part.type === "image_url") {
+      const [prefix, encoded] = part.image_url.url.split(",");
+      const role = part.role === "first_frame" ? "首帧" : part.role === "last_frame" ? "尾帧" : "普通参考";
+      part.image_url.url = attach(role, prefix.slice(5,-7), encoded);
+    }
+  }
+  const requestText: string = wire.prompt ?? wire.contents?.[0]?.parts?.[0]?.text ??
+    parts.find((part: {type:string}) => part.type === "text")?.text ?? parts[0]?.content?.[0]?.text ?? "";
+  const target = (() => {
+    switch (source.kind) {
+      case "cloudVideo": {
+        const mode = source.reshootMode === "shot-endpoints" ? "本镜首尾保留 · 两张实帧" :
+          source.reshootMode === "tail-extend" ? "尾段续拍 · 零起第 " + source.splitAtFrame + " 帧" :
+          source.reshootMode === "seam-bridge" ? "接缝桥接 · 下一镜 " + source.nextShotId : "完整镜头";
+        return [source.shotId,mode,params.durationSec+" 秒",params.resolution,wire.ratio ?? wire.response_format?.aspect_ratio].join(" · ");
+      }
+      case "cloudDirector": return "当前提纲全部节拍 · 输出最多 " + params.maxOutputTokens + " tokens";
+      case "cloudImage": return [source.entityId,source.variantId,source.role,wire.size,wire.quality].filter(Boolean).join(" · ");
+      case "cloudVoice": return [source.shotId,source.beatId,source.subtitle?.language,wire.generation_config.speech_config[0].voice,
+        parts[0].content[0].annotations[0].style].filter(Boolean).join(" · ");
+      case "cloudSpeechAlign": return [source.lineId,source.audioClipId,source.language,"完整独立音频，按 " + params.durationSec + " 秒估价"].join(" · ");
+    }
+  })();
+  return { target, media, requestText, details: JSON.stringify(wire,null,2) };
+}
+
+function compileReview(
+  host: Host, ticket: Ticket, snapshot: Snapshot, request: PreparedRequest, task: RuntimeTask,
+  params: QuoteParameters, seal: string, inputBasis?: string,
+): SingleCloudReview {
+  const {runtimeStore:store} = host;
+  const {scope} = request;
+  const now = Date.now();
+  const account = store.findAccount(scope.accountId);
+  if (!account?.checkedAt || (account.videoOnly && task !== "video")) throw Error("当前账户或任务目录无效。");
+  if (store.ledger.find(request.id)) throw Error("本单已有记录，请核对原单，不要重复提交。");
+  const paid = account.fundingTier === "tier3_unverified";
+  const zero = account.fundingTier === "tier1_zero_paid";
+  const proof = store.verifiedFunding(account,now);
+  const provider = account.scope.provider;
+  const quote = quoteMaxCostCeiling(provider,scope.model,task,params,ticket.issuedAt);
+  if (!quote && !zero) throw Error("此模型暂无可核实的费用上界，禁止提交。");
+  const amount = zero ? 0 : quote!.maxMicrosUsd;
+  const usage = store.ledger.scopeUsage(scope.billingScope);
+  const reason = paid && store.getPolicy().grantOnlyMode ? "仅赠金已启用，此账户不能保证仅扣赠金。" :
+    !paid && !proof ? "缺少独立有效的资金证明，自填等级不能授权发送。" :
+    paid && store.ledger.pendingForApproval(scope.billingScope,provider).held > 0 ? "仍有未核对的预占，请先核对原单。" :
+    account.fundingTier === "tier2_isolated_grant" &&
+    usage.heldMicrosUsd + usage.settledMicrosUsd + amount > account.grantCeilingMicrosUsd ? "剩余隔离赠金不足。" : undefined;
+  const expiresAt = Math.min(ticket.issuedAt+120000, account.checkedAt+1800000, proof?.expiresAt ?? Infinity, quote?.expiresAt ?? Infinity);
+  if (now < ticket.issuedAt || now >= expiresAt) throw Error("本次核价已过期，请重新核对。");
+  const review = {
+    action:ticket.request.kind, projectId:snapshot.project.id, projectTitle:snapshot.project.title, revision:snapshot.revision,
+    requestId:request.id, provider, account:account.label, accountId:scope.accountId, credentialRevision:scope.credentialRevision,
+    remoteProjectId:scope.remoteProjectId, billingScope:scope.billingScope, model:scope.model, modelVersion:scope.modelVersion,
+    checkedAt:account.checkedAt, expiresAt, paid, ceilingMicrosUsd:amount, priceSource:zero?"独立零实付证明":quote!.priceSource,
+    ...(reason ? {reason}:{}), bodySha256:digest(request.body), ...requestSummary(ticket.request,request,params),
+  };
+  const hash = digest(canonicalJson([ticket.request, ticket.attemptId, ticket.issuedAt, host.instanceKey ?? null,
+    host.sessionEpoch ?? null, store.ledger.identity(), seal, inputBasis ?? null, task, params, usage, review]));
+  return {...review,digest:hash};
+}
+
+/** Consume before awaiting any snapshot, file decode, network operation or key lookup. */
+export async function withCloudDecision<T>(
+  host: Host, input: SingleCloudRequest | CloudDecision,
+  snapshotFor: (request: SingleCloudRequest) => Promise<{kind:"project";directory:string;snapshot:Snapshot}>,
+  run: (request: SingleCloudRequest, ticket: SingleCloudTicket, project: {kind:"project";directory:string;snapshot:Snapshot}) => Promise<T>,
+): Promise<T | SingleCloudResponse | {kind:"cancelled"}> {
+  const owner = host.vision;
+  const prior = sessions.get(owner);
+  if (input.kind === "cancelCloud") {
+    if (prior?.digest && prior.digest === input.digest) sessions.delete(owner);
+    return {kind:"cancelled"};
+  }
+  if (prior?.submitting) throw Error("已有单笔请求正在提交或等待结果，请勿重复操作。");
+  let ticket: Ticket;
+  if (input.kind === "confirmCloud") {
+    if (!prior?.digest || prior.digest !== input.digest) throw Error("未核价、批准已失效或已使用，请先核对原单。");
+    sessions.delete(owner);
+    if (input.consent !== true || input.projectId !== prior.request.projectId || input.revision !== prior.request.revision ||
+        Object.keys(input).some(k => !["kind","digest","consent","projectId","revision","paidLimitMicrosUsd"].includes(k)))
+      throw Error("未明确同意本笔请求，或提交范围已变化。");
+    if (!prior.expiresAt || Date.now() >= prior.expiresAt || Date.now() < prior.issuedAt)
+      throw Error("本次核价已过期。");
+    // No renderer-supplied parameters can replace any field of the reviewed draft.
+    input = {...input};
+    ticket = {...prior, digest:undefined, submitting:true};
+  } else {
+    ticket = {request:detached(input),attemptId:randomUUID(),issuedAt:Date.now()};
+  }
+  sessions.set(owner,ticket);
+  const current = () => {
+    if (sessions.get(owner) !== ticket || (host.currentInstance && host.currentInstance() !== host.instanceKey))
+      throw Error("工程实例或待确认请求已变化，请重新核对。");
+  };
+  let approval: {task:RuntimeTask; expiresAt:number; bodySha256:string} | undefined;
+  let preview = false;
+  try {
+    const project = await snapshotFor(ticket.request);
+    current();
+    const result = await run(ticket.request, {
+      attemptId:ticket.attemptId,
+      authorize(request,task,params,seal,basis) {
+        current();
+        if (approval || request.target.projectId !== ticket.request.projectId) throw Error("禁止重复授权或跨工程提交。");
+        const review = compileReview(host,ticket,project.snapshot,request,task,params,seal,basis);
+        if (input.kind !== "confirmCloud") throw new QuoteReady(review);
+        if (review.reason) throw Error(review.reason);
+        if (review.digest !== input.digest) throw Error("实际输入、模型、目录、账户或费用已变化，请重新核价。");
+        if (review.paid && (!Number.isSafeInteger(input.paidLimitMicrosUsd) ||
+            input.paidLimitMicrosUsd! < review.ceilingMicrosUsd)) throw Error("缺少有效实付上限或本笔报价超限。");
+        const auth = host.runtimeStore.authorizeRequest(request, task, params, {
+          now:Date.now(), ...(review.paid ? {singleRequestOverrideId:request.id} : {}),
+        });
+        if (auth.approval.maxMicrosUsd !== review.ceilingMicrosUsd || auth.credit.boundMicrosUsd !== review.ceilingMicrosUsd ||
+            review.paid !== (auth.credit.funding === "explicit-paid-once")) throw Error("预占金额或费用来源已变化。");
+        approval = {task,expiresAt:review.expiresAt,bodySha256:review.bodySha256};
+        return auth;
+      },
+      assertSubmission(task,body) {
+        current();
+        if (!approval || task !== approval.task || typeof body !== "string" || digest(body) !== approval.bodySha256 ||
+            Date.now() >= approval.expiresAt || Date.now() < ticket.issuedAt) throw Error("本笔授权已失效或正文变化，未提交。");
+      },
+    }, project);
+    return result;
+  } catch (error) {
+    if (!(error instanceof QuoteReady) || input.kind === "confirmCloud") throw error;
+    current();
+    if (!error.review.reason) {
+      ticket.digest = error.review.digest;
+      ticket.expiresAt = error.review.expiresAt;
+      preview = true;
+    }
+    return {kind:"cloudReview",review:error.review};
+  } finally {
+    if (!preview && sessions.get(owner) === ticket) sessions.delete(owner);
+  }
+}

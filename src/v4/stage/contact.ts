@@ -1,3 +1,4 @@
+import { ticksToSeconds } from "../timeline";
 export const phases = {
   unknown: "看不清", closed: "合书", open: "书已摊开", corner: "摊开书页下仅露纸角", approach: "留缝靠近", page: "触书页", touch: "触纸角",
   grip: "夹住", pull: "沿页平移", held: "停稳仍夹持", lifted: "向上掀起", slipped: "滑落或重夹",
@@ -123,3 +124,37 @@ export function contactReport(records: Observation[], lastFrame: number) {
     : exposed === null ? "未知纸张全长，不能认定半张" : Math.abs(exposed-.5) > .05 ? "估算露出量偏离半张" : "";
   return { displacement, drift, exposed, reason };
 }
+
+/** Compare human labels on the candidate clock. No interpolation through missing frames. */
+export function pullTiming(records: readonly Observation[], cut: Pick<import("./cut-state").CutState,"at">,
+  plan: Pick<import("./rehearsal").Rehearsal,"anchor"|"startSec"|"stopSec">) {
+  const ordered = [...records].sort((a,b)=>a.frame-b.frame);
+  const pulls = ordered.filter(o=>o.phase==="pull");
+  const first = pulls[0];
+  if (!first || !plan.anchor.trim()) return "证据不足，请先确认计划部位并记录平抽帧。";
+  if (pulls.some(o=>o.attempt!==first.attempt)) return "存在多次平抽，不能合并比较。";
+  const stop = ordered.find(o=>o.frame>first.frame && o.phase==="held" && o.attempt===first.attempt);
+  if (!stop || pulls.some(o=>o.frame>stop.frame)) return "证据不足，需补停稳帧或分开多次动作。";
+  const sample = cut.at(first.frame);
+  const valid = (o:Observation) => {
+    const at = cut.at(o.frame);
+    return o.anchor===plan.anchor && o.attempt===first.attempt && o.visibility==="clear" &&
+      at && !at.combined && !at.source.stale && at.source.sha256 && at.source.takeId &&
+      at.source.clipId===sample?.source.clipId && at.relativeTick!==undefined && at.relativeTick>=0 &&
+      at.source.retime?.kind!=="hold";
+  };
+  if (ordered.some(o=>o.frame>=first.frame && o.frame<=stop.frame &&
+    (!valid(o) || (o!==stop && o.phase!=="pull"))))
+    return "证据不足，需同一部位、同次夹持、同一清晰片段的连续动作。";
+  function describe(o:Observation,prev:Observation["phase"],label:string,planned:number) {
+    const before = ordered.find(r=>r.frame===o.frame-1);
+    const tick = cut.at(o.frame)!.relativeTick!;
+    const exact = before && before.phase===prev && valid(before) && cut.at(before.frame)!.relativeTick!<tick;
+    const actual = ticksToSeconds(tick);
+    const delta = actual-planned;
+    return (exact ? label : "首次标记"+label+"（缺相邻前帧证据）")+" 第"+o.frame+"帧，候选 "+actual.toFixed(3)+
+      " 秒，计划 "+planned.toFixed(3)+" 秒，差 "+(delta>0?"+":"")+delta.toFixed(3)+" 秒";
+  }
+  return describe(first,"grip","平抽启动",plan.startSec)+"。"+describe(stop,"pull","停稳",plan.stopSec)+"。";
+}
+

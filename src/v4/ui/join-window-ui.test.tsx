@@ -101,6 +101,53 @@ it("blocks short windows, changed references, rejected footage, old overlay bind
   expect(()=>prepare(moving)).toThrow(/动态/);
 });
 
+it("keeps hard audio cues while comparing full takes and clears confirmations on edits",async()=>{
+  const snapshot=fixture();
+  const span=compileTimeline(snapshot.timeline).videoSpans[1]!;
+  const edit=vi.fn(),holder=document.createElement("div");
+  document.body.append(holder);
+  const root=createRoot(holder);
+  vi.stubGlobal("React",React);
+  vi.stubGlobal("confirm",()=>true);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  try{
+    await React.act(async()=>root.render(React.createElement(EditorWindow,{snapshot,span,frame:60,disabled:false,edit})));
+    const panel=holder.querySelector<HTMLElement>('[data-testid="join-window"]')!;
+    const select=panel.querySelector("select")!;
+    const choose=(id:string)=>React.act(async()=>{
+      select.value=id;
+      select.dispatchEvent(new Event("change",{bubbles:true}));
+    });
+    const set=(label:string,value:string)=>React.act(async()=>{
+      const field=panel.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,value);
+      field.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    await choose("b");
+    await set("动作 1","96");await set("声音 1","96");
+    await set("动作 2","120");await set("声音 2","119");
+    expect(panel.textContent).toContain("相差 1 帧");
+    expect(panel.querySelector("button")!.disabled).toBe(true);
+    await set("声音 2","120");
+    const approve=async()=>{
+      for(const box of panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+        await React.act(async()=>box.click());
+    };
+    await approve();
+    expect(panel.querySelector("button")!.disabled).toBe(false);
+    await choose("a");
+    expect(panel.textContent).toContain("声点需同时填写");
+    await choose("b");
+    expect(panel.querySelector("button")!.disabled).toBe(true);
+    await approve();
+    await React.act(async()=>panel.querySelector("button")!.click());
+    expect(edit.mock.calls[0]?.[0].windowEdit.anchors).toEqual([{source:96,target:96},{source:120,target:120}]);
+  } finally {
+    await React.act(async()=>root.unmount());
+    holder.remove();vi.unstubAllGlobals();
+  }
+});
+
 it("rejects discontinuous locks, a different shot, retiming and a cut inside the replacement",()=>{
   const s=fixture(), command=prepareJoinWindow(s,"18","b",0);
   const [a,b]=s.timeline.tracks[0]!.clips;

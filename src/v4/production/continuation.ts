@@ -3,7 +3,8 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectAsset, ProjectSnapshot } from "../core";
 import { currentDirectorProposal, type DirectorShot } from "../film";
-import { shotStudio } from "../stage/studio";
+import { findPlan, shotStudio } from "../stage/studio";
+import { rehearsalDirection } from "../stage/direction";
 import { eventPrompt } from "../film/events";
 import { activeRevisionCards } from "../film/feedback";
 import { continuityBasis, displayEndpoint } from "../app/continuity-basis";
@@ -21,7 +22,7 @@ export interface FailureClassification {
   readonly remediation: string;
 }
 
-export type PartialReshootMode = "seam-bridge" | "tail-extend" | "local-comfy-control";
+export type PartialReshootMode = "seam-bridge" | "tail-extend" | "local-comfy-control" | "shot-endpoints";
 
 export interface ContinuationPlan {
   readonly shotId: string;
@@ -145,6 +146,7 @@ function buildShotNarrativePrompt(
   snapshot: ProjectSnapshot<TimelineDocument>,
   shot: DirectorShot,
   continuityNote: string,
+  offset = 0,
 ): { prompt: string; revisionCardIds: string[] } {
   const outline = snapshot.film.outline!;
   const scene = outline.scenes.find((s) => s.id === shot.sceneId);
@@ -155,6 +157,7 @@ function buildShotNarrativePrompt(
   const { visualStyle: style, motion } = shotStudio(snapshot, shot);
   const camera = motion ?? shot.cameraIntent;
   const cards = activeRevisionCards(snapshot, shot.id);
+  const rehearsal = findPlan(snapshot, shot);
 
   const beatLines = beats.map((b) => {
     if (b.kind === "dialogue") {
@@ -169,7 +172,8 @@ function buildShotNarrativePrompt(
     `场次：${scene?.title ?? shot.sceneId}${loc ? `（地点：${loc.name}）` : ""}。`,
     `镜头类型：${shot.category ?? shot.title}${camera ? `，机位运动：${camera}` : ""}。`,
     continuityNote, eventPrompt(outline, shot),
-    `必演叙事节拍：\n${beatLines.join("\n")}`,
+    rehearsal ? rehearsalDirection(rehearsal.plan, offset) : "",
+    (offset ? "整镜背景（仅续接锚点后尚未完成的动作）" : "必演叙事节拍") + "：\n" + beatLines.join("\n"),
     cards.length
       ? `导演修订要求（必须修正）：\n${cards.map((c) => `- ${c.actionInstruction}`).join("\n")}`
       : "",
@@ -358,21 +362,27 @@ export async function compilePartialReshootPlan(
   const selected = { studioBasis: studio.basis, selectedReferenceIds: selectedCandidates.map(c => c.id) };
   await mkdir(stagingDir, { recursive: true });
 
-  if (input.reshootMode === "seam-bridge") {
+  const same = input.reshootMode === "shot-endpoints";
+  if (same || input.reshootMode === "seam-bridge") {
     if (!modes.includes("first-last")) {
       throw new Error("当前所选视频模型不支持首尾帧锚定（first-last），已拒绝伪装局部接缝重拍；请切换支持首尾帧的模型或使用本地剪辑叠化。");
     }
     const idx = proposal.shots.findIndex((s) => s.id === shot.id);
-    const leftShotId = idx > 0 ? proposal.shots[idx - 1]!.id : shot.id;
-    const rightShotId = input.nextShotId ?? (idx + 1 < proposal.shots.length ? proposal.shots[idx + 1]!.id : undefined);
+    const leftShotId = !same && idx > 0 ? proposal.shots[idx - 1]!.id : shot.id;
+    const rightShotId = same ? shot.id : input.nextShotId ?? proposal.shots[idx + 1]?.id;
     const leftAdopted = findAdoptedTake(snapshot, leftShotId);
     const rightAdopted = rightShotId ? findAdoptedTake(snapshot, rightShotId) : undefined;
     if (!leftAdopted || !rightAdopted) {
+      if (same) throw Error("本镜尚未采用视频，无法取本镜首尾实帧。");
       throw new Error("首尾帧接缝桥接需要相邻前后镜头均已有已采用视频片段，才能提取真实末帧与首帧。");
     }
-    if (!idx || rightShotId !== proposal.shots[idx + 1]?.id) throw Error("请核实桥接前后镜。");
-    const left = displayEndpoint(snapshot,leftShotId,"last");
-    const right = displayEndpoint(snapshot,rightAdopted.take.shotId,"first");
+    if (!same && (!idx || rightShotId !== proposal.shots[idx + 1]?.id)) throw Error("请核实桥接前后镜。");
+    if (same && (input.nextShotId || input.splitAtFrame !== undefined)) throw Error("本镜重拍不能混用相邻镜或续拍起点。");
+    const left = displayEndpoint(snapshot,leftShotId,same ? "first" : "last");
+    const right = displayEndpoint(snapshot,rightAdopted.take.shotId,same ? "last" : "first");
+    const seconds = ticksToSeconds(same ? left.outputFrames * frameTick : shot.durationTick);
+    const durationSeconds = clampProviderDuration(seconds, capability, "first-last");
+    if (same && Math.abs(durationSeconds-seconds)>1e-6) throw Error("本镜实际长度与模型支持的整数秒范围不符，不能静默改时长。");
     const leftTail = await extractExactFrameReference(
       await verifiedPath(left,resolveMedia),
       left.sourceTick,
@@ -389,17 +399,19 @@ export async function compilePartialReshootPlan(
       tools,
       signal,
     );
+    if (same && leftTail.sha256 === rightHead.sha256) throw Error("本镜首尾实帧完全相同，请核对动作与裁点。");
     const { prompt, revisionCardIds } = buildShotNarrativePrompt(
       snapshot,
       shot,
-      `局部重拍（首尾帧接缝桥接）：严格从首帧动作自然过渡到尾帧构图。${input.instruction?.trim() ? `附加修正：${input.instruction.trim()}` : ""}`,
+      (same ? "沿用本镜首尾两帧，保持机位、物件、服饰材质和照明连续。" : "局部重拍（首尾帧接缝桥接）：严格从首帧动作自然过渡到尾帧构图。") +
+        (input.instruction?.trim() ? "附加修正：" + input.instruction.trim() : ""),
     );
     return {
       shotId: shot.id,
       continuityMode: "same-camera",
       mode: "first-last",
       prompt,
-      durationSeconds: clampProviderDuration(ticksToSeconds(shot.durationTick), capability, "first-last"),
+      durationSeconds,
       aspectRatio,
       ...selected, referenceCandidateIds: [],
       references: [leftTail, rightHead],
@@ -408,6 +420,7 @@ export async function compilePartialReshootPlan(
   }
 
   // tail-extend: preserve first N frames of current adopted take and reshoot from frame N onward via `first-frame`.
+  if (input.reshootMode !== "tail-extend") throw Error("未知重拍方式。");
   if (!modes.includes("first-frame")) {
     throw new Error("当前所选视频模型不支持首帧续拍（first-frame），已拒绝伪装局部后半段重拍。");
   }
@@ -433,6 +446,7 @@ export async function compilePartialReshootPlan(
     snapshot,
     shot,
     `局部重拍（自第 ${splitFrame} 帧锚点向后续拍）：保持锚点帧人物姿态与场景光线自然延续。${input.instruction?.trim() ? `附加修正：${input.instruction.trim()}` : ""}`,
+    ticksToSeconds(splitFrame * frameTick),
   );
   return {
     shotId: shot.id,

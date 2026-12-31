@@ -19,7 +19,7 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
   const scenes = (proposal ? outline?.scenes ?? [] : snapshot.scenes).filter((s) => s.episodeId === activeEpisodeId);
   const shots = (proposal ? proposal.shots : snapshot.shots).filter((s) => scenes.some((sc) => sc.id === s.sceneId));
   const videoClips = snapshot.timeline.tracks.find((t) => t.kind === "video")?.clips ?? [];
-  const [reshootModes, setReshootModes] = useState<Record<string, "full" | "seam-bridge" | "tail-extend">>({});
+  const [reshootModes, setReshootModes] = useState<Record<string, "full" | "seam-bridge" | "tail-extend" | "shot-endpoints">>({});
   const [splits,setSplits]=useState<Record<string,string>>({});
 
   if (!shots.length) {
@@ -179,6 +179,7 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
                           onChange={(e) => setReshootModes((old) => ({ ...old, [shot.id]: e.target.value as typeof mode }))}
                         >
                           <option value="full">完整镜头生成</option>
+                          <option value="shot-endpoints">本镜重拍 · 沿用采用段真实首尾帧</option>
                           <option value="seam-bridge">接缝首尾桥接重拍</option>
                           <option value="tail-extend">尾帧顺接延展重拍</option>
                         </select>
@@ -200,8 +201,8 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
                           }, mode === "full" ? "云端生成镜头视频" : "云端局部重拍")}
                         >
                           {mode === "full"
-                            ? <><Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> 云端生成</>
-                            : <><RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" /> 局部重拍</>}
+                            ? <><Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> 云端生成 · 核价</>
+                            : <><RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" /> {mode === "shot-endpoints" ? "本镜重拍" : "局部重拍"} · 核价</>}
                         </button>
                       </div>
                     )}

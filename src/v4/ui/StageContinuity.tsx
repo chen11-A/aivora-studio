@@ -5,6 +5,7 @@ import { artForShot, isLocked } from "../stage/art";
 import { cutState, projectedEnd } from "../stage/cut-state";
 import { actions, angles, initialRehearsal, localRehearsal, rehearsalState, relations, validateRehearsal, type Action, type Rehearsal } from "../stage/rehearsal";
 import { doorwaySource, findPlan, joinIssues, previousShot, shotStudio } from "../stage/studio";
+import { rehearsalDirection } from "../stage/direction";
 import { ticksPerFrame, ticksToSeconds, TICKS_PER_SECOND } from "../timeline";
 import { StageFrameReview } from "./StageFrameReview";
 import { ThreePreview } from "./StageView";
@@ -73,7 +74,7 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
     <p>{shot.title} · {duration.toFixed(3)} 秒 · 成片 {snapshot.timeline.width} × {snapshot.timeline.height}
       {saved ? " · 已有排练记录" : " · 尚未保存调度"}</p>
     <small>{art.visualStyle || "请在角色场景页核对美术规范"} · {art.frozen ? "美术已冻结" : "未冻结"}</small>
-    <p className="hint">选择动作模板后可按本镜节拍改写。开度、站位、纸长和动作时间均为本地假设。此处独立简模不修改场级机位，不自动设置首尾图、不触发生成。</p>
+    <p className="hint">起动和到位节拍来自模板假设，可按本镜修改，不能当作回片实测。开度、站位、纸长和动作时间均为本地假设。此处独立简模不修改场级机位，不自动设置首尾图、不触发生成。</p>
     <div className="welcome-grid">
       <label className="field">局部动作<select data-testid="stage-action" value={draft.action}
         onChange={e => { setDraft(initialRehearsal(e.target.value as Action, duration, ticksToSeconds(step))); setAt(0); setPreview(false); }}>
@@ -177,6 +178,7 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
     </details>
     <section data-testid="stage-issues" className="stack-8">
       {saved && output.issues.map((message,i) => <small role="alert" key={i}>保存版 · {message}</small>)}
+      {saved && !output.issues.length && <small>已保存的排练将写入视频动作说明。简模留在本机，动作是否达标仍需看片。{rehearsalDirection(saved.plan)}</small>}
       {previewIssues.map((message,i) => <small key={i}>草案 · {message}</small>)}
       <div className="row wrap">
         <button data-testid="stage-save" className="primary" disabled={busy || locked || !measured}
@@ -202,3 +204,4 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
     </section>
   </div>;
 }
+

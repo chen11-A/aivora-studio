@@ -38,6 +38,30 @@ it("imports only a project-scoped file, leaving grant policy and all routes unto
  expect(()=>importConnection(store,vault,"file-openai",p)).toThrow(/未覆盖/);
  expect(store.listAccounts()).toHaveLength(1);
 });
+it("chooses only one service in an explicit combined file, preserving the other connection",()=>{
+ const p=join(root,"pair.txt"),google="AIza"+"fixture".repeat(5);
+ writeFileSync(p,"\uFEFF"+testKey+"\r\n\r\n\n"+google);
+ importConnection(store,vault,"file-pair-openai",p);
+ const first=store.listAccounts()[0]!;
+ expect(store.listAccounts()).toHaveLength(1);
+ expect(vault.decryptString(Buffer.from(first.keyCipher,"base64"))).toBe(testKey);
+ writeFileSync(p,google+"\n\nOPENAI_API_KEY="+testKey+"unused");
+ importConnection(store,vault,"file-pair-google",p);
+ const second=store.listAccounts().find(a=>a.scope.provider==="google")!;
+ expect(second.videoOnly).toBe(true);
+ expect(vault.decryptString(Buffer.from(second.keyCipher,"base64"))).toBe(google);
+ expect(store.findAccount(first.scope.accountId)).toEqual(first);
+ expect(store.listRoutes()).toEqual([]);
+ expect(store.getPolicy().grantOnlyMode).toBe(true);
+});
+it("rejects extra, duplicate, swapped and unrecognized rows atomically",()=>{
+ const p=join(root,"invalid.txt"),google="AIza"+"fixture".repeat(5);
+ for(const text of [google,testKey+"\n"+testKey,google+"\n"+google,testKey+"\nextra\n"+google,"OPENAI_API_KEY="+google+"\n"+testKey]){
+   writeFileSync(p,text);
+   expect(()=>importConnection(store,vault,"file-pair-google",p)).toThrow(/未导入/);
+ }
+ expect(store.listAccounts()).toHaveLength(0);
+});
 it("refuses mixed files, non-project keys, unavailable storage and provider errors without echoing input",()=>{
  const p=join(root,"connection.txt");
  for(const value of [testKey+'\nmore','OPENAI_API_KEY=other','sk-'+'x'.repeat(100),'x'.repeat(4100)]) {

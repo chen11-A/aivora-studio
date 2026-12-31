@@ -32,7 +32,8 @@ describe("model choices in the desktop UI", () => {
     const openai = account("openai", [...other, ...supported]);
     const snapshot = structuredClone(openai);
     expect(compatibleRouteChoices([openai], "vision", now).map(({ model }) => model.id)).toEqual(supported);
-    expect(compatibleRouteChoices([openai], "director", now)).toEqual(listedRouteChoices([openai], "director", now));
+    expect(listedRouteChoices([openai], "director", now)).toHaveLength(other.length + supported.length);
+    expect(compatibleRouteChoices([openai], "director", now).map(({model}) => model.id)).toEqual(supported);
     expect(openai).toEqual(snapshot);
   });
 

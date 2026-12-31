@@ -44,28 +44,40 @@ export function listedRouteChoices(accounts: readonly AccountView[], task: Model
         .map(model => ({ account, model })),
     );
 }
-// A renderer-safe subset for the chooser. The raw catalog, stored routes and
-// dispatch checks are independent. The Omni adapter itself imports Node media I/O.
-function chooserSupports(provider: ProviderAccountScope["provider"], task: ModelTask, id: string, now: number) {
-  if (provider === "google" && task === "video") return id === "gemini-omni-1.2-flash";
-  if (provider === "openai" && task === "vision") {
-    // Price prefixes alone also match TTS, transcription and realtime variants.
-    // Keep the general image-input families and their dated snapshots only.
-    const family = /^(?:gpt-4o(?:-mini)?|gpt-(?:4\.1|5)(?:-mini|-nano)?)(?:-\d{4}-\d{2}-\d{2})?$/;
-    return family.test(id) && quoteMaxCostCeiling(provider, id, task, {}, now) !== null;
+// Static adapter compatibility only. No listing, price or manual entry proves access.
+function chooserSupports(provider: ProviderAccountScope["provider"], task: ModelTask, model: ProviderModelListing, now: number) {
+  const {id, methods} = model;
+  if (!hasProviderTaskAdapter(provider, task) || typeof id !== "string" || !id || id.trim() !== id) return false;
+  if (provider === "google") {
+    if (task === "video") return id === "gemini-omni-1.2-flash";
+    if (task === "voice") return /^gemini-3\.8-flash(?:-lite)?-tts$/.test(id);
+    if (task === "speech-alignment") return id === "gemini-transcribe-1";
+    // Only the director and image adapters use :generateContent.
+    if (methods != null && (!Array.isArray(methods) || (methods.length && !methods.includes("generateContent")))) return false;
+    if (task === "image") return /^gemini-(?:2\.5|3(?:\.\d+)?)-(?:flash|pro)-image(?:-preview)?$/.test(id);
+    return task === "director" && /^gemini-(?:2\.5|3(?:\.\d+)?)-(?:flash(?:-lite)?|pro)(?:-preview)?(?:-\d{2}-\d{2})?$/.test(id);
   }
-  return true;
+  if (provider === "volcengine") {
+    return task === "video" && /^(?:doubao-)?seedance-\d+(?:[.-]\d+)?(?:-(?:pro|lite|fast|t2v|i2v|mini|turbo))*(?:-\d{6})?$/.test(id);
+  }
+  if (provider !== "openai") return false;
+  if (task === "image") return /^gpt-image-1(?:\.5|-mini)?(?:-\d{4}-\d{2}-\d{2})?$/.test(id);
+  const general = /^(?:gpt-4o(?:-mini)?|gpt-(?:4\.1|5)(?:-mini|-nano)?)(?:-\d{4}-\d{2}-\d{2})?$/;
+  const reasoning = /^(?:o3(?:-mini)?|o4-mini)(?:-\d{4}-\d{2}-\d{2})?$/;
+  return (general.test(id) || (task === "director" && reasoning.test(id))) &&
+    quoteMaxCostCeiling(provider, id, task, {}, now) !== null;
 }
 export function compatibleRouteChoices(accounts: readonly AccountView[], task: ModelTask, now = Date.now()) {
   return listedRouteChoices(accounts, task, now).filter(({ account, model }) =>
-    chooserSupports(account.scope.provider, task, model.id, now),
+    chooserSupports(account.scope.provider, task, model, now),
   );
 }
 export function compatibleRouteDraftReason(accounts: readonly AccountView[], route: RouteView, now = Date.now()): string | null {
   const problem = routeDraftReason(accounts, route, now);
   if (problem) return problem;
   const account = accounts.find(entry => entry.scope.accountId === route.accountId)!;
-  return chooserSupports(account.scope.provider, route.task, route.modelId, now)
+  const model = account.models.find(m => m.status === "listed-only" && m.id === route.modelId);
+  return model && chooserSupports(account.scope.provider, route.task, model, now)
     ? null : "此型号与当前任务的兼容性待核，请重新选择";
 }
 /** Existing saved drafts are visible, never silently removed because the implementation or listing changed. */
@@ -77,7 +89,9 @@ export function routeDraftReason(accounts: readonly AccountView[], route: RouteV
   if (account.scope.credentialRevision !== route.credentialRevision) return "账户修订已变化";
   const listed = account.models.find(model => model.status === "listed-only" && model.id === route.modelId);
   if (!listed) return "当前目录中未列出原模型";
-  if (!account.checkedAt || account.checkedAt > now || account.checkedAt + 1800000 <= now) return "模型目录已过期，请刷新";
+  const checked = account.checkedAt;
+  if (!Number.isSafeInteger(now) || !checked || !Number.isSafeInteger(checked) || checked < 0 || checked > now ||
+      now - checked >= 1_800_000) return "模型目录已过期，请刷新";
   if (isRetiredModelListing(listed, now)) return "原模型已停用或进入退役名单";
   return null;
 }
@@ -89,7 +103,7 @@ export function isRouteDispatchReady(
   now = Date.now(),
 ): { ready: boolean; reason: string | null } {
   if (policy.pauseNewDispatches) return { ready: false, reason: "已暂停新派发" };
-  const draftErr = routeDraftReason(accounts, route, now);
+  const draftErr = compatibleRouteDraftReason(accounts, route, now);
   if (draftErr) return { ready: false, reason: draftErr };
   const account = accounts.find(entry => entry.scope.accountId === route.accountId)!;
   if ((account.cooldownUntilMs ?? 0) > now) {

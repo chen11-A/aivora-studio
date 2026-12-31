@@ -479,6 +479,15 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
     expect(retakePlan.dependsOnShotId).toBe(prior.shotId);
     expect(retakePlan.references).toHaveLength(1);
     const frame = retakePlan.references[0]!;
+    const own = await compilePartialReshootPlan(after,{shotId:prior.shotId,reshootMode:"shot-endpoints"},
+      fullCap,id=>repo.resolveAssetPath(id),join(root,"own"),tools);
+    expect(own.mode).toBe("first-last");
+    expect(own.references).toHaveLength(2);
+    expect(own.references[0]!.sha256).not.toBe(own.references[1]!.sha256);
+    expect(own.references[1]!.sha256).toBe(frame.sha256);
+    expect(own.durationSeconds).toBe(3);
+    await expect(compilePartialReshootPlan(after,{shotId:prior.shotId,reshootMode:"shot-endpoints",nextShotId:mid},
+      fullCap,id=>repo.resolveAssetPath(id),join(root,"own"),tools)).rejects.toThrow(/混用/);
     expect(JSON.parse(postBodies[2]!).content).toContainEqual({
       type:"image_url",role:"first_frame",
       image_url:{url:`data:image/png;base64,${Buffer.from(frame.bytes).toString("base64")}`},

@@ -19,6 +19,7 @@ export interface DispatchRecord {
   validated_payload_sha256: string | null;
   funding_kind:string|null;
   operator_attestation_json:string|null;
+  paid_provider?:ProviderName|null;
 }
 
 export interface VideoReceipt {
@@ -90,6 +91,21 @@ export class DispatchLedger {
         actual_micros_usd INTEGER NOT NULL CHECK(actual_micros_usd >= 0),
         provider_receipt_id TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS provider_order_origin (
+        request_id TEXT PRIMARY KEY REFERENCES provider_dispatch(request_id),
+        project_id TEXT NOT NULL, task TEXT NOT NULL, created_at INTEGER NOT NULL,
+        scope_json TEXT NOT NULL, target_json TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS provider_video_context (
+        request_id TEXT PRIMARY KEY REFERENCES provider_video_receipt(request_id),
+        context_json TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS provider_paid_review (
+        request_id TEXT PRIMARY KEY REFERENCES provider_dispatch(request_id),
+        response_id TEXT NOT NULL, proof_id TEXT NOT NULL, billing_scope TEXT NOT NULL,
+        account_id TEXT NOT NULL, provider TEXT NOT NULL,
+        bound_micros_usd INTEGER NOT NULL, reviewed_at INTEGER NOT NULL
+      ) STRICT;
     `);
     // Existing ledgers predate independent text-payload evidence. Serialize
     // the additive column check so two opens cannot race. Old rows remain NULL;
@@ -139,19 +155,38 @@ export class DispatchLedger {
    * "unverified" is a placeholder shared by unrelated vendors. Keep the full
    * accounting hold visible. Only a finished, receipted paid request from a
    * known different provider is unrelated to a new single-request approval.
-   * In-flight, uncertain, legacy and explicitly shared pools stay blocked.
+   * A user's review can unblock another individually priced paid order only.
+   * It never changes usage(), grant checks, the original hold or settlement.
    */
   pendingForApproval(billingScope: string, paidProvider?: ProviderName) {
     const vendor = billingScope === "unverified" ? paidProvider ?? null : null;
     return this.db.prepare(`
       SELECT COUNT(*) AS pending, COALESCE(SUM(d.bound_micros_usd),0) AS held
       FROM provider_dispatch d LEFT JOIN provider_settlement s ON d.request_id=s.request_id
+      LEFT JOIN provider_paid_review a ON a.request_id=d.request_id
       WHERE d.billing_scope=? AND s.request_id IS NULL
         AND NOT COALESCE((
           d.funding_kind='explicit-paid-once' AND d.state='candidate' AND length(trim(d.response_id))>0
-          AND d.paid_provider IN ('google','openai','volcengine') AND d.paid_provider<>?
+          AND d.paid_provider IN ('google','openai','volcengine') AND (d.paid_provider<>? OR
+            (?=d.paid_provider AND a.response_id=d.response_id AND a.proof_id=d.proof_id AND
+             a.billing_scope=d.billing_scope AND a.account_id=d.account_id AND
+             a.provider=d.paid_provider AND a.bound_micros_usd=d.bound_micros_usd))
         ),0)
-    `).get(billingScope,vendor) as { held:number;pending:number };
+    `).get(billingScope,vendor,paidProvider??null) as { held:number;pending:number };
+  }
+  acknowledgeCompletedPaid(id:string, responseId:string, accountId:string, bound:number):void {
+    const result=this.db.prepare(`INSERT INTO provider_paid_review
+      SELECT d.request_id,d.response_id,d.proof_id,d.billing_scope,d.account_id,d.paid_provider,d.bound_micros_usd,?
+      FROM provider_dispatch d WHERE d.request_id=? AND d.response_id=? AND d.account_id=?
+      AND d.bound_micros_usd=? AND d.bound_micros_usd>0 AND length(trim(d.response_id))>0
+      AND d.state='candidate' AND d.funding_kind='explicit-paid-once'
+      AND d.paid_provider IN ('google','openai','volcengine')
+      AND d.proof_id='tier3-single-override:'||d.account_id||':'||d.request_id
+      AND NOT EXISTS(SELECT 1 FROM provider_settlement s WHERE s.request_id=d.request_id)
+      AND NOT EXISTS(SELECT 1 FROM provider_dispatch x WHERE x.request_id<>d.request_id AND
+        x.paid_provider=d.paid_provider AND x.account_id=d.account_id AND x.response_id=d.response_id)
+      ON CONFLICT(request_id) DO NOTHING`).run(Date.now(),id,responseId,accountId,bound);
+    if(result.changes!==1) throw Error("原单状态、回执或授权依据不符，或已核对。没有解除其他预占。");
   }
   /** Reserve and durably mark possible submission before making the external call.
    * A crash after this commit never permits automatic retry, even if the call
@@ -175,6 +210,8 @@ export class DispatchLedger {
         VALUES (?,?,?,?,?,?,?,?,?,?,?, 'submitting')`).run(request.id, request.scope.billingScope, request.scope.accountId,
         request.scope.model, request.scope.modelVersion, request.target.revision, proof.proofId, proof.boundMicrosUsd, proof.funding,
         proof.funding === "operator-verified-openai-promo-only" ? canonicalJson(proof.signed) : null, vendor ?? null);
+      this.db.prepare("INSERT INTO provider_order_origin VALUES(?,?,?,?,?,?)")
+        .run(request.id,request.target.projectId,request.task,Date.now(),canonicalJson(request.scope),canonicalJson(request.target));
       if (request.task === "video") {
         const parsedBody = (() => { try { return JSON.parse(request.body) as Record<string, unknown>; } catch { return {}; } })();
         this.db.prepare("INSERT INTO provider_video_receipt (request_id,scope_json,target_json,expected_json) VALUES (?,?,?,?)")
@@ -207,6 +244,7 @@ export class DispatchLedger {
     try {
       const record = this.find(requestId);
       if (!record || record.state === "submitting" || !record.response_id) throw new Error("请求尚无终态和厂商回执，不能核销。");
+      if (record.funding_kind==="explicit-paid-once") throw Error("逐笔实付授权不得使用赠金结算证明核销。");
       const proof = verify(record);
       if (!proof || proof.requestId !== requestId || proof.billingScope !== record.billing_scope ||
           proof.providerReceiptId !== record.response_id || proof.funding !== "verified-grant-only-settlement" ||

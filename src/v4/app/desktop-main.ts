@@ -1,8 +1,9 @@
 import { copyDialog, importDialog, replayUnclaimedReceipts } from "./project-dialogs";
-
 import { exportSeriesDialog } from "./series-main";
 import { instanceKey } from "../core/instance";
-import { bindRequest } from "./request-owner";
+import { bindRequest, ownsRequest } from "./request-owner";
+import { executeOrder } from "./order-service";
+import { confirmReviewedOrder } from "./order-dialog";
 let activeInstance: string | undefined;
 let sessionEpoch = 0;
 let switching = false;
@@ -36,8 +37,8 @@ import { readLastProject, persistLastProject, type LastProject } from "./last-pr
 import { WorkerClient } from "./worker-client";
 import { installPreviewProtocol, invalidatePreviews, publishPreview, revokePreview } from "./preview-protocol";
 import { executeMainCloudRequest, isCloudDesktopRequest } from "./main-cloud";
+import { measureCurrentLetter } from "./letter-main";
 import { VisionApprovalSession } from "./vision-review";
-
 // Preserve com.aivora.studio app identity for OS shortcuts & safeStorage keyring,
 // while physically isolating v4 runtime DB and projects under v4/ so v3 data/bills are untouched.
 app.setAppUserModelId("com.aivora.studio");
@@ -93,11 +94,9 @@ let activeCloudController: AbortController | undefined;
 let mediaConfigError: string | undefined;
 let externalSyncTimer: ReturnType<typeof setInterval> | undefined;
 let pollingExternal = false;
-
 function defaultProjectsRoot(): string {
   return usingTestProfile ? join(app.getPath("userData"), "projects") : join(app.getPath("documents"), "AIVORA Studio Projects v4");
 }
-
 function toolPath(name: "ffmpeg" | "ffprobe"): string {
   const configured = configuredMedia?.[name === "ffmpeg" ? "ffmpegPath" : "ffprobePath"];
   if (configured) return configured;
@@ -117,6 +116,7 @@ function getWorker(): WorkerClient {
     AIVORA_V4_SUBTITLE_FONT: bundledSubtitleFontPath(process.resourcesPath, __dirname),
   }, {
     onUnexpectedExit: () => {
+      sessionEpoch++;
       vision.invalidate();
       localComfyReview = undefined;
       pendingBatchReview = undefined;
@@ -124,7 +124,6 @@ function getWorker(): WorkerClient {
   });
   return worker;
 }
-
 async function send(request: WorkerRequest): Promise<WorkerResponse> {
   const client = getWorker();
   if (!client.connected && activeDirectory && request.kind !== "open" && request.kind !== "new") {
@@ -132,7 +131,6 @@ async function send(request: WorkerRequest): Promise<WorkerResponse> {
   }
   return client.request(request);
 }
-
 const allowedOperatorDirs = new Set([
   join(userInfo().homedir, ".config", "AIVORA Studio v4"),
   join(app.getPath("appData"), "com.aivora.studio", "v4"),
@@ -172,24 +170,31 @@ const operatorMain = new OperatorMain({
     })).response === 1;
   },
 });
-
 async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (!request || typeof request !== "object") throw new Error("无效操作。");
   const win = mainWindow!;
   if (["new", "open", "reopen", "close", "edit", "import", "importScript", "saveProviderAccount", "removeProviderAccount", "chooseProviderRoute", "clearProviderRoute", "configureMediaTools", "resetMediaTools"].includes(request.kind)) { operatorMain.invalidate(); pendingBatchReview = undefined; vision.invalidate(); }
   if (["new", "open", "reopen", "close"].includes(request.kind)) { speechAudition.release(); groupCuts.release(); groupSemantics.release(); }
   let response: WorkerResponse;
-  if (isCloudDesktopRequest(request)) {
+  if (request.kind==="listOrders" || request.kind==="reviewPaidOrder" || request.kind==="queryVideoOrder") {
+    const order=await executeOrder(request,{
+      ctx:{runtimeStore,providerSettings:providers,stagingRoot:cloudStagingRoot},tools:mediaTools(),send,
+      instance:requireInstance, owns:id=>ownsRequest(ownerRoot,id,requireInstance()),confirm:o=>confirmReviewedOrder(win,o),
+    });
+    if(order.kind==="orderList")return order;
+    response=order;
+  } else if (isCloudDesktopRequest(request)) {
     const cloud = await executeMainCloudRequest(request, {
-      vision,
+      vision, sessionEpoch, instanceKey:requireInstance(), currentInstance:requireInstance,
       runtimeStore: scopedRuntime(), providers, stagingRoot: cloudStagingRoot, mediaTools, send,
       getPendingBatch: () => pendingBatchReview, setPendingBatch: (r) => { pendingBatchReview = r; },
       setActiveController: (c) => { activeCloudController = c; },
     });
-    if (cloud.kind === "visionReview" || cloud.kind === "visionCached") return cloud;
+    if (cloud.kind === "visionReview" || cloud.kind === "visionCached" || cloud.kind==="cloudReview") return cloud;
     response = cloud;
   } else {
     switch (request.kind) {
+      case "letterMotion": return measureCurrentLetter(request,send,mediaTools(),()=>JSON.stringify([sessionEpoch,requireInstance()]));
       case "checkMediaTools": {
         const result = await checkMediaTools(mediaTools(), app.getPath("userData"));
         if (mediaConfigError) result.message = mediaConfigError + "；" + result.message;
@@ -380,7 +385,6 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
     }
   }
   if (response.kind === "project") {
-
     if (activeProjectId !== response.snapshot.project.id || activeRevision !== response.snapshot.revision) { speechAudition.release(); groupCuts.release(); groupSemantics.release(); }
     const nextInstance = instanceKey(response.directory);
     if (!["new","open","reopen"].includes(request.kind) && activeInstance && activeInstance!==nextInstance)
@@ -443,7 +447,6 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (response.kind === "project") return {...response,instanceKey:activeInstance};
   return response;
 }
-
 void app.whenReady().then(async () => {
   await mkdir(app.getPath("userData"), { recursive: true });
   try { configuredMedia = await loadMediaSettings(mediaSettingsFile); } catch { mediaConfigError = "已保存的媒体工具配置无法读取，当前使用默认路径"; }
@@ -471,7 +474,7 @@ void app.whenReady().then(async () => {
     if (switching || quitting || pollingExternal || !activeDirectory || !worker?.connected || !mainWindow || mainWindow.isDestroyed()) return;
     const epoch = sessionEpoch; pollingExternal = true;
     void worker.request({ kind: "pollExternalChanges" }).then((res) => {
-      if (epoch === sessionEpoch && res.kind === "project" && res.directory === activeDirectory && res.snapshot.project.id === activeProjectId && !mainWindow?.isDestroyed()) mainWindow?.webContents.send("v4:external-update", { directory: res.directory, snapshot: res.snapshot });
+      if (epoch === sessionEpoch && res.kind === "project" && res.directory === activeDirectory && res.snapshot.project.id === activeProjectId && !mainWindow?.isDestroyed()) mainWindow?.webContents.send("v4:external-update", { directory: res.directory, snapshot: res.snapshot, instanceKey:requireInstance() });
     }).catch(() => { /* ignore transient render lock */ }).finally(() => { pollingExternal = false; });
   }, 1500);
 });
@@ -490,11 +493,5 @@ app.on("before-quit", (event) => {
     (step, error) => console.error(`[AIVORA] 退出清理失败 (${step})`, error),
   );
 });
-
-
-
-
-
-
 
 
