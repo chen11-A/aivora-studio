@@ -568,6 +568,28 @@ def selected_editor(text):
 def edit_english_first():
     global stage
     stage="actual EN first cue selection and edit"
+    # Run 52923726678 showed the Subtitles tab clipped past Scroll Right
+    # despite Qt SHOWING. Use the documented View toggle instead of its tab.
+    def view_subtitles():
+        menu=wait("actual View menu",lambda:unique(app(),lambda n:n.getRoleName()=="menu item" and label(n)=="view"))
+        click(menu)
+        action=wait("actual View Subtitles dock toggle",lambda:unique(menu,lambda n:n.getRoleName()=="menu item" and
+                    label(n)=="subtitles" and state(n,pyatspi.STATE_ENABLED)))
+        return action
+    def dock_tab():
+        return unique(app(),lambda n:n.getRoleName()=="page tab" and label(n)=="subtitles")
+    def editor_visible():
+        return selected_editor("EN-A") or selected_editor("EN-B") or described_button("go to next subtitle")
+    if not editor_visible():
+        action=view_subtitles()
+        if state(action,pyatspi.STATE_CHECKED):
+            click(action)
+            wait("actual Subtitles dock closed",lambda:dock_tab() is None,timeout=20)
+            action=view_subtitles()
+        require(not state(action,pyatspi.STATE_CHECKED),"View Subtitles toggling state ambiguous")
+        click(action)
+        wait("actual visible Subtitle editor controls",editor_visible,timeout=25)
+    screenshot("actual-subtitle-dock-visible")
     # Select actual Project Monitor, then its documented Go to Project Start action.
     monitor=wait("actual Project Monitor page tab",lambda:unique(app(),lambda n:n.getRoleName()=="page tab" and label(n)=="project monitor"))
     click(monitor)
@@ -579,8 +601,9 @@ def edit_english_first():
     click(goto)
     start=wait("official Go to Project Start",lambda:unique(app(),lambda n:n.getRoleName()=="menu item" and label(n)=="go to project start" and state(n,pyatspi.STATE_ENABLED)))
     click(start)
-    subtab=wait("actual Subtitles widget page tab",lambda:unique(app(),lambda n:n.getRoleName()=="page tab" and label(n)=="subtitles"))
-    click(subtab)
+    require(project.stem in command("xdotool","getwindowfocus","getwindowname").decode(errors="replace").casefold(),
+            "Correct project window must remain focused after Go to Project Start")
+    wait("actual Subtitle editor remains visible after project start",editor_visible,timeout=20)
     # If actual unique selected text is the second cue, previous is a
     # deterministic real operation. If no cue selected, next after Home.
     target=selected_editor("EN-A")
