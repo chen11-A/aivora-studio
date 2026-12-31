@@ -282,6 +282,8 @@ def enter_file(dialog, filename, button):
 
 
 
+LONG=False
+
 def check_native_xml(receiver,step,muted=False):
     root=ET.parse(project).getroot();profile=root.find("profile")
     require(profile is not None,"Native project lacks profile")
@@ -324,19 +326,23 @@ def check_native_xml(receiver,step,muted=False):
                      for i,o in enumerate(receiver["occurrences"])],
               "A1":[{"asset":"stem-A1","at_frame":0,"source_in_frame":0,"length_frames":64}],
               "A2":[{"asset":"stem-A2","at_frame":0,"source_in_frame":0,"length_frames":64}]}
+    if LONG:
+        expected["A1"][0]["length_frames"]=240
+        del expected["A2"]
     exact_names=set(named)==set(expected)
     matches=exact_names and all(named[k]["entries"]==rows and named[k]["audio_track"]==(k!="V1") for k,rows in expected.items())
-    separate=(matches and len({named[k]["tractor"] for k in expected})==3 and
+    separate=(matches and len({named[k]["tractor"] for k in expected})==len(expected) and
              set(refs.values())==set(targets.values()))
     hides={k:[x.get("hide") for x in v["tracks"]] for k,v in named.items()}
     expected_hides={"V1":["audio","audio"],"A1":["both","both"] if muted else ["video","video"],"A2":["video","video"]}
+    if LONG: del expected_hides["A2"]
     hide_exact=hides==expected_hides
-    data={"mute_serialization_exact":hide_exact,"expected_hides":expected_hides,"actual_hides":hides,"profile":pa,"profile_exact":fps==30 and int(pa["width"])==1280 and int(pa["height"])==720,
+    data={"mute_serialization_exact":hide_exact,"expected_hides":expected_hides,"actual_hides":hides,"profile":pa,"profile_exact":fps==(24 if LONG else 30) and int(pa["width"])==1280 and int(pa["height"])==720,
           "resources":refs,"playlists":playlists,"named_tracks":named,"all_native_track_ranges_exact":matches,
           "distinct_native_picture_and_two_audio_tracks":separate,"native_track_mute_save_reopen":"not-tested"}
     (evidence/(step+"-native-playlists.json")).write_text(json.dumps(data,indent=2))
     require("V1" in named and named["V1"]["entries"],"Native video track missing")
-    require(all(0<=e["at_frame"] and 0<e["length_frames"] and e["at_frame"]+e["length_frames"]<=min(480,6*fps)
+    require(all(0<=e["at_frame"] and 0<e["length_frames"] and e["at_frame"]+e["length_frames"]<=(240 if LONG else min(480,6*fps))
                 for t in named.values() for e in t["entries"]),"Native edit exceeds diagnostic render budget")
     require(data["profile_exact"] and matches and separate and hide_exact,
             "Native project picture/audio placement or scoped mute serialization differs")
@@ -374,6 +380,7 @@ def prepare():
     require(filesha(work/"received-original.kdenlive")==ORIGINAL_PROJECT_SHA,"Original copy changed")
     return source,portable,reference,json.loads((package/"manifest.json").read_text()),directory_hashes(portable)
 
+FPS=30
 RANGES=[[59,61],[61,63]]
 
 def parse_srt(path,texts):
@@ -388,8 +395,8 @@ def parse_srt(path,texts):
         lines=block.split("\n");require(len(lines)>=3 and lines[0].isdigit(),"Invalid subtitle block")
         a,b=map(ms,lines[1].split("-->"));body="\n".join(lines[2:])
         cues.append({"start_ms":a,"end_ms":b,"text":body,
-                     "nearest_frames":[(a*60+1000)//2000,(b*60+1000)//2000],
-                     "presentation_frames":[(a*30+999)//1000,(b*30+999)//1000]})
+                     "nearest_frames":[(a*2*FPS+1000)//2000,(b*2*FPS+1000)//2000],
+                     "presentation_frames":[(a*FPS+999)//1000,(b*FPS+999)//1000]})
     exact_text=[x["text"] for x in cues]==texts
     nearest=[x["nearest_frames"] for x in cues]==RANGES
     membership=[x["presentation_frames"] for x in cues]==RANGES
@@ -572,6 +579,42 @@ def native_press(node,description):
     a=[i for i in range(names.nActions) if names.getName(i).casefold() in ("click","press")]
     require(len(a)==1 and names.doAction(a[0]),"No verified native activation for "+description)
 
+def visible_long_duration(step):
+    # The actual timeline toolbar in the last AT-SPI artifact exposed
+    # "00:00:00:16 / 00:00:02:04"; require actual 10s total before editing.
+    def duration():
+        n=unique(app(),lambda n:n.getRoleName()=="push button" and re.fullmatch(r"\d\d:\d\d:\d\d:\d\d / 00:00:10:00",n.name or ""))
+        return n.name if n else None
+    val=wait("software-visible actual 24fps 240-frame total",duration,timeout=30)
+    (evidence/(step+"-native-duration.json")).write_text(json.dumps({"toolbar":val,"fps":24,"frames":240,"seconds":10},indent=2))
+    screenshot(step+"-native-duration")
+    return val
+
+def native_long_import(receiver):
+    global project,stage,process
+    stage="native File OTIO import actual ten-second AIVORA receiver package"
+    with (evidence/"long-import-gui.log").open("wb") as log:
+        process=subprocess.Popen([str(appimage),"--no-welcome","--config",config],stdout=log,stderr=subprocess.STDOUT)
+        wait("Kdenlive AT-SPI registration",app,timeout=70)
+        wait("main File menu",find_file_menu,timeout=60)
+        wait("actual monitor OpenGL renderer",lambda:preview_gl_ready(evidence/"long-import-gui.log"),timeout=60)
+        open_menu("opentimelineio import")
+        d=wait("native OpenTimelineIO Import",lambda:unique(app(),lambda n:n.getRoleName()=="dialog" and label(n)=="opentimelineio import — kdenlive"))
+        enter_file(d,package/"timeline.otio","open")
+        time.sleep(3)
+        wait("real import dialogs closed",lambda:not visible(app(),lambda n:n.getRoleName() in ("dialog","alert","file chooser") and
+             (state(n,pyatspi.STATE_MODAL) or label(n) in ("importing opentimelineio","importing opentimelineio — kdenlive","opentimelineio import — kdenlive"))),timeout=90)
+        visible_long_duration("imported-long")
+        open_menu("save as")
+        d=wait("native Save As dialog",lambda:unique(app(),lambda n:n.getRoleName() in ("dialog","file chooser") and
+              any(label(c)=="save" for c in visible(n,lambda c:c.getRoleName()=="push button"))))
+        enter_file(d,project,"save")
+        wait("native actual long project saved",lambda:project.is_file() and project.stat().st_size>1000)
+        check_native_xml(receiver,"initial-long",False)
+        close_editor()
+    native_open(project,"initial-long")
+    visible_long_duration("reopened-long")
+
 def long_lane():
     # Distinguish the View dock from the checkable Sequence > Subtitles >
     # Edit Subtitle Tool, which controls track visibility in v26.12.0.
@@ -590,6 +633,21 @@ def long_lane():
     command("xdotool","key","Escape","Escape")
     fit=wait("native Fit Zoom to Project",lambda:unique(app(),lambda n:n.getRoleName()=="push button" and label(n)=="fit zoom to project" and state(n,pyatspi.STATE_ENABLED)))
     native_press(fit,"fit zoom to project")
+    visible_long_duration("after-fit")
+    # Native Timeline.qml track-header wheel handler scrolls vertically.
+    # Last artifact had the subtitle header visible but the content scrolled
+    # beyond its cue body. Move one verified header region to the top.
+    def header():
+        candidates=[]
+        for n in visible(app(),lambda n:n.getRoleName()=="combo box" and (n.name or "").strip()=="Long-EN"):
+            r=n.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+            if r.x>=20 and r.y>=450 and r.x+r.width<=350 and 0<r.height<100:
+                candidates.append((r.x,r.y,r.width,r.height))
+        return candidates[0] if len(set(candidates))==1 else None
+    h=wait("actual visible Long-EN timeline header",header,timeout=10)
+    x,y,w,height=h
+    command("xdotool","mousemove",max(25,x-30),y+height//2,"click","--repeat","12","--delay","50","4")
+    time.sleep(.5)
     # Extract actual clip rectangles from v26.12 SubTitle.qml's unselected
     # textfield fill #ccccff. Require the TWO collinear spans and gap from
     # the independently exported SRT, not a fixed screen or widget guess.
@@ -636,9 +694,10 @@ def long_edit():
     command("xdotool","windowmove",win,"20","20")
     command("xdotool","windowsize","--sync",win,"1540","940")
     command("xdotool","windowactivate","--sync",win)
+    visible_long_duration("preselection")
     g=long_lane()
     (evidence/"native-longcue-geometry.json").write_text(json.dumps(g,indent=2))
-    gui=evidence/"initial-gui.log";pos=gui.stat().st_size
+    gui=evidence/"initial-long-gui.log";pos=gui.stat().st_size
     require(project.stem in command("xdotool","getwindowfocus","getwindowname").decode(errors="replace").casefold(),"Focus not on diagnostic project")
     command("xdotool","mousemove",*g["click"],"click","1")
     def clicked():
@@ -818,19 +877,43 @@ try:
     select_entry("zh-CN","preedit-zh");result["preedit_zh"]=export_one("zh-CN","preedit-zh",TEXTS["zh-CN"])
     select_entry("en-US","preedit-en");result["preedit_en"]=export_one("en-US","preedit-en",TEXTS["en-US"])
     checkpoint(result)
-    # Timing and editing use independent named tracks; old edge cues remain unchanged.
-    old_entries=dict(ENTRY);old_texts=dict(TEXTS)
+    # Old short project separately retains precise timing; save it and
+    # close it before opening an independently exported real long project.
     result["adjacent_timing_passed"]=all(result[k]["presentation_membership_exact"] for k in ("preedit_zh","preedit_en"))
     require(result["adjacent_timing_passed"],"Adjacent original did not survive native import/export")
+    edge_project=work/"adjacent-only.kdenlive"
+    open_menu("save as")
+    d=wait("actual Save As dialog for independent short project",lambda:unique(app(),lambda n:n.getRoleName() in ("dialog","file chooser") and
+       any(label(c)=="save" for c in visible(n,lambda c:c.getRoleName()=="push button"))))
+    enter_file(d,edge_project,"save")
+    wait("independent short project saved",lambda:edge_project.is_file() and edge_project.stat().st_size>1000)
+    edge_sha=filesha(edge_project)
+    close_editor()
+    old_work=work
+    old_package=package
+    require(filesha(edge_project)==edge_sha and directory_hashes(old_package)==SOURCE_PACKAGE,"Adjacent project/media unexpectedly changed")
+    LONG=True;FPS=24
     RANGES=[[15,45],[90,210]]
     ENTRY={"zh-CN":"Long-ZH","en-US":"Long-EN"}
     TEXTS={"zh-CN":["日出","海港灯塔"],"en-US":["SUNRISE","LIGHTHOUSE"]}
     EDITED={"zh-CN":TEXTS["zh-CN"],"en-US":["SUNRISE","HARBOR"]}
     controls=json.loads((evidence/"long-control-reference.json").read_text())
-    require(controls["frames"]==210 and controls["longRanges"]==RANGES,"Wrong long fixture")
+    require(controls["frames"]==240 and controls["fps"]==24 and controls["samples"]==480000 and controls["otioDurations"]==[10,10]
+            and controls["longRanges"]==RANGES and controls["receiverVideo"][0]["nb_read_frames"]=="240"
+            and any(x["codec_type"]=="video" and x["nb_read_frames"]=="240" for x in controls["renderStreams"]),"Wrong actual product long fixture")
+    long_src=evidence/"long-fixture"
+    require(directory_hashes(long_src)==controls["fileHashes"],"Preflight-verified actual project changed")
+    work=evidence/"native-long-relocated 中文";work.mkdir()
+    package=work/"package";shutil.copytree(long_src/"receiver",package)
+    long_package_hashes=directory_hashes(package)
+    require(long_package_hashes==directory_hashes(long_src/"receiver"),"Copy changed receiver package")
+    receiver=json.loads((package/"manifest.json").read_text())
+    project=work/"long-actual-import.kdenlive"
+    native_long_import(receiver)
+    result["actual_long_av_imported"]=True;checkpoint(result)
     long_refs={r["language"]:r for r in controls["longRefs"]}
     def controls_unchanged():
-        return len(long_refs)==2 and all(filesha(evidence/r["srt"]["path"])==r["srt"]["sha256"] for r in long_refs.values())
+        return len(long_refs)==2 and all(filesha(evidence/r["srt"]["path"])==r["srt"]["sha256"] for r in long_refs.values()) and directory_hashes(long_src)==controls["fileHashes"] and directory_hashes(package)==long_package_hashes
     for lang,step in (("zh-CN","long-zh"),("en-US","long-en")):
         import_one(evidence,long_refs[lang],lang)
     for lang,step in (("zh-CN","long-zh"),("en-US","long-en")):
@@ -844,23 +927,17 @@ try:
     close_editor()
     native_open(en,"en-reopen")
     require(filesha(en)==en_sha,"Native saved EN project changed on open")
+    visible_long_duration("post-edit-reopen")
+    check_native_xml(receiver,"post-edit-reopen",False)
     select_entry("zh-CN","reopened-zh");result["reopened_zh"]=export_one("zh-CN","reopened-zh",TEXTS["zh-CN"])
     select_entry("en-US","reopened-en");result["reopened_en"]=export_one("en-US","reopened-en",EDITED["en-US"])
     result["both_entries_preserved_after_edit_and_reopen"]=True;checkpoint(result)
     close_editor()
-    # Open and export BOTH previous short entries once more, proving only
-    # the long English target changed and sources survived a clean restart.
-    native_open(en,"boundary-proof-reopen")
-    ENTRY=old_entries
-    RANGES=[[59,61],[61,63]]
-    for lang,tag in (("zh-CN","edge-zh-after"),("en-US","edge-en-after")):
-        select_entry(lang,tag)
-        result[tag]=export_one(lang,tag,old_texts[lang])
-    close_editor()
-    result["source_untouched"]=(assert_source().is_dir() and directory_hashes(package)==SOURCE_PACKAGE and
-        filesha(work/"received-original.kdenlive")==ORIGINAL_PROJECT_SHA and directory_hashes(portable)==before_portable and controls_unchanged())
-    result["contract_pass"]=(result["source_untouched"] and result["relative_project_relocated"] and
-        all(result[k]["presentation_membership_exact"] for k in ("preedit_zh","preedit_en","long-en","long-zh","postedit_en","reopened_zh","reopened_en","edge-zh-after","edge-en-after")))
+    result["source_untouched"]=(assert_source().is_dir() and directory_hashes(old_package)==SOURCE_PACKAGE and
+        filesha(old_work/"received-original.kdenlive")==ORIGINAL_PROJECT_SHA and filesha(edge_project)==edge_sha and
+        directory_hashes(portable)==before_portable and controls_unchanged())
+    result["contract_pass"]=(result["source_untouched"] and result["relative_project_relocated"] and result["actual_long_av_imported"] and
+        all(result[k]["presentation_membership_exact"] for k in ("preedit_zh","preedit_en","long-en","long-zh","postedit_en","reopened_zh","reopened_en")))
     # Render is independently reported; successful restart/edit is not proof
     # of subtitle pixels or original master audio. Keep failure separate.
     result["native_render"]="not verified"
@@ -872,15 +949,22 @@ try:
             rr=subprocess.run([str(appimage),"--no-welcome","--config",config,"--render","--render-preset",PRESET,str(en),str(out)],stdout=log,stderr=subprocess.STDOUT,timeout=180)
         require(rr.returncode==0 and out.is_file() and filesha(en)==en_sha,"Render failed or changed project file")
         pp=probe(out);vid=[v for v in pp["streams"] if v["codec_type"]=="video"]
-        require(len(vid)==1 and vid[0]["codec_name"]=="utvideo" and int(vid[0]["nb_read_frames"])==210,"Expected 210-frame native lossless render")
-        result["native_render"]={"frames":210,"sha256":filesha(out),"pixel_quality_or_pcm_verified":False}
+        require(len(vid)==1 and vid[0]["codec_name"]=="utvideo" and int(vid[0]["nb_read_frames"])==240 and vid[0]["avg_frame_rate"]=="24/1","Expected 240-frame 24fps native lossless render")
+        actual=command("ffmpeg","-v","error","-i",out,"-map","0:a:0","-c:a","pcm_f32le","-f","f32le","-")
+        expected=command("ffmpeg","-v","error","-i",long_src/"actual-product-master.wav","-map","0:a:0","-c:a","pcm_f32le","-f","f32le","-")
+        require(len(actual)==len(expected)==480000*8,"Actual native render audio sample count changed")
+        errors=[abs(x[0]-y[0])*8388608 for x,y in zip(struct.iter_unpack("<f",actual),struct.iter_unpack("<f",expected))]
+        require(max(errors)<=2,"Native long render changed reference PCM")
+        result["native_render"]={"frames":240,"fps":24,"samplesPerChannel":480000,"maxPcmErrorLSB24":max(errors),"sha256":filesha(out),"subtitlePixelQualityVerified":False}
     except Exception as ex:
         result["native_render"]={"status":"not verified","reason":str(ex)}
     result["status"]="passed" if result["contract_pass"] else "measured-contract-mismatch";checkpoint(result)
 except BaseException as err:
     result.update(status="failed",stage=stage,error=str(err))
     if source is not None:
-        try:result["source_untouched"]=assert_source().is_dir() and directory_hashes(package)==SOURCE_PACKAGE and directory_hashes(portable)==before_portable
+        try:
+            result["source_untouched"]=assert_source().is_dir() and directory_hashes(old_package if LONG else package)==SOURCE_PACKAGE and directory_hashes(portable)==before_portable
+            if LONG:result["long_fixture_source_untouched"]=directory_hashes(long_src)==controls["fileHashes"]
         except Exception as exc:result["source_check_error"]=str(exc)
     checkpoint(result);traceback.print_exc();diagnostics()
 finally:

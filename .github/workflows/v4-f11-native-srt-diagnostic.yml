@@ -1,4 +1,4 @@
-name: F11 independent native long-cue edit and reopen
+name: F11 actual ten-second AV project and bilingual native edit
 on:
   push:
     branches: [v4-f11-r3-receiver-diagnostic]
@@ -134,6 +134,7 @@ jobs:
           pnpm exec eslint src/v4/delivery-bundle/f11-native-srt-diagnostic.test.ts
           AIVORA_F11_SRT_SOURCE="$RUNNER_TEMP/f11-srt-native-baseline/B-off-frame-overlap" AIVORA_F11_SRT_EVIDENCE="$RUNNER_TEMP/f11-srt-native-evidence" pnpm exec vitest run src/v4/delivery-bundle/f11-native-srt-diagnostic.test.ts 2>&1 | tee "$RUNNER_TEMP/f11-srt-native-evidence/p3q-subtitle-api.log"
           test -f "$RUNNER_TEMP/f11-srt-native-evidence/p3q-subtitle-reference.json"
+          test -f "$RUNNER_TEMP/f11-srt-native-evidence/long-control-reference.json"
       - name: Download and verify exact official portable receiver
         run: |
           set -euo pipefail
