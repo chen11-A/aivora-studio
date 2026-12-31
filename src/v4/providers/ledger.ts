@@ -40,8 +40,15 @@ export interface CreditSettlement {
  */
 export class DispatchLedger {
   private readonly db: DatabaseSync;
-  constructor(path: string) {
-    this.db = new DatabaseSync(path);
+  private readonly ownsDb: boolean;
+  constructor(pathOrDb: string | DatabaseSync) {
+    if (typeof pathOrDb === "string") {
+      this.db = new DatabaseSync(pathOrDb);
+      this.ownsDb = true;
+    } else {
+      this.db = pathOrDb;
+      this.ownsDb = false;
+    }
     this.db.exec(`
       PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS provider_dispatch (
@@ -75,9 +82,21 @@ export class DispatchLedger {
       ) STRICT;
     `);
   }
-  close(): void { this.db.close(); }
+  get database(): DatabaseSync { return this.db; }
+  close(): void { if (this.ownsDb) this.db.close(); }
   find(requestId: string): DispatchRecord | undefined {
     return this.db.prepare("SELECT * FROM provider_dispatch WHERE request_id = ?").get(requestId) as unknown as DispatchRecord | undefined;
+  }
+  scopeUsage(billingScope: string): { heldMicrosUsd: number; settledMicrosUsd: number } {
+    const row = this.db.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN s.request_id IS NULL THEN d.bound_micros_usd ELSE 0 END), 0) AS held,
+        COALESCE(SUM(COALESCE(s.actual_micros_usd, 0)), 0) AS settled
+      FROM provider_dispatch d
+      LEFT JOIN provider_settlement s ON d.request_id = s.request_id
+      WHERE d.billing_scope = ?
+    `).get(billingScope) as { held: number; settled: number };
+    return { heldMicrosUsd: row.held, settledMicrosUsd: row.settled };
   }
   /** Reserve and durably mark possible submission before making the external call.
    * A crash after this commit never permits automatic retry, even if the call
@@ -95,8 +114,11 @@ export class DispatchLedger {
         (request_id,billing_scope,account_id,model,model_version,target_revision,proof_id,bound_micros_usd,state)
         VALUES (?,?,?,?,?,?,?,?, 'submitting')`).run(request.id, request.scope.billingScope, request.scope.accountId,
         request.scope.model, request.scope.modelVersion, request.target.revision, proof.proofId, proof.boundMicrosUsd);
-      if (request.task === "video") this.db.prepare("INSERT INTO provider_video_receipt (request_id,scope_json,target_json,expected_json) VALUES (?,?,?,?)")
-        .run(request.id, canonicalJson(request.scope), canonicalJson(request.target), canonicalJson(JSON.parse(request.body).response_format));
+      if (request.task === "video") {
+        const parsedBody = (() => { try { return JSON.parse(request.body) as Record<string, unknown>; } catch { return {}; } })();
+        this.db.prepare("INSERT INTO provider_video_receipt (request_id,scope_json,target_json,expected_json) VALUES (?,?,?,?)")
+          .run(request.id, canonicalJson(request.scope), canonicalJson(request.target), canonicalJson(parsedBody.response_format ?? parsedBody.content ?? {}));
+      }
       this.db.exec("COMMIT");
     } catch (error) {
       try { this.db.exec("ROLLBACK"); } catch { /* preserve primary error */ }

@@ -24,7 +24,7 @@ export async function bounded<T>(deps: NetworkDependencies, fn: (signal: AbortSi
   }
 }
 export async function transportOnce(
-  deps: NetworkDependencies, signal: AbortSignal, url: string, headers: Record<string, string>, method: "GET" | "POST", body?: string,
+  deps: NetworkDependencies, signal: AbortSignal, url: string, headers: Record<string, string>, method: "GET" | "POST" | "DELETE", body?: string,
 ): Promise<Response> {
   if (signal.aborted) throw new Error("请求已取消。");
   let res: Response;

@@ -96,7 +96,7 @@ function validateGroup<T>(content: ProjectContent<T>, members: ShotTake[]): void
   if (members.length < 2) throw new Error("镜头组至少包含两个镜头。");
   const first = members[0]!;
   const group = first.group;
-  if (!group || group.boundarySource !== "manual") throw new Error("镜头组切点依据无效。");
+  if (!group || !["manual", "auto-detected-reviewed"].includes(group.boundarySource)) throw new Error("镜头组切点依据无效。");
   label(group.id, "镜头组 ID");
   const asset = content.assets.find((entry) => entry.id === first.assetId);
   if (!asset || asset.sha256 !== group.sourceSha256) throw new Error("镜头组原始视频摘要错配。");
@@ -115,8 +115,9 @@ function validateGroup<T>(content: ProjectContent<T>, members: ShotTake[]): void
 type GroupCommand = Extract<ProductionCommand<unknown>, { type: "registerShotGroup" }>;
 export function registerShotGroup<T>(content: ProjectContent<T>, command: GroupCommand): boolean {
   if (command.takes.some((take) => take.group !== undefined)) throw new Error("镜头组关联由整组登记建立。");
+  const boundarySource = command.boundarySource ?? "manual";
   const members = command.takes.map((take) => ({ ...take, group: {
-    id: command.groupId, sourceSha256: command.sourceSha256, boundarySource: "manual" as const,
+    id: command.groupId, sourceSha256: command.sourceSha256, boundarySource,
   } }));
   validateGroup(content, members);
   const proposal = currentDirectorProposal(content.film);
@@ -144,9 +145,10 @@ export function registerShotGroup<T>(content: ProjectContent<T>, command: GroupC
 export function removeShotGroup<T>(content: ProjectContent<T>, groupId: string): GroupCommand {
   const members = content.production.takes.filter((take) => take.group?.id === groupId);
   if (!members.length) throw new Error("镜头组不存在。");
-  const sourceSha256 = members[0]!.group!.sourceSha256;
+  const { sourceSha256, boundarySource } = members[0]!.group!;
   content.production.takes = content.production.takes.filter((take) => take.group?.id !== groupId);
   return { type: "registerShotGroup", groupId, sourceSha256,
+    ...(boundarySource !== "manual" ? { boundarySource } : {}),
     takes: members.map(({ group: _group, ...take }) => take) };
 }
 
@@ -256,6 +258,19 @@ export function applyJobCommand<T>(content: ProjectContent<T>, command: Producti
   const before = canonicalJson([p.jobs, p.takes, content.assets]);
   if (command.type === "queueShotJobs") {
     if (!Array.isArray(command.jobs) || command.jobs.length === 0) throw new Error("批量任务为空。");
+    if (command.controlAssets) {
+      for (const controlAsset of command.controlAssets) {
+        const existing = content.assets.find((entry) => entry.id === controlAsset.id);
+        if (existing) {
+          if (existing.sha256 !== controlAsset.sha256 || existing.byteLength !== controlAsset.byteLength ||
+              existing.kind !== controlAsset.kind || existing.durationTick !== controlAsset.durationTick) {
+            throw new Error("控制素材 ID 已绑定其他内容。");
+          }
+        } else {
+          content.assets.push(detached(controlAsset));
+        }
+      }
+    }
     byId(command.jobs, "批量镜头任务");
     for (const request of command.jobs) {
       const existing = p.jobs.find((job) => job.id === request.id);
@@ -358,6 +373,11 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
       requireCurrentBasis(content, command.take);
       return appendTake(content, command.take);
     case "adoptShotTake": {
+      if (command.createTake) {
+        if (command.createTake.id !== command.takeId) throw new Error("新建候选与采用候选 ID 不一致。");
+        requireCurrentBasis(content, command.createTake);
+        appendTake(content, command.createTake);
+      }
       const take = p.takes.find((entry) => entry.id === command.takeId);
       if (!take) throw new Error("镜头候选不存在。");
       requireCurrentBasis(content, take); validateTake(content, take);

@@ -1,0 +1,422 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ProjectAsset, ProjectSnapshot } from "../core";
+import { currentDirectorProposal, type DirectorShot } from "../film";
+import { selectShotReferenceCandidates } from "../film/shot-references";
+import type { MediaTools, ResolveMedia } from "../media";
+import { publishNew, runMedia } from "../media/process";
+import { readOmniReference, type ModelCapability, type OmniMode, type OmniReference } from "../providers";
+import { frameToTick, ticksToSeconds, type FrameRate, type TimelineDocument } from "../timeline";
+import type { ShotTake } from "./types";
+
+export type FailureCategory = "technical" | "semantic" | "consistency" | "seam" | "audio";
+
+export interface FailureClassification {
+  readonly category: FailureCategory;
+  readonly label: string;
+  readonly remediation: string;
+}
+
+export type PartialReshootMode = "seam-bridge" | "tail-extend" | "local-comfy-control";
+
+export interface ContinuationPlan {
+  readonly shotId: string;
+  readonly continuityMode: "same-camera" | "camera-switch" | "cross-scene";
+  readonly mode: OmniMode;
+  readonly prompt: string;
+  readonly durationSeconds: number;
+  readonly aspectRatio: "16:9" | "9:16";
+  readonly referenceCandidateIds: string[];
+  readonly references: OmniReference[];
+  readonly dependsOnShotId?: string;
+  readonly revisionCardIds: string[];
+}
+
+const sha256Hex = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+
+/**
+ * Classifies shot generation or inspection issues into R3's 5 actionable categories:
+ * technical / semantic / consistency / seam / audio.
+ */
+export function classifyGenerationFailure(reason: string): FailureClassification {
+  const text = reason.toLowerCase();
+  if (/接缝|跳切|首尾帧|衔接|过渡|切点|seam|transition|jump\s*cut/i.test(text)) {
+    return {
+      category: "seam",
+      label: "接缝不连贯",
+      remediation: "建议使用「首尾帧接缝桥接（seam-bridge）」提取前镜末帧与后镜首帧生成过渡，或在剪辑台添加软叠化。",
+    };
+  }
+  if (/服装|换装|变脸|色板|角色不一致|穿帮|外貌|道具丢失|consistency|identity|drift/i.test(text)) {
+    return {
+      category: "consistency",
+      label: "角色/场景一致性偏移",
+      remediation: "请检查镜头变体覆盖与正脸/全身参考图，锁定多角度参考后单镜重拍。",
+    };
+  }
+  if (/口型|破音|静音|底噪|说话人|语速|配音|音画|audio|voice|loudness|asr/i.test(text)) {
+    return {
+      category: "audio",
+      label: "对白或音画同步异常",
+      remediation: "请重新生成角色绑定 TTS 或延长镜头时长匹配实测对白，避免压缩人声。",
+    };
+  }
+  if (/漏拍|因果|剧情|动作缺失|走位|方向反|朝向|semantic|action|story/i.test(text)) {
+    return {
+      category: "semantic",
+      label: "剧情动作或走位偏差",
+      remediation: "建议写入导演修订卡明确必演动作，或导出 3D 舞台指导片驱动受控重拍。",
+    };
+  }
+  return {
+    category: "technical",
+    label: "技术或协议错误",
+    remediation: "请检查供应商配额冷却、网络连接或回片编码完整性，核实账本状态后再决定是否补发。",
+  };
+}
+
+/**
+ * Decodes an exact frame from a verified project video asset at `atTick` into a lossless PNG
+ * and wraps it as an `OmniReference` verified via `ffprobe`.
+ */
+export async function extractExactFrameReference(
+  videoPath: string,
+  atTick: number,
+  frameRate: FrameRate,
+  outputPath: string,
+  tools: MediaTools,
+  signal?: AbortSignal,
+): Promise<OmniReference> {
+  const frameTick = frameToTick(1, frameRate);
+  const clampedTick = Math.max(0, Math.floor(atTick / frameTick) * frameTick);
+  const timestampSec = Math.max(0, ticksToSeconds(clampedTick));
+  await publishNew(outputPath, ".png", signal, async (tempPath) => {
+    await runMedia(tools.ffmpegPath, [
+      "-hide_banner",
+      "-nostdin",
+      "-v",
+      "error",
+      "-ss",
+      timestampSec.toFixed(6),
+      "-i",
+      videoPath,
+      "-frames:v",
+      "1",
+      "-vf",
+      "setsar=1,format=rgb24",
+      "-f",
+      "image2",
+      tempPath,
+    ], signal);
+  });
+  const bytes = await readFile(outputPath);
+  return readOmniReference(outputPath, "image/png", sha256Hex(bytes), tools, signal);
+}
+
+function findAdoptedTake(
+  snapshot: ProjectSnapshot<TimelineDocument>,
+  shotId: string,
+): { take: ShotTake; asset: ProjectAsset } | undefined {
+  const sel = snapshot.production.takeSelections.find((s) => s.shotId === shotId);
+  if (!sel?.takeId) return undefined;
+  const take = snapshot.production.takes.find((t) => t.id === sel.takeId);
+  const asset = snapshot.assets.find((a) => a.id === take?.assetId && a.kind === "video");
+  return take && asset ? { take, asset } : undefined;
+}
+
+function buildShotNarrativePrompt(
+  snapshot: ProjectSnapshot<TimelineDocument>,
+  shot: DirectorShot,
+  continuityNote: string,
+): { prompt: string; revisionCardIds: string[] } {
+  const outline = snapshot.film.outline!;
+  const scene = outline.scenes.find((s) => s.id === shot.sceneId);
+  const loc = outline.entities.find((e) => e.id === scene?.locationId);
+  const beats = shot.beatIds
+    .map((id) => outline.beats.find((b) => b.id === id))
+    .filter((b): b is NonNullable<typeof b> => Boolean(b));
+  const style = snapshot.project.intent?.visualStyle?.trim();
+  const cards = (snapshot.film.revisionCards ?? []).filter((c) => c.shotId === shot.id);
+
+  const beatLines = beats.map((b) => {
+    if (b.kind === "dialogue") {
+      const speaker = outline.entities.find((e) => e.id === b.speakerId)?.name ?? "角色";
+      return `【对白】${speaker}说：“${b.text}”`;
+    }
+    return `【动作】${b.mustShowAction ?? b.text}`;
+  });
+
+  const parts = [
+    style ? `视觉风格：${style}。` : "",
+    `场次：${scene?.title ?? shot.sceneId}${loc ? `（地点：${loc.name}）` : ""}。`,
+    `镜头类型：${shot.category ?? shot.title}${shot.cameraIntent ? `，机位运动：${shot.cameraIntent}` : ""}。`,
+    continuityNote,
+    `必演叙事节拍：\n${beatLines.join("\n")}`,
+    cards.length
+      ? `导演修订要求（必须修正）：\n${cards.map((c) => `- [${c.category}] ${c.issueSummary} → ${c.actionInstruction}`).join("\n")}`
+      : "",
+  ].filter(Boolean);
+
+  return {
+    prompt: parts.join("\n"),
+    revisionCardIds: cards.map((c) => c.id),
+  };
+}
+
+function supportedModes(capability: ModelCapability): readonly string[] {
+  if ((capability.scope.provider ?? "google") === "volcengine") {
+    return capability.seedance?.modes ?? [];
+  }
+  return capability.omni?.modes ?? [];
+}
+
+function clampProviderDuration(rawSeconds: number, capability: ModelCapability, mode: OmniMode): number {
+  const maxSec = (capability.scope.provider ?? "google") === "volcengine"
+    ? (capability.seedance?.maxDurationSec ?? 12)
+    : mode === "first-last" ? 10 : 15;
+  return Math.max(3, Math.min(maxSec, Math.round(rawSeconds)));
+}
+
+/**
+ * Compiles an R3 F06 continuity-aware generation plan for a director shot:
+ * - `same-camera`: extracts exact tail frame (`sourceOutTick - frameTick`) from upstream adopted take as `first-frame`.
+ * - `camera-switch`: carries adopted character/location/prop references (`references`) with fresh camera angle, WITHOUT locking upstream tail frame.
+ * - `cross-scene`: resets spatial continuity to the new scene's adopted references.
+ */
+export async function compileShotContinuationPlan(
+  snapshot: ProjectSnapshot<TimelineDocument>,
+  shotId: string,
+  capability: ModelCapability,
+  resolveMedia: ResolveMedia,
+  stagingDir: string,
+  tools: MediaTools,
+  options: { overrideUpstreamVideoPath?: { path: string; durationTick: number } } = {},
+  signal?: AbortSignal,
+): Promise<ContinuationPlan> {
+  const proposal = currentDirectorProposal(snapshot.film);
+  const outline = snapshot.film.outline;
+  if (!proposal || !outline) throw new Error("请先采用当前剧本的导演分镜方案。");
+  const idx = proposal.shots.findIndex((s) => s.id === shotId);
+  if (idx < 0) throw new Error("目标镜头不存在于当前导演方案。");
+  const shot = proposal.shots[idx]!;
+  const prevShot = idx > 0 ? proposal.shots[idx - 1] : undefined;
+
+  const continuityMode: ContinuationPlan["continuityMode"] = shot.continuityMode ?? (
+    !prevShot || prevShot.sceneId !== shot.sceneId
+      ? "cross-scene"
+      : shot.category === "reaction" || prevShot.category !== shot.category
+        ? "camera-switch"
+        : "same-camera"
+  );
+
+  const aspectRatio: "16:9" | "9:16" =
+    snapshot.project.intent?.aspectRatio ?? (snapshot.timeline.height > snapshot.timeline.width ? "9:16" : "16:9");
+  const modes = supportedModes(capability);
+  const selectedCandidates = selectShotReferenceCandidates(snapshot.film, shot);
+  const frameTick = frameToTick(1, snapshot.timeline.frameRate);
+
+  await mkdir(stagingDir, { recursive: true });
+
+  // 1. Same-camera relay: prefer exact upstream last frame as `first-frame`.
+  if (continuityMode === "same-camera" && prevShot && prevShot.sceneId === shot.sceneId) {
+    const upstreamAdopted = findAdoptedTake(snapshot, prevShot.id);
+    const upstreamSource = options.overrideUpstreamVideoPath ?? (
+      upstreamAdopted
+        ? {
+            path: await resolveMedia(upstreamAdopted.asset.id),
+            durationTick: upstreamAdopted.take.sourceOutTick,
+          }
+        : undefined
+    );
+    if (upstreamSource && modes.includes("first-frame")) {
+      const tailTick = Math.max(0, upstreamSource.durationTick - frameTick);
+      const tailPng = join(stagingDir, `relay-${prevShot.id}-to-${shot.id}.png`);
+      const tailRef = await extractExactFrameReference(
+        upstreamSource.path,
+        tailTick,
+        snapshot.timeline.frameRate,
+        tailPng,
+        tools,
+        signal,
+      );
+      const { prompt, revisionCardIds } = buildShotNarrativePrompt(
+        snapshot,
+        shot,
+        "连戏模式：同机位顺接上一镜头末帧状态，保持人物站位、朝向、服饰与光线严格连续。",
+      );
+      const durationSeconds = clampProviderDuration(ticksToSeconds(shot.durationTick), capability, "first-frame");
+      return {
+        shotId: shot.id,
+        continuityMode,
+        mode: "first-frame",
+        prompt,
+        durationSeconds,
+        aspectRatio,
+        referenceCandidateIds: selectedCandidates.map((c) => c.id),
+        references: [tailRef],
+        dependsOnShotId: prevShot.id,
+        revisionCardIds,
+      };
+    }
+  }
+
+  // 2. Camera-switch or Cross-scene (or same-camera before upstream take exists): bind entity references without locking upstream tail frame.
+  const maxRefImages = (capability.scope.provider ?? "google") === "volcengine" ? 4 : 6;
+  const entityRefs: OmniReference[] = [];
+  const usedCandidateIds: string[] = [];
+  for (const cand of selectedCandidates.slice(0, maxRefImages)) {
+    const asset = snapshot.assets.find((a) => a.id === cand.assetId && a.kind === "image");
+    if (!asset) continue;
+    const path = await resolveMedia(asset.id);
+    entityRefs.push(await readOmniReference(path, "image/auto", asset.sha256, tools, signal));
+    usedCandidateIds.push(cand.id);
+  }
+
+  const mode: OmniMode = entityRefs.length > 0 && modes.includes("references")
+    ? "references"
+    : entityRefs.length >= 1 && modes.includes("first-frame") && !modes.includes("references")
+      ? "first-frame"
+      : "text";
+  if (!modes.includes(mode)) {
+    throw new Error(`当前视频模型未验证所需的「${mode}」生成模式。`);
+  }
+
+  const finalRefs = mode === "text" ? [] : mode === "first-frame" ? entityRefs.slice(0, 1) : entityRefs;
+  const continuityNote = continuityMode === "camera-switch"
+    ? "连戏模式：同场切机位（正反打/景别切换），保持同一场景空间、角色服装道具与视线轴线一致，不锁定上一镜头尾帧构图。"
+    : "连戏模式：跨场空间建立，按新场次环境与当前镜头变体参考建立画面。";
+  const { prompt, revisionCardIds } = buildShotNarrativePrompt(snapshot, shot, continuityNote);
+  const durationSeconds = clampProviderDuration(ticksToSeconds(shot.durationTick), capability, mode);
+
+  return {
+    shotId: shot.id,
+    continuityMode,
+    mode,
+    prompt,
+    durationSeconds,
+    aspectRatio,
+    referenceCandidateIds: mode === "text" ? [] : usedCandidateIds.slice(0, finalRefs.length),
+    references: finalRefs,
+    ...(continuityMode === "same-camera" && prevShot && prevShot.sceneId === shot.sceneId ? { dependsOnShotId: prevShot.id } : {}),
+    revisionCardIds,
+  };
+}
+
+/**
+ * Compiles an honest partial reshoot plan (`seam-bridge` via `first-last` or `tail-extend` via `first-frame`).
+ * Explicitly refuses when the configured provider capability lacks native frame-anchored generation,
+ * never disguising an unconstrained full regeneration as a partial edit.
+ */
+export async function compilePartialReshootPlan(
+  snapshot: ProjectSnapshot<TimelineDocument>,
+  input: {
+    readonly shotId: string;
+    readonly reshootMode: PartialReshootMode;
+    readonly splitAtFrame?: number;
+    readonly nextShotId?: string;
+    readonly instruction?: string;
+  },
+  capability: ModelCapability,
+  resolveMedia: ResolveMedia,
+  stagingDir: string,
+  tools: MediaTools,
+  signal?: AbortSignal,
+): Promise<ContinuationPlan> {
+  if (input.reshootMode === "local-comfy-control") {
+    throw new Error("精细空间局部重绘/姿态受控重拍请使用本地 ComfyUI 3D 指导片工作流（不伪装为云端文本整段重抽）。");
+  }
+  const proposal = currentDirectorProposal(snapshot.film);
+  const shot = proposal?.shots.find((s) => s.id === input.shotId);
+  if (!proposal || !shot) throw new Error("待局部重拍的镜头不在当前已采用导演方案中。");
+
+  const modes = supportedModes(capability);
+  const frameTick = frameToTick(1, snapshot.timeline.frameRate);
+  const aspectRatio: "16:9" | "9:16" =
+    snapshot.project.intent?.aspectRatio ?? (snapshot.timeline.height > snapshot.timeline.width ? "9:16" : "16:9");
+  const selectedCandidates = selectShotReferenceCandidates(snapshot.film, shot);
+  await mkdir(stagingDir, { recursive: true });
+
+  if (input.reshootMode === "seam-bridge") {
+    if (!modes.includes("first-last")) {
+      throw new Error("当前所选视频模型不支持首尾帧锚定（first-last），已拒绝伪装局部接缝重拍；请切换支持首尾帧的模型或使用本地剪辑叠化。");
+    }
+    const idx = proposal.shots.findIndex((s) => s.id === shot.id);
+    const leftShotId = idx > 0 ? proposal.shots[idx - 1]!.id : shot.id;
+    const rightShotId = input.nextShotId ?? (idx + 1 < proposal.shots.length ? proposal.shots[idx + 1]!.id : undefined);
+    const leftAdopted = findAdoptedTake(snapshot, leftShotId);
+    const rightAdopted = rightShotId ? findAdoptedTake(snapshot, rightShotId) : undefined;
+    if (!leftAdopted || !rightAdopted) {
+      throw new Error("首尾帧接缝桥接需要相邻前后镜头均已有已采用视频片段，才能提取真实末帧与首帧。");
+    }
+    const leftTail = await extractExactFrameReference(
+      await resolveMedia(leftAdopted.asset.id),
+      Math.max(0, leftAdopted.take.sourceOutTick - frameTick),
+      snapshot.timeline.frameRate,
+      join(stagingDir, `seam-first-${shot.id}.png`),
+      tools,
+      signal,
+    );
+    const rightHead = await extractExactFrameReference(
+      await resolveMedia(rightAdopted.asset.id),
+      rightAdopted.take.sourceInTick,
+      snapshot.timeline.frameRate,
+      join(stagingDir, `seam-last-${shot.id}.png`),
+      tools,
+      signal,
+    );
+    const { prompt, revisionCardIds } = buildShotNarrativePrompt(
+      snapshot,
+      shot,
+      `局部重拍（首尾帧接缝桥接）：严格从首帧动作自然过渡到尾帧构图。${input.instruction?.trim() ? `附加修正：${input.instruction.trim()}` : ""}`,
+    );
+    return {
+      shotId: shot.id,
+      continuityMode: "same-camera",
+      mode: "first-last",
+      prompt,
+      durationSeconds: clampProviderDuration(ticksToSeconds(shot.durationTick), capability, "first-last"),
+      aspectRatio,
+      referenceCandidateIds: selectedCandidates.map((c) => c.id),
+      references: [leftTail, rightHead],
+      revisionCardIds,
+    };
+  }
+
+  // tail-extend: preserve first N frames of current adopted take and reshoot from frame N onward via `first-frame`.
+  if (!modes.includes("first-frame")) {
+    throw new Error("当前所选视频模型不支持首帧续拍（first-frame），已拒绝伪装局部后半段重拍。");
+  }
+  const currentAdopted = findAdoptedTake(snapshot, shot.id);
+  if (!currentAdopted) {
+    throw new Error("后半段续拍需要先为当前镜头选定基础候选片段。");
+  }
+  const totalFrames = Math.max(2, Math.floor((currentAdopted.take.sourceOutTick - currentAdopted.take.sourceInTick) / frameTick));
+  const splitFrame = Math.max(1, Math.min(totalFrames - 1, input.splitAtFrame ?? Math.floor(totalFrames / 2)));
+  const anchorTick = currentAdopted.take.sourceInTick + splitFrame * frameTick;
+  const anchorRef = await extractExactFrameReference(
+    await resolveMedia(currentAdopted.asset.id),
+    anchorTick,
+    snapshot.timeline.frameRate,
+    join(stagingDir, `tail-anchor-${shot.id}-${splitFrame}.png`),
+    tools,
+    signal,
+  );
+  const remainingSec = Math.max(3, ticksToSeconds((totalFrames - splitFrame) * frameTick));
+  const { prompt, revisionCardIds } = buildShotNarrativePrompt(
+    snapshot,
+    shot,
+    `局部重拍（自第 ${splitFrame} 帧锚点向后续拍）：保持锚点帧人物姿态与场景光线自然延续。${input.instruction?.trim() ? `附加修正：${input.instruction.trim()}` : ""}`,
+  );
+  return {
+    shotId: shot.id,
+    continuityMode: "same-camera",
+    mode: "first-frame",
+    prompt,
+    durationSeconds: clampProviderDuration(remainingSec, capability, "first-frame"),
+    aspectRatio,
+    referenceCandidateIds: selectedCandidates.map((c) => c.id),
+    references: [anchorRef],
+    revisionCardIds,
+  };
+}

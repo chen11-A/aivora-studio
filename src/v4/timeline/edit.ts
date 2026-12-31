@@ -257,3 +257,24 @@ export function setAudioPan(
     return next;
   }));
 }
+
+/** Delete an independent audio clip; drops empty non-primary audio track automatically. */
+export function removeAudioClip(
+  document: TimelineDocument, trackId: string, clipId: string,
+): TimelineDocument {
+  compileTimeline(document);
+  const track = getTrack(document, trackId);
+  if (track.kind !== "audio" || !track.clips.some((clip) => clip.id === clipId)) {
+    throw new Error("独立音频片段不存在");
+  }
+  const remaining = track.clips.filter((clip) => clip.id !== clipId);
+  const next: TimelineDocument = {
+    ...document,
+    tracks: remaining.length > 0
+      ? document.tracks.map((item) => item.id === track.id ? { ...item, clips: remaining } : item)
+      : document.tracks.filter((item) => item.id !== track.id),
+  };
+  compileTimeline(next);
+  return next;
+}
+

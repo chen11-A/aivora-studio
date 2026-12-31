@@ -22,7 +22,7 @@ function makeClip(path: string, colors: string[]) {
   const length = colors.length * .3;
   ff([...input, "-f", "lavfi", "-i", `sine=frequency=700:sample_rate=48000:duration=${length}`,
     "-filter_complex", colors.map((_, i) => `[${i}:v]`).join("") + `concat=n=${colors.length}:v=1:a=0,setsar=1,setpts=PTS+0.2/TB[v]`,
-    "-map", "[v]", "-map", `${colors.length}:a`, "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", path]);
+    "-map", "[v]", "-map", `${colors.length}:a`, "-fps_mode", "passthrough", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", path]);
 }
 function pixel(path: string, x = 160, y = 90) {
   const data = ff(["-i", path, "-vf", `crop=2:2:${x}:${y},scale=1:1,format=rgb24`, "-frames:v", "1", "-f", "rawvideo", "-"]);

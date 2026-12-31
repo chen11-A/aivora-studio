@@ -39,6 +39,10 @@ export interface OtioPackageResult {
   purpose: "animatic" | "production";
   limitations: readonly string[];
   receivingClient: "not-tested";
+  baked?: boolean;
+  bakedEffects?: readonly string[];
+  formats?: readonly ("otio" | "fcpxml" | "premiere" | "jianying")[];
+  files?: readonly string[];
 }
 
 const LIMITATIONS = [
@@ -309,3 +313,12 @@ export async function exportOtioPackage(
     throw error;
   }
 }
+
+export {
+  exportMultiNleHandoffPackage,
+  verifyMultiNleHandoffPackage,
+  type MultiNleHandoffOptions,
+  type MultiNleHandoffResult,
+  type NleHandoffFormat,
+} from "./nle-handoff";
+

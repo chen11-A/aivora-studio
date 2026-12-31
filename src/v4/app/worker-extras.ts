@@ -4,7 +4,8 @@ import {mkdir,writeFile,readFile} from "node:fs/promises";
 import {join,relative} from "node:path";
 import {compileTimeline,isRetimed,type TimelineDocument} from "../timeline";
 import {exportDeliveryBundle} from "../delivery-bundle";
-import {inspectSelectedReferences,createReferenceContactSheet} from "../reference-qc";
+import {inspectSelectedReferences,createReferenceContactSheet,inspectMultiAngleConsistency} from "../reference-qc";
+import {exportEntityAssetBundle,importEntityAssetBundle} from "./asset-bundle";
 import {selectSubtitleLanguage,compileVoiceTracks} from "../subtitles";
 import {asMixed} from "./worker-edits";
 import {exportStageGuide,type StageGuideOptions} from "../stage-export";
@@ -12,7 +13,10 @@ import {createObservationEvidence,readObservationManifest,readApprovedObservatio
 import {prepareVisionObservationJob} from "../production/vision-job";
 import type {ModelCapability} from "../providers";
 import {inspectVfrSource,mapVfrFrames,normalizeVfr,sourceDuration,type VfrSourceInspection} from "../vfr";
-import {importMedia,type MediaTools} from "../media";
+import {importMedia,detectVideoSceneCuts,renderTitleCardPng,type MediaTools} from "../media";
+import {extractClipMonoWav,alignTranscriptLocallyByEnergy} from "../speech-align";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
 import {segmentSource,approveSegmentation,compileOutlineRequest,compileDirectorRequest,type ApprovedSegmentation} from "../story";
 import {currentAssetCandidates} from "../film";
 import {compileCurrentOverlay,type ProjectRepository} from "../core";
@@ -26,7 +30,7 @@ type PendingVfr={projectId:string;revision:number;path:string;inspection:VfrSour
 type PendingObservation={selection:ObservationSelection;manifest:ObservationManifest;directory:string};
 const identity=(snapshot:Snapshot)=>({projectId:snapshot.project.id,revision:snapshot.revision});
 export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequest {
- return ["stageGuide","observe","recordHumanObservation","listObservations","listSpeechReview","suggestSpeechReview","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","previewDirectorRequest","portableDelivery","referenceInspect","referenceSheet"].includes(request.kind);
+ return ["stageGuide","observe","recordHumanObservation","listObservations","listSpeechReview","suggestSpeechReview","inspectVfr","normalizeVfr","storySegments","approveStorySegments","previewOutlineRequest","previewDirectorRequest","portableDelivery","referenceInspect","referenceConsistency","referenceSheet","exportAssetBundle","importAssetBundle","detectShotGroupCuts","extractClipWav","localSpeechAlign","listGeneratedVoices","generateTitleCard"].includes(request.kind);
 }
 function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
  const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{sourceInTick:number;sourceOutTick:number;assetId:string}):ObservationTarget=>{
@@ -60,6 +64,7 @@ export class WorkerExtras{
  private vfr?:PendingVfr;
  private approved?:{projectId:string;revision:number;value:ApprovedSegmentation};
  private observations=new Map<string,PendingObservation>();
+ getObservationSession(observationId:string){return this.observations.get(observationId);}
  /** Backend integration only; no renderer/MCP dispatch command. The evidence source is the
   * observation session, never a caller-provided path. A future account authority must supply
   * the separate image-sharing consent and the grant-only monetary proof. */
@@ -106,6 +111,18 @@ export class WorkerExtras{
    case "referenceInspect":{
     const inspections=await inspectSelectedReferences(snapshot.film,snapshot.assets,id=>repo.resolveAssetPath(id),tools,{requireTransparency:request.requireTransparency},signal);
     return {kind:"referenceInspect",...at,inspections};
+   }
+   case "referenceConsistency":{
+    const reports=await inspectMultiAngleConsistency(snapshot.film,snapshot.assets,id=>repo.resolveAssetPath(id),tools,signal);
+    return {kind:"referenceConsistency",...at,reports};
+   }
+   case "exportAssetBundle":{
+    const manifest=await exportEntityAssetBundle(repo,request.entityId,request.outputPath,request.rightsNote);
+    return {kind:"assetBundleExported",...at,directory:request.outputPath,manifest};
+   }
+   case "importAssetBundle":{
+    await importEntityAssetBundle(repo,request.sourcePath,tools);
+    return {kind:"project",directory,snapshot:repo.snapshot()};
    }
    case "referenceSheet":{
     const inspections=await inspectSelectedReferences(snapshot.film,snapshot.assets,id=>repo.resolveAssetPath(id),tools,{requireTransparency:request.requireTransparency},signal);
@@ -204,6 +221,65 @@ export class WorkerExtras{
     });
     const compiled=compileDirectorRequest({outline,scriptRevision:snapshot.film.scriptRevision,planId:randomUUID(),selectedReferences,frameRate:snapshot.timeline.frameRate,maxOutputTokens:8192});
     return {kind:"directorRequestPreview",...at,request:compiled};
+   }
+   case "detectShotGroupCuts":{
+    const asset=snapshot.assets.find(item=>item.id===request.assetId&&item.kind==="video"&&item.durationTick!==undefined);
+    if(!asset||!asset.durationTick)throw new Error("请先选择已导入并实测时长的多镜头源视频。");
+    const issues=await repo.verifyAssets();
+    if(issues.some(issue=>issue.assetId===asset.id))throw new Error("源视频文件校验失败。");
+    const detection=await detectVideoSceneCuts(repo.resolveAssetPath(asset.id),snapshot.timeline.frameRate,asset.durationTick,request.shotIds,tools,{threshold:request.threshold},signal);
+    return {kind:"detectedShotGroupCuts",...at,detection};
+   }
+   case "extractClipWav":{
+    const asset=snapshot.assets.find(item=>item.id===request.assetId&&(item.kind==="audio"||item.kind==="video"));
+    if(!asset)throw new Error("请选择工程内已登记的音视频素材。");
+    const tempDir=await mkdtemp(join(tmpdir(),"aivora-clip-wav-"));
+    try{
+      const wavOut=join(tempDir,"extracted.wav");
+      await extractClipMonoWav(repo.resolveAssetPath(asset.id),request.sourceInTick,request.sourceOutTick,wavOut,tools,signal);
+      const imported=await importMedia(wavOut,directory,tools,signal);
+      if(imported.kind!=="audio")throw new Error("提取的短段音频未能识别为 WAV。");
+      const existing=snapshot.assets.find(a=>a.sha256===imported.sha256&&a.kind==="audio");
+      if(!existing){
+        repo.execute({expectedRevision:snapshot.revision,operationId:randomUUID(),command:{type:"addAsset",asset:{
+          id:imported.id,kind:"audio",name:request.name?.trim()||`${asset.name}（对白短段 24kHz）`,
+          relativePath:imported.relativePath,sha256:imported.sha256,byteLength:imported.byteLength,durationTick:imported.durationTick,
+        }}});
+      }
+      return {kind:"project",directory,snapshot:repo.snapshot()};
+    }finally{await rm(tempDir,{recursive:true,force:true});}
+   }
+   case "localSpeechAlign":{
+    const asset=snapshot.assets.find(item=>item.id===request.assetId&&item.kind==="audio");
+    if(!asset)throw new Error("请选择已登记的独立短段 WAV 音频。");
+    const alignment=await alignTranscriptLocallyByEnergy(repo.resolveAssetPath(asset.id),request.expectedText,request.placement,signal);
+    return {kind:"localSpeechAligned",...at,alignment};
+   }
+   case "listGeneratedVoices":
+    return {kind:"generatedVoices",...at,candidates:repo.listGeneratedVoiceCandidates()};
+   case "generateTitleCard":{
+    const tempDir=await mkdtemp(join(tmpdir(),"aivora-titlecard-import-"));
+    try{
+      const pngOut=join(tempDir,"title-card.png");
+      await renderTitleCardPng({
+        title:request.title,
+        ...(request.subtitle?{subtitle:request.subtitle}:{}),
+        ...(request.style?{style:request.style}:{}),
+        ...(request.width?{width:request.width}:{}),
+        ...(request.height?{height:request.height}:{}),
+        ...(process.env.AIVORA_V4_SUBTITLE_FONT?{fontPath:process.env.AIVORA_V4_SUBTITLE_FONT}:{}),
+      },pngOut,tools,signal);
+      const imported=await importMedia(pngOut,directory,tools,signal);
+      if(imported.kind!=="image")throw new Error("生成的片头/名条未能识别为 PNG 图像。");
+      const existing=snapshot.assets.find(a=>a.sha256===imported.sha256&&a.kind==="image");
+      if(!existing){
+        repo.execute({expectedRevision:snapshot.revision,operationId:randomUUID(),command:{type:"addAsset",asset:{
+          id:imported.id,kind:"image",name:`名条：${request.title.trim().slice(0,24)}`,
+          relativePath:imported.relativePath,sha256:imported.sha256,byteLength:imported.byteLength,
+        }}});
+      }
+      return {kind:"project",directory,snapshot:repo.snapshot()};
+    }finally{await rm(tempDir,{recursive:true,force:true});}
    }
   }
  }

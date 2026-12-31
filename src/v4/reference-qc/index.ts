@@ -286,3 +286,5 @@ export async function createReferenceContactSheet(
   return { path: outputPath, ...result, width: columns * tileWidth, height: rows * tileHeight, tiles,
     identityConsistency: "not-assessed", evidenceOnly: true };
 }
+
+export { inspectMultiAngleConsistency, type AngleConsistencyReport } from "./consistency";

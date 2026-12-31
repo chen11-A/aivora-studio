@@ -121,6 +121,27 @@ function groupKey(beat: FilmBeat): string {
     [...new Set(entityIds(beat))].sort()]);
 }
 
+function classifyShotCategory(
+  beats: readonly FilmBeat[],
+  isFirstInScene: boolean,
+): NonNullable<DirectorShot["category"]> {
+  const first = beats[0]!;
+  if (first.kind === "dialogue") return "dialogue";
+  const allActors = new Set(beats.flatMap((b) => [...(b.characterIds ?? []), ...(b.speakerId ? [b.speakerId] : [])]));
+  const allProps = new Set(beats.flatMap((b) => b.props ?? []));
+  const text = beats.map((b) => b.text).join(" ");
+  if (isFirstInScene && (/^场次|外景|内景|远景|建立|夜|晨|黄昏|街道|书店|古洞/u.test(text) || allActors.size === 0)) {
+    return "establishing";
+  }
+  if (/沉默|神色|目光|凝视|微怔|皱眉|回头|叹息|表情/u.test(text) && allProps.size === 0 && allActors.size <= 1) {
+    return "reaction";
+  }
+  if (allActors.size >= 2) return "multi-actor";
+  if (allProps.size > 0 && allActors.size === 0) return "insert";
+  if (allProps.size > 0) return "prop";
+  return "action";
+}
+
 /** An offline draft from explicitly identified beats. Does not write or expand the story. */
 export function proposeDirector(outline: FilmOutline, options: DirectorOptions): DirectorProposal {
   const limit = maxFrames(options.frameRate, options);
@@ -136,8 +157,19 @@ export function proposeDirector(outline: FilmOutline, options: DirectorOptions):
       groups.push({ beats: [beat], frames });
     }
   }
-  const shots: DirectorShot[] = groups.map(({ beats, frames }) => {
+  const seenScenes = new Set<string>();
+  const shots: DirectorShot[] = groups.map(({ beats, frames }, idx) => {
     const first = beats[0]!;
+    const isFirstInScene = !seenScenes.has(first.sceneId);
+    seenScenes.add(first.sceneId);
+    const prevSceneId = idx > 0 ? groups[idx - 1]!.beats[0]!.sceneId : undefined;
+    const prevKind = idx > 0 ? groups[idx - 1]!.beats[0]!.kind : undefined;
+    const continuityMode: NonNullable<DirectorShot["continuityMode"]> =
+      idx === 0 || prevSceneId !== first.sceneId
+        ? "cross-scene"
+        : prevKind === first.kind && first.kind === "action"
+          ? "same-camera"
+          : "camera-switch";
     const scene = outline.scenes.find((item) => item.id === first.sceneId);
     const refs = [...new Set([
       ...(scene?.locationId ? [scene.locationId] : []),
@@ -147,6 +179,8 @@ export function proposeDirector(outline: FilmOutline, options: DirectorOptions):
       id: `${options.id}:shot:${first.id}`,
       sceneId: first.sceneId,
       title: first.kind === "dialogue" ? "对白" : "动作",
+      category: classifyShotCategory(beats, isFirstInScene),
+      continuityMode,
       beatIds: beats.map((beat) => beat.id),
       lines: beats.flatMap((beat) => beat.kind === "dialogue"
         ? [{ beatId: beat.id, speakerId: beat.speakerId ?? "", text: beat.text }]
@@ -160,6 +194,48 @@ export function proposeDirector(outline: FilmOutline, options: DirectorOptions):
   };
   validateDirectorProposal(outline, proposal);
   return proposal;
+}
+
+/**
+ * Extends shot durations to accommodate actual measured temporary or formal speech durations
+ * (aligned to exact integer frames + 4-tick audio sample alignment headroom), never speeding up speech.
+ */
+export function alignProposalToMeasuredAudio(
+  outline: FilmOutline,
+  proposal: DirectorProposal,
+  frameRate: FrameRate,
+  newProposalId: string,
+  measurements: readonly { shotId: string; beatId: string; durationTick: number }[],
+): DirectorProposal {
+  const period = ticksPerFrame(frameRate);
+  const byBeat = new Map(outline.beats.map((b) => [b.id, b]));
+  const measuredMap = new Map(measurements.map((m) => [`${m.shotId}::${m.beatId}`, m.durationTick]));
+  const shots = proposal.shots.map((shot) => {
+    let requiredFrames = 0;
+    let touched = false;
+    for (const beatId of shot.beatIds) {
+      const beat = byBeat.get(beatId)!;
+      const estFrames = estimateFrames(beat, frameRate, {});
+      const measuredTick = measuredMap.get(`${shot.id}::${beatId}`);
+      if (measuredTick !== undefined && measuredTick > 0) {
+        touched = true;
+        // Add 4 frames (~0.13s @ 30fps) of sample-alignment & natural breath margin so speech never clips.
+        const measuredFrames = Math.ceil(measuredTick / period) + 4;
+        requiredFrames += Math.max(estFrames, measuredFrames);
+      } else {
+        requiredFrames += estFrames;
+      }
+    }
+    const nextTick = touched ? Math.max(shot.durationTick, frameToTick(requiredFrames, frameRate)) : shot.durationTick;
+    return { ...shot, durationTick: nextTick };
+  });
+  const nextProposal: DirectorProposal = {
+    ...proposal,
+    id: newProposalId,
+    shots,
+  };
+  validateDirectorProposal(outline, nextProposal);
+  return nextProposal;
 }
 
 /** Compile current authored intent onto the shared integer timeline. No audio/video is fabricated.

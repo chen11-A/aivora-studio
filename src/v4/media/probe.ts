@@ -117,6 +117,7 @@ async function inspectCfr(
   }
   return {
     streamIndex: stream.index,
+    ...(stream.codec_name ? { codec: stream.codec_name } : {}),
     width: stream.width,
     height: stream.height,
     frameRate: fps,
@@ -181,6 +182,7 @@ export async function probeMedia(
     const base = rate(audioStream.time_base);
     audio = {
       streamIndex: audioStream.index,
+      ...(audioStream.codec_name ? { codec: audioStream.codec_name } : {}),
       sampleRate,
       channels: audioStream.channels,
       startTick: audioStream.start_pts === undefined || audioStream.start_pts === "N/A"

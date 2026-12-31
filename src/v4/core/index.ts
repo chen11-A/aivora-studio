@@ -1,6 +1,9 @@
 export type {
   AssetVerificationIssue,
+  CharacterVoiceProfile,
+  CrossProjectAssetProvenance,
   ProjectAsset,
+  ProjectIntent,
   VfrProvenance,
   ProjectCommand,
   ProjectCommandRequest,
@@ -13,6 +16,7 @@ export type {
   ProjectSnapshot,
   TimelineValidator,
 } from "./types";
+export { assertWritableDiskSpace, isDiskSpaceError, wrapWriteError } from "./disk-guard";
 export {
   createProject,
   openProject,

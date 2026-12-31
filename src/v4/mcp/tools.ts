@@ -1,6 +1,8 @@
 import { LocalCancellation, type LocalCancelScope } from "./local-cancel";
 import { LocalExports, type OutputScope } from "./export";
 import { filmEditSchemas, parseFilmEdit, type FilmEdit } from "./film-edit";
+import { adoptedTimeline } from "../app/worker-edits";
+import { editPictureWithSubtitleVoices } from "../subtitles";
 import { prepareBatchReview, projectJobStatus } from "../production/batch-review";
 import { randomUUID } from "node:crypto";
 import { ProjectConflictError, type ProjectCommand, type ProjectRepository, type ProjectSnapshot } from "../core";
@@ -9,8 +11,13 @@ import { compileTimeline, type TimelineDocument } from "../timeline";
 import { validateMcpTimeline } from "./scope";
 
 type ObjectValue = Record<string, unknown>;
-type Edit = Extract<ProjectCommand<TimelineDocument>, { type: "renameProject" | "editScript" | "addScene" | "addShot" }> | { type: "undo" } | FilmEdit;
-type Prepared = { revision: number; edit: Edit; expires: number };
+type Edit =
+  | Extract<ProjectCommand<TimelineDocument>, { type: "renameProject" | "editScript" | "addScene" | "addShot" | "setShotLock" | "addDirectorRevisionCard" }>
+  | { type: "adoptShotTake"; takeId: string }
+  | { type: "undo" }
+  | { type: "redo" }
+  | FilmEdit;
+type Prepared = { revision: number; edit: Edit; compiled?: ProjectCommand<TimelineDocument>; expires: number };
 type Tool = { name: string; description: string; inputSchema: ObjectValue; annotations?: ObjectValue };
 const str = { type: "string", minLength: 1 };
 const rev = { type: "integer", minimum: 0 };
@@ -24,7 +31,22 @@ const commandSchema = {
     object({ type: { const: "editScript" }, scriptText: textValue(500000, 0) }),
     object({ type: { const: "addScene" }, scene: object({ id: textValue(128), episodeId: textValue(128), title: textValue(512) }) }),
     object({ type: { const: "addShot" }, shot: object({ id: textValue(128), sceneId: textValue(128), title: textValue(512) }) }),
+    object({ type: { const: "setShotLock" }, shotId: textValue(128), locked: { type: "boolean" } }),
+    object({ type: { const: "adoptShotTake" }, takeId: textValue(128) }),
+    object({
+      type: { const: "addDirectorRevisionCard" },
+      card: object({
+        id: textValue(128),
+        templateVersion: { const: "v1" },
+        shotId: textValue(128),
+        category: { enum: ["technical", "semantic", "consistency", "seam", "audio"] },
+        issueSummary: textValue(2000),
+        actionInstruction: textValue(2000),
+        createdAt: textValue(64),
+      }),
+    }),
     object({ type: { const: "undo" } }),
+    object({ type: { const: "redo" } }),
     ...filmEditSchemas,
   ],
 };
@@ -68,9 +90,39 @@ function editFrom(value: unknown): Edit {
       const shot = fields(fields(value, ["type", "shot"]).shot, ["id", "sceneId", "title"]);
       return { type: "addShot", shot: { id: boundedString(shot.id, 128), sceneId: boundedString(shot.sceneId, 128), title: boundedString(shot.title, 512) } };
     }
+    case "setShotLock": {
+      const v = fields(value, ["type", "shotId", "locked"]);
+      if (typeof v.locked !== "boolean") fail("锁定状态须为布尔值。");
+      return { type: "setShotLock", shotId: boundedString(v.shotId, 128), locked: v.locked };
+    }
+    case "adoptShotTake": {
+      const v = fields(value, ["type", "takeId"]);
+      return { type: "adoptShotTake", takeId: boundedString(v.takeId, 128) };
+    }
+    case "addDirectorRevisionCard": {
+      const c = fields(fields(value, ["type", "card"]).card, ["id", "templateVersion", "shotId", "category", "issueSummary", "actionInstruction", "createdAt"]);
+      if (c.templateVersion !== "v1" || !["technical", "semantic", "consistency", "seam", "audio"].includes(String(c.category))) {
+        fail("导演修订卡模板或分类无效。");
+      }
+      return {
+        type: "addDirectorRevisionCard",
+        card: {
+          id: boundedString(c.id, 128),
+          templateVersion: "v1",
+          shotId: boundedString(c.shotId, 128),
+          category: c.category as "technical" | "semantic" | "consistency" | "seam" | "audio",
+          issueSummary: boundedString(c.issueSummary, 2000),
+          actionInstruction: boundedString(c.actionInstruction, 2000),
+          createdAt: boundedString(c.createdAt, 64),
+        },
+      };
+    }
     case "undo":
       fields(value, ["type"]);
       return { type: "undo" };
+    case "redo":
+      fields(value, ["type"]);
+      return { type: "redo" };
     default: {
       const filmEdit = parseFilmEdit(value);
       if (!filmEdit) fail("编辑类型或提案结构不受支持。");
@@ -83,10 +135,13 @@ function projectView(snapshot: ProjectSnapshot<TimelineDocument>, localCancel?:L
   // Never expose raw repository, absolute/relative paths, provider records, or credential storage.
   return {
     project: { id: snapshot.project.id, title: snapshot.project.title, scriptText: snapshot.project.scriptText },
-    revision: snapshot.revision, canUndo: snapshot.canUndo,
+    revision: snapshot.revision, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo,
     episodes: snapshot.episodes.map(({ id, title }) => ({ id, title })),
     activeEpisodeId: snapshot.production.activeEpisodeId ?? null,
     jobs: snapshot.production.jobs.map(job=>jobView(job,localCancel)),
+    takes: snapshot.production.takes.map(({ id, shotId, assetId, sourceInTick, sourceOutTick }) => ({ id, shotId, assetId, sourceInTick, sourceOutTick })),
+    takeSelections: snapshot.production.takeSelections,
+    revisionCards: snapshot.film.revisionCards ?? [],
     scenes: snapshot.scenes.map(({ id, title, episodeId, locationId }) => ({ id, title, episodeId, locationId })),
     shots: snapshot.shots.map(({ id, title, sceneId }) => ({ id, title, sceneId })),
     assets: snapshot.assets.map(({ id, name, kind, durationTick, sha256 }) => ({ id, name, kind, durationTick, sha256 })),
@@ -149,6 +204,7 @@ export class ProjectTools {
     if (this.exports) available.push(
       { name: "prepare_export", description: "准备当前版本本地成片导出，可明确选择响度统一，不写文件。", inputSchema: object({ projectId: str, expectedRevision: rev, normalizeAudio: {type:"boolean",default:false} }, ["projectId","expectedRevision"]) },
       { name: "apply_export", description: "用户确认后执行已准备的本地导出，仅写启动时批准的新文件。", inputSchema: object({ projectId: str, expectedRevision: rev, exportId: str }) },
+      { name: "cancel_export", description: "中止正在运行或已准备的本地成片导出任务。", inputSchema: object({ projectId: str, exportId: str }) },
       { name: "export_status", description: "查看本会话导出状态。", inputSchema: object({ projectId: str, exportId: str }), annotations: { readOnlyHint: true } });
     if (!this.allowEdits) return available;
     return [...available, {
@@ -175,7 +231,7 @@ export class ProjectTools {
     return state;
   }
 
-  async call(name: string, argumentsValue: unknown): Promise<ReturnType<typeof toolResult>> {
+  async call(name: string, argumentsValue: unknown, signal?: AbortSignal): Promise<ReturnType<typeof toolResult>> {
     try {
       if (name === "read_project") {
         fields(argumentsValue ?? {}, []);
@@ -214,7 +270,12 @@ export class ProjectTools {
       }
       if (this.exports && name === "apply_export") {
         const args = fields(argumentsValue, ["projectId", "expectedRevision", "exportId"]);
-        return toolResult(await this.exports.apply(boundedString(args.exportId, 128), this.requireScope(args.projectId, args.expectedRevision)));
+        return toolResult(await this.exports.apply(boundedString(args.exportId, 128), this.requireScope(args.projectId, args.expectedRevision), signal));
+      }
+      if (this.exports && name === "cancel_export") {
+        const args = fields(argumentsValue, ["projectId", "exportId"]);
+        if (args.projectId !== this.projectId) fail("请求不属于启动时批准的工程。");
+        return toolResult(this.exports.cancel(boundedString(args.exportId, 128)));
       }
       if (this.exports && name === "export_status") {
         const args = fields(argumentsValue, ["projectId", "exportId"]);
@@ -226,18 +287,31 @@ export class ProjectTools {
         const args = fields(argumentsValue, ["projectId", "expectedRevision", "command"]);
         const state = this.requireScope(args.projectId, args.expectedRevision);
         const edit = editFrom(args.command);
+        let compiled: ProjectCommand<TimelineDocument> | undefined;
         if (edit.type === "undo") {
           if (!state.canUndo) fail("没有可撤销的操作。");
+        } else if (edit.type === "redo") {
+          if (!state.canRedo) fail("没有可重做的操作。");
         } else {
           // Core pure command validator, not a second SQL writer or alternate edit route.
-          try { validateContent(applyMutation(state, edit).content, validateMcpTimeline); }
-          catch { fail("编辑未通过工程校验。"); }
+          try {
+            if (edit.type === "adoptShotTake") {
+              const take = state.production.takes.find(t => t.id === edit.takeId);
+              if (!take) fail("候选片段不存在。");
+              const subDoc = state.production.subtitleDocuments.find(item => item.episodeId === state.production.activeEpisodeId)?.document;
+              const tl = editPictureWithSubtitleVoices(state.timeline, subDoc, state.assets, t => adoptedTimeline({ ...state, timeline: t }, take.shotId, take.assetId, take));
+              compiled = { type: "adoptShotTake", takeId: take.id, timeline: tl };
+            } else {
+              compiled = edit;
+            }
+            validateContent(applyMutation(state, compiled).content, validateMcpTimeline);
+          } catch { fail("编辑未通过工程校验。"); }
         }
         const now = Date.now();
         for (const [id, prep] of this.prepares) if (prep.expires <= now || prep.revision !== state.revision) this.prepares.delete(id);
         if (this.prepares.size >= 32) fail("待确认编辑太多，请完成已有确认或重新启动。");
         const preparationId = randomUUID();
-        this.prepares.set(preparationId, { revision: state.revision, edit, expires: now + 5 * 60_000 });
+        this.prepares.set(preparationId, { revision: state.revision, edit, compiled, expires: now + 5 * 60_000 });
         return toolResult({ projectId: this.projectId, expectedRevision: state.revision, preparationId,
           command: edit, committed: false, expiresSeconds: 300, note: "请向用户展示并确认后再应用。" });
       }
@@ -252,8 +326,10 @@ export class ProjectTools {
         const operationId = randomUUID();
         const result = prep.edit.type === "undo"
           ? this.repo.undo(state.revision, operationId)
-          : this.repo.execute({ expectedRevision: state.revision, operationId, command: prep.edit });
-        return toolResult({ projectId: result.project.id, revision: result.revision, canUndo: result.canUndo, committed: true });
+          : prep.edit.type === "redo"
+            ? this.repo.redo(state.revision, operationId)
+            : this.repo.execute({ expectedRevision: state.revision, operationId, command: prep.compiled ?? (prep.edit as ProjectCommand<TimelineDocument>) });
+        return toolResult({ projectId: result.project.id, revision: result.revision, canUndo: result.canUndo, canRedo: result.canRedo, committed: true });
       }
       fail("工具不受支持。");
     } catch (error) {

@@ -6,6 +6,7 @@ import {
   publishNew, runMedia, sampleCeil,
 } from "./process";
 import { probeMedia } from "./probe";
+import { probeHardwareH264Encoder } from "./hw-accel";
 import { duckingFilter } from "./ducking-render";
 import { prepareSubtitles } from "./subtitle-render";
 import { prepareOverlayGraph, type PreparedOverlay } from "../overlay/render";
@@ -229,12 +230,16 @@ export async function exportMp4(
       await writeFile(script, filters.join(";"), { flag: "wx" });
       args.push(...await filterGraphFileArgs(tools.ffmpegPath, script, signal));
     } else args.push("-filter_complex", filters.join(";"));
+    const hwEncoder = options.preferHardwareEncode ? await probeHardwareH264Encoder(tools, {}, signal) : undefined;
+    const videoEncodeArgs = hwEncoder
+      ? [...hwEncoder.args]
+      : ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"];
     args.push("-map", "[video]", "-map", normalized ? `${nextInput}:a:0` : "[audio]",
       // Explicit CFR gives the MP4 muxer a nominal final sample duration.
       "-r", `${plan.frameRate.num}/${plan.frameRate.den}`, "-fps_mode", "cfr",
       "-enc_time_base:v", `${plan.frameRate.den}/${plan.frameRate.num}`,
       "-video_track_timescale", String(MEDIA_TICKS_PER_SECOND), "-movie_timescale", String(MEDIA_TICKS_PER_SECOND),
-      "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+      ...videoEncodeArgs,
       ...(normalized ? ["-c:a", "copy"] : ["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"]), "-movflags", "+faststart", "-f", "mp4");
     await runMedia(tools.ffmpegPath, [...args, temporary], signal, undefined, subtitle?.log, subtitle ? staging : undefined);
     subtitle?.assertFont();

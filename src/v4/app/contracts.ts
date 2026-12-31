@@ -22,6 +22,9 @@ export type Snapshot = ProjectSnapshot<TimelineDocument>;
 export type RevisionEdit =
   | { type: "editScript"; scriptText: string }
   | { type: "renameProject"; title: string }
+  | { type: "setProjectIntent"; intent: import("../core").ProjectIntent }
+  | { type: "setCharacterVoice"; profile: import("../core").CharacterVoiceProfile }
+  | { type: "reorderProjectShots"; shotIds: string[]; sceneAssignments?: Record<string, string> }
   | { type: "addScene"; title: string }
   | { type: "addShot"; sceneId: string; title: string }
   | { type: "assignVideo"; shotId: string; assetId: string }
@@ -30,9 +33,12 @@ export type RevisionEdit =
   | { type: "setFilmOutline"; outline: FilmOutline }
   | { type: "proposeDirector" }
   | { type: "adjustProposal"; proposalId: string; shotId: string; durationTick: number }
+  | { type: "setShotVariantOverride"; proposalId: string; shotId: string; entityId: string; variantId?: string }
+  | { type: "alignProposalToGuideAudio"; proposalId: string; measurements: { shotId: string; beatId: string; durationTick: number }[] }
   | { type: "adoptDirectorProposal"; proposalId: string }
-  | { type: "addAssetCandidate"; entityId: string; assetId: string; variantId?:string }
+  | { type: "addAssetCandidate"; entityId: string; assetId: string; role?: string; variantId?:string }
   | { type: "adoptAssetCandidate"; candidateId: string }
+  | { type: "addDirectorRevisionCard"; card: import("../film").DirectorRevisionCard }
   | { type: "setSceneStage"; stage: SceneStage; bindings?: StageBinding[] }
   | { type: "setStageBinding"; binding: StageBinding }
   | { type: "split"; clipId: string; atFrame: number }
@@ -41,11 +47,14 @@ export type RevisionEdit =
   | { type: "setVideoAudio"; clipId: string; audio: NonNullable<TimelineClip["audio"]> }
   | { type: "addAudio"; assetId: string; timelineStartTick: number; audioRole: NonNullable<TimelineClip["audioRole"]>; gain: number }
   | { type: "moveAudio"; trackId: string; clipId: string; timelineStartTick: number }
+  | { type: "trimAudio"; trackId: string; clipId: string; sourceInTick: number; sourceOutTick: number }
+  | { type: "setAudioGain"; trackId: string; clipId: string; gain: number }
+  | { type: "removeAudio"; trackId: string; clipId: string }
   | { type: "setAudioPan"; trackId: string; clipId: string; pan: number }
   | { type:"addEpisode";title:string }
   | { type:"selectEpisode";episodeId:string }
   | { type:"addShotTake";shotId:string;assetId:string }
-  | { type:"registerShotGroup";assetId:string;rows:ShotGroupRow[];manualReviewed:true }
+  | { type:"registerShotGroup";assetId:string;rows:ShotGroupRow[];manualReviewed:true;boundarySource?:"manual"|"auto-detected-reviewed" }
   | { type:"adoptShotTake";takeId:string }
   | { type:"setShotLock";shotId:string;locked:boolean }
   | {type:"setEpisodeOverlay";episodeId:string;document:OverlayDocument;timelineBasis:string}
@@ -60,8 +69,13 @@ export type RevisionEdit =
   | { type: "redo" };
 export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest | ComfyDesktopRequest
   | {kind:"inspectComfy";origin:string}
-
-  | { kind: "new"; title: string; fixture: boolean; size?: "1080" | "360" }
+  | { kind: "cloudDirector"; projectId: string; revision: number; targetSeconds?: number; maximumShotSeconds?: number }
+  | { kind: "cloudImage"; projectId: string; revision: number; entityId: string; role: string; variantId?: string; visualDirection: string }
+  | { kind: "cloudVideo"; projectId: string; revision: number; shotId: string; reshootMode?: "seam-bridge" | "tail-extend" | "local-comfy-control"; splitAtFrame?: number; nextShotId?: string; instruction?: string }
+  | { kind: "cloudVoice"; projectId: string; revision: number; shotId: string; beatId: string; subtitle?: { lineId: string; language: string }; voice?: string; style?: string }
+  | { kind: "cloudSpeechAlign"; projectId: string; revision: number; lineId: string; language: string; audioClipId: string; diarization?: boolean }
+  | { kind: "cloudVision"; projectId: string; revision: number; observationId: string; frameIds?: string[]; useContactSheet?: boolean }
+  | { kind: "new"; title: string; fixture: boolean; size?: "1080" | "360"; aspectRatio?: "16:9" | "9:16" }
   | { kind: "open" }
   | { kind: "close" }
   | { kind: "reopen" }
@@ -75,7 +89,7 @@ export type DesktopRequest = ProviderSettingsRequest | ExtraDesktopRequest | Med
   | { kind: "preview"; projectId: string; revision: number; normalizeAudio?:boolean }
   | { kind: "export"; projectId: string; revision: number; normalizeAudio?:boolean }
   | { kind:"subtitleExport";projectId:string;revision:number }
-  | { kind: "handoff"; projectId: string; revision: number }
+  | { kind: "handoff"; projectId: string; revision: number; format?: "otio" | "fcpxml" | "premiere" | "jianying" | "all" }
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
   | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
   | { kind: "cancelRender" };
@@ -99,10 +113,12 @@ export type DesktopResponse = ExtraDesktopResponse | ComfyWorkerData
   | {kind:"batchReview";review:BatchReview};
 
 export type WorkerRequest = ExtraWorkerRequest | ComfyWorkerRequest
-  | { kind: "new"; directory: string; title: string; fixture: boolean; size?: "1080" | "360" }
+  | { kind: "new"; directory: string; title: string; fixture: boolean; size?: "1080" | "360"; aspectRatio?: "16:9" | "9:16" }
   | { kind: "open"; directory: string;expectedProjectId?:string }
   | { kind: "close" }
   | { kind: "snapshot" }
+  | { kind: "pollExternalChanges" }
+  | { kind: "observationSession"; projectId: string; observationId: string }
   | { kind: "import"; projectId: string; revision: number; paths: string[]; mediaKind?: "reference" | "audio" }
   | { kind: "importScript"; projectId: string; revision: number; path: string }
   | { kind: "reference"; projectId: string; revision: number; assetId: string; outputPath: string }
@@ -112,13 +128,17 @@ export type WorkerRequest = ExtraWorkerRequest | ComfyWorkerRequest
   | { kind: "preview"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
   | { kind: "export"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
   | {kind:"subtitleExport";projectId:string;revision:number;outputPath:string}
-  | { kind: "handoff"; projectId: string; revision: number; outputPath: string }
+  | { kind: "handoff"; projectId: string; revision: number; outputPath: string; format?: "otio" | "fcpxml" | "premiere" | "jianying" | "all" }
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
   | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
+  | { kind: "ingestReceipts"; projectId: string; receipts: import("../providers").UnclaimedReceipt[] }
   | { kind: "cancelRender" };
 
 export type WorkerResponse = ExtraWorkerResponse | ComfyWorkerData
   | { kind: "project"; directory: string; snapshot: Snapshot }
+  | { kind: "externalUnchanged" }
+  | { kind: "observationSession"; directory: string; manifest: import("../observations").ObservationManifest; existing: import("../core/observation-state").StoredObservation[] }
+  | { kind: "receiptsIngested"; directory: string; snapshot: Snapshot; claimedIds: string[] }
   | { kind: "closed" }
   | { kind: "cancelled" }
   | { kind: "reference"; projectId: string; revision: number; assetId: string; path: string; mime: "image/png" | "image/jpeg" }
@@ -138,4 +158,5 @@ export type WorkerReply =
 
 export interface V4Desktop {
   request(message: DesktopRequest): Promise<DesktopResponse>;
+  onExternalUpdate?(listener: (payload: { directory: string; snapshot: Snapshot }) => void): () => void;
 }

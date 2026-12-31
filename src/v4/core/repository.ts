@@ -112,6 +112,11 @@ export class ProjectRepository<Timeline> {
     private readonly validateTimeline?: TimelineValidator<Timeline>,
   ) {}
 
+  dataVersion(): number {
+    const row = this.database.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined;
+    return Number(row?.data_version ?? 0);
+  }
+
   snapshot(): ProjectSnapshot<Timeline> {
     return snapshotFrom<Timeline>(readState(this.database));
   }
@@ -121,8 +126,8 @@ export class ProjectRepository<Timeline> {
       throw new Error("工程命令无效。");
     }
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
-    if (!["renameProject", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "addAssets", "addImportedAssetCandidate", "replaceTimeline",
-      "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate",
+    if (!["renameProject", "setProjectIntent", "setCharacterVoice", "reorderProjectShots", "editScript", "addEpisode", "addScene", "addShot", "addAsset", "addAssets", "addImportedAssetCandidate", "replaceTimeline",
+      "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate", "addDirectorRevisionCard",
       "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
       "addShotTake", "registerShotGroup", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
@@ -132,6 +137,11 @@ export class ProjectRepository<Timeline> {
       if (command.type === "queueShotJobs" || command.type === "markShotJobRunning" || command.type === "finishShotJob") {
         if (!applyJobCommand(content, command)) return row.revision;
         validateContent(content, this.validateTimeline);
+        if (command.type === "queueShotJobs" && command.controlAssets) {
+          for (const asset of command.controlAssets) {
+            resolveManagedMedia(this.projectDir, asset); verifyVfrProvenance(this.projectDir, asset);
+          }
+        }
         if (command.type === "finishShotJob" && command.asset) {
           resolveManagedMedia(this.projectDir, command.asset); verifyVfrProvenance(this.projectDir, command.asset);
         }
@@ -412,7 +422,7 @@ export function createProject<Timeline>(
   validateTimeline?: TimelineValidator<Timeline>,
 ): ProjectRepository<Timeline> {
   const content: ProjectContent<Timeline> = detached({
-    project: { id: input.projectId ?? randomUUID(), title: input.title, scriptText: input.scriptText ?? "" },
+    project: { id: input.projectId ?? randomUUID(), title: input.title, scriptText: input.scriptText ?? "", ...(input.intent ? { intent: input.intent } : {}) },
     episodes: input.episodes ?? [],
     scenes: input.scenes ?? [],
     shots: input.shots ?? [],

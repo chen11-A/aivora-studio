@@ -102,6 +102,43 @@ export async function runMedia(
   });
 }
 
+export async function runMediaBuffer(
+  binary: string,
+  args: readonly string[],
+  signal?: AbortSignal,
+  maxBytes = 16 * 1024 * 1024,
+): Promise<Buffer> {
+  checkAbort(signal);
+  return await new Promise<Buffer>((resolvePromise, reject) => {
+    const child = spawn(binary, [...args], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let stderr = "";
+    let fault: Error | undefined;
+    const cancel = () => { fault = new Error("媒体操作已取消"); child.kill("SIGKILL"); };
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (fault) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        fault = new Error("媒体二进制输出超出内存上限");
+        child.kill("SIGKILL");
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.stderr.on("data", (part: Buffer) => { stderr = (stderr + part.toString("utf8")).slice(-16 * 1024); });
+    child.on("error", (err) => { fault = err; });
+    child.on("close", (code) => {
+      signal?.removeEventListener("abort", cancel);
+      if (fault) return reject(fault);
+      if (code !== 0) return reject(new Error(`媒体工具失败（${code}）：${stderr}`));
+      resolvePromise(Buffer.concat(chunks, total));
+    });
+  });
+}
+
 export async function fingerprint(
   path: string,
   signal?: AbortSignal,

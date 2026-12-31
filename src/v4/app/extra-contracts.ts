@@ -2,7 +2,11 @@ import type {StageGuideManifest,StageGuideRange} from "../stage-export";
 import type {ObservationManifest,ObservationRecord} from "../observations";
 import type {SourceManifest,ApprovedSegmentation,OutlineRequest,DirectorRequest} from "../story";
 import type {DeliveryBundleManifest} from "../delivery-bundle";
-import type {ReferenceInspection,ContactSheet} from "../reference-qc";
+import type {ReferenceInspection,ContactSheet,AngleConsistencyReport} from "../reference-qc";
+import type {SceneCutDetectionResult} from "../media";
+import type {LocalForcedAlignmentResult,SpeechPlacement} from "../speech-align";
+import type {GeneratedVoiceCandidate} from "../core";
+import type {SharedAssetBundleManifest} from "./asset-bundle";
 import type {SpeechReviewRecord,SpeechReviewSelection} from "./speech-review";
 import type {SpeechCueSuggestion} from "../core/speech-state";
 import type {FrameRate} from "../timeline";
@@ -26,11 +30,19 @@ export type ExtraDesktopRequest =
  | ({kind:"previewDirectorRequest"}&Identity)
  | ({kind:"portableDelivery";languages:string[]}&Identity)
  | ({kind:"referenceInspect";requireTransparency:boolean}&Identity)
- | ({kind:"referenceSheet";inspectionDigests:string[];requireTransparency:boolean}&Identity);
+ | ({kind:"referenceConsistency"}&Identity)
+ | ({kind:"referenceSheet";inspectionDigests:string[];requireTransparency:boolean}&Identity)
+ | ({kind:"exportAssetBundle";entityId:string;rightsNote?:string}&Identity)
+ | ({kind:"importAssetBundle"}&Identity)
+ | ({kind:"detectShotGroupCuts";assetId:string;shotIds:string[];threshold?:number}&Identity)
+ | ({kind:"extractClipWav";assetId:string;sourceInTick:number;sourceOutTick:number;name?:string}&Identity)
+ | ({kind:"localSpeechAlign";assetId:string;expectedText:string;placement:SpeechPlacement}&Identity)
+ | ({kind:"listGeneratedVoices"}&Identity)
+ | ({kind:"generateTitleCard";title:string;subtitle?:string;style?:"lower-third"|"center-title";width?:number;height?:number}&Identity);
 export type ExtraWorkerRequest =
- | (Extract<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"portableDelivery"|"referenceSheet"}>&{outputPath:string})
- | (Extract<ExtraDesktopRequest,{kind:"inspectVfr"}>&{sourcePath:string})
- | Exclude<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"inspectVfr"|"portableDelivery"|"referenceSheet"}>;
+ | (Extract<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"portableDelivery"|"referenceSheet"|"exportAssetBundle"}>&{outputPath:string})
+ | (Extract<ExtraDesktopRequest,{kind:"inspectVfr"|"importAssetBundle"}>&{sourcePath:string})
+ | Exclude<ExtraDesktopRequest,{kind:"stageGuide"|"observe"|"inspectVfr"|"portableDelivery"|"referenceSheet"|"exportAssetBundle"|"importAssetBundle"}>;
 export type GuideSummary=Pick<StageGuideManifest,"basisSha256"|"revision"|"range"|"frameRate"|"width"|"height"|"frameCount"|"durationTick"|"providerVerified"|"files">;
 export type VfrReview={ticket:string;name:string;sha256:string;byteLength:number;sourceFrames:number;variable:boolean;maxGapTick:number;outputFrames:number;outputRate:FrameRate;sourceDurationSeconds:number;audio:boolean};
 export type ExtraBaseResponse =
@@ -45,7 +57,12 @@ export type ExtraBaseResponse =
  | ({kind:"outlineRequestPreview";request:OutlineRequest}&Identity)
  | ({kind:"directorRequestPreview";request:DirectorRequest}&Identity)
  | ({kind:"portableDelivery";directory:string;manifest:DeliveryBundleManifest}&Identity)
- | ({kind:"referenceInspect";inspections:ReferenceInspection[]}&Identity);
+ | ({kind:"referenceInspect";inspections:ReferenceInspection[]}&Identity)
+ | ({kind:"referenceConsistency";reports:AngleConsistencyReport[]}&Identity)
+ | ({kind:"assetBundleExported";directory:string;manifest:SharedAssetBundleManifest}&Identity)
+ | ({kind:"detectedShotGroupCuts";detection:SceneCutDetectionResult}&Identity)
+ | ({kind:"localSpeechAligned";alignment:LocalForcedAlignmentResult}&Identity)
+ | ({kind:"generatedVoices";candidates:GeneratedVoiceCandidate[]}&Identity);
 export type ExtraDesktopResponse=ExtraBaseResponse
  | ({kind:"stageGuide";directory:string;guide:GuideSummary;url:string}&Identity)
  | ({kind:"observation";observationId:string;directory:string;manifest:ObservationManifest;url:string}&Identity)

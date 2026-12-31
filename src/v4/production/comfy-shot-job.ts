@@ -17,7 +17,7 @@ import { inspectComfyCancellation } from "../comfy/jobs";
 import type { ShotJobRequest,ShotTake } from "./types";
 
 type Repo=ProjectRepository<TimelineDocument>;type Snapshot=ProjectSnapshot<TimelineDocument>;
-type Guide={assetId:string;sha256:string;basisSha256:string;range:StageGuideRange;options:StageGuideOptions};
+type Guide={assetId:string;sha256:string;basisSha256:string;range:StageGuideRange;options:StageGuideOptions;asset?:ProjectAsset};
 type Basis={job:ShotJobRequest;durationTick:number;referenceSlots:{candidateId:string;nodeId:string}[];guide?:Guide};
 export type ShotComfyInput={shotId:string;referenceSlots:readonly {candidateId:string;nodeId:string}[];workflow:unknown;outputNodeId:string;
  guide?:{nodeId:string;range:StageGuideRange;width:number;height:number}};
@@ -36,11 +36,11 @@ function target(snapshot:Snapshot,basis:Basis){
  });
  if(refs.some(r=>!r))return null;
  if(basis.guide){
-  const guide=basis.guide,asset=snapshot.assets.find(a=>a.id===guide.assetId&&a.kind==="video");
-  if(!asset||asset.sha256!==guide.sha256||
+  const guide=basis.guide,asset=snapshot.assets.find(a=>a.id===guide.assetId&&a.kind==="video")??guide.asset;
+  if(!asset||asset.kind!=="video"||asset.sha256!==guide.sha256||
     stageGuideBasis(snapshot.stage,compileTimeline(snapshot.timeline),{startFrame:guide.range.startFrame,endFrame:guide.range.endFrame},{width:guide.options.width,height:guide.options.height,revision:guide.options.revision})!==guide.basisSha256)return null;
  }
- return {projectId:snapshot.project.id,targetId:basis.job.id,revision:sha256(canonicalJson({basis,shot,refs}))};
+ return {projectId:snapshot.project.id,targetId:basis.job.id,revision:sha256(canonicalJson({basis:{...basis,guide:basis.guide?{...basis.guide,asset:undefined}:undefined},shot,refs}))};
 }
 function current(repo:Repo,basis:Basis,id:string){
  try{const t=target(repo.snapshot(),basis);return t?.targetId===id?t:null;}catch{return null;}
@@ -48,11 +48,17 @@ function current(repo:Repo,basis:Basis,id:string){
 function sameTarget(repo:Repo,basis:Basis,job:PreparedComfyJob):boolean{
  return canonicalJson(current(repo,basis,job.target.targetId))===canonicalJson(job.target);
 }
-function verifiedBindings(repo:Repo,job:PreparedComfyJob):boolean{
+function resolveBindingPath(repo:Repo,basis:Basis,assetId:string):string{
+ const snapshot=repo.snapshot();
+ if(snapshot.assets.some(a=>a.id===assetId))return repo.resolveAssetPath(assetId);
+ if(basis.guide?.asset?.id===assetId)return join(repo.projectDir,basis.guide.asset.relativePath);
+ throw Error("素材尚未登记到工程。");
+}
+function verifiedBindings(repo:Repo,basis:Basis,job:PreparedComfyJob):boolean{
  try{
   let total=0;
   for(const binding of job.bindings){
-   const path=repo.resolveAssetPath(binding.assetId),info=statSync(path);
+   const path=resolveBindingPath(repo,basis,binding.assetId),info=statSync(path);
    total+=info.size;if(total>64*1024*1024||info.size<1)return false;
    const bytes=readFileSync(path);if(bytes.length!==info.size||sha256(bytes)!==binding.sha256)return false;
   }
@@ -60,7 +66,7 @@ function verifiedBindings(repo:Repo,job:PreparedComfyJob):boolean{
  }catch{return false;}
 }
 /** User-selected reference IDs + actual backend rendered stage guide (optional), not arbitrary paths.
- * Local preparation may register a generated control MP4 but performs no network calls. */
+ * Local preparation stages control MP4 bytes in CAS without mutating project SQLite or Undo history. */
 export async function prepareShotComfy(repo:Repo,instance:TrustedComfyInstance,input:ShotComfyInput,tools:MediaTools,signal?:AbortSignal):Promise<PreparedComfyJob>{
  loopback(instance);
  const snapshot=repo.snapshot(),plan=currentDirectorProposal(snapshot.film),shot=plan?.shots.find(s=>s.id===input.shotId);
@@ -97,8 +103,8 @@ export async function prepareShotComfy(repo:Repo,instance:TrustedComfyInstance,i
    if(canonicalJson(target(currentSnapshot,basis))!==canonicalJson(original)||
      stageGuideBasis(currentSnapshot.stage,compileTimeline(currentSnapshot.timeline),range,options)!==guide.basisSha256)throw Error("准备期间舞台或镜头依据已变化。");
    const {id,kind,name,relativePath,sha256:hash,byteLength,durationTick}=imported;
-   repo.execute({expectedRevision:currentSnapshot.revision,operationId:randomUUID(),command:{type:"addAsset",asset:{id,kind,name,relativePath,sha256:hash,byteLength,durationTick}}});
-   basis.guide={assetId:id,sha256:hash,basisSha256:guide.basisSha256,range:{...range},options};
+   const controlAsset:ProjectAsset={id,kind,name,relativePath,sha256:hash,byteLength,durationTick};
+   basis.guide={assetId:id,sha256:hash,basisSha256:guide.basisSha256,range:{...range},options,asset:controlAsset};
    bindings.push({assetId:id,sha256:hash,mimeType:"video/mp4",nodeId,role:"control-video"});
   }finally{await rm(temp,{recursive:true,force:true});}
  }
@@ -138,7 +144,7 @@ async function persist(repo:Repo,job:PreparedComfyJob,basis:Basis,result:Extract
   const {id,kind,name,relativePath,sha256:hash,byteLength,durationTick}=imported;
   const asset:ProjectAsset={id,kind,name,relativePath,sha256:hash,byteLength,durationTick};
   const snapshot=repo.snapshot();
-  let same=false;try{same=canonicalJson(target(snapshot,basis))===canonicalJson(job.target)&&verifiedBindings(repo,job);}catch{/* old basis */}
+  let same=false;try{same=canonicalJson(target(snapshot,basis))===canonicalJson(job.target)&&verifiedBindings(repo,basis,job);}catch{/* old basis */}
   const stale=result.kind==="stale"||!same||deps.ledger.find(job.id)?.state==="cancel-requested";
   const take:ShotTake={...basis.job,id:basis.job.id+":returned",assetId:id,sourceInTick:0,sourceOutTick:durationTick,
    ...(stale?{staleReason:"Worker 返回时镜头、参考、舞台或取消状态已变化。"}:{}),
@@ -148,7 +154,7 @@ async function persist(repo:Repo,job:PreparedComfyJob,basis:Basis,result:Extract
  }finally{await rm(temp,{recursive:true,force:true});}
 }
 function dependencies(repo:Repo,job:PreparedComfyJob,basis:Basis,deps:ShotComfyDependencies):ComfyJobDependencies{
- return {...deps,currentTarget:id=>current(repo,basis,id),currentBasis:()=>sameTarget(repo,basis,job)&&verifiedBindings(repo,job),resolveAsset:id=>repo.resolveAssetPath(id),
+ return {...deps,currentTarget:id=>current(repo,basis,id),currentBasis:()=>sameTarget(repo,basis,job)&&verifiedBindings(repo,basis,job),resolveAsset:id=>resolveBindingPath(repo,basis,id),
   persistCandidate:result=>persist(repo,job,basis,result,deps)};
 }
 export async function dispatchShotComfy(repo:Repo,job:PreparedComfyJob,deps:ShotComfyDependencies):Promise<ComfyJobResult>{
@@ -156,7 +162,7 @@ export async function dispatchShotComfy(repo:Repo,job:PreparedComfyJob,deps:Shot
  if(!basis||!sameTarget(repo,basis,job)||deps.approvedJobId!==job.id)throw Error("缺少当前镜头 Worker 请求及明确批准。");
  if(deps.ledger.find(job.id)||repo.snapshot().production.jobs.some(j=>j.id===basis.job.id))throw Error("Worker 请求已登记，不重复提交。");
  deps.ledger.rememberProduction(job,basis);
- edit(repo,{type:"queueShotJobs",jobs:[basis.job]});edit(repo,{type:"markShotJobRunning",jobId:basis.job.id,providerReceiptId:job.id});
+ edit(repo,{type:"queueShotJobs",jobs:[basis.job],...(basis.guide?.asset?{controlAssets:[basis.guide.asset]}:{})});edit(repo,{type:"markShotJobRunning",jobId:basis.job.id,providerReceiptId:job.id});
  try{
   const result=await submitComfyJob(job,dependencies(repo,job,basis,deps));record(repo,job,basis,result);return result;
  }catch(error){

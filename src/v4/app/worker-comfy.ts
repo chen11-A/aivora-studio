@@ -82,7 +82,7 @@ export class WorkerComfy {
    const review:ComfyReview={projectId:after.project.id,revision:after.revision,requestId:job.id,origin:instance.origin,shotId:shot.id,shotTitle:shot.title,
     durationTick:shot.durationTick,workflowName:selection.view.name,workflowJson:job.workflowJson,workflowSha256:sha256(job.workflowJson),status:"metadata-only",
     ...(guide?{guide:{...guide.range,width:guide.width,height:guide.height}}:{}),
-    bindings:job.bindings.map(b=>({nodeId:b.nodeId,role:b.role,assetId:b.assetId,sha256:b.sha256,name:after.assets.find(a=>a.id===b.assetId)?.name??b.assetId}))};
+    bindings:job.bindings.map(b=>({nodeId:b.nodeId,role:b.role,assetId:b.assetId,sha256:b.sha256,name:after.assets.find(a=>a.id===b.assetId)?.name??(b.role==="control-video"?"control.mp4":b.assetId)}))};
    this.prepared={review,job};this.selected=undefined;return {kind:"comfyPrepared",review};
   }
   const ledger=this.ledger();

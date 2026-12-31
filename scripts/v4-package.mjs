@@ -28,7 +28,16 @@ for (const name of ["main", "preload", "renderer"]) copy(join(source, name), joi
 copy(join(source, "mcp"), join(stage, "resources", "mcp"));
 copy(resolve("resources/fonts/NotoSansCJK-Regular.ttc"), join(stage, "resources/fonts/NotoSansCJK-Regular.ttc"));
 copy(resolve("resources/fonts/OFL-1.1-LICENSE.txt"), join(stage, "resources/fonts/OFL-1.1-LICENSE.txt"));
+for (const mediaName of ["ffmpeg", "ffprobe", "ffmpeg.exe", "ffprobe.exe"]) {
+  if (existsSync(resolve("resources/media", mediaName))) {
+    copy(resolve("resources/media", mediaName), join(stage, "resources/media", mediaName));
+  }
+}
+if (existsSync(resolve("resources/MEDIA-NOTICE.txt"))) {
+  copy(resolve("resources/MEDIA-NOTICE.txt"), join(stage, "resources/MEDIA-NOTICE.txt"));
+}
 copy(resolve("build/icon.png"), join(stage, "build/icon.png"));
+copy(resolve("build/installer.nsh"), join(stage, "build/installer.nsh"));
 copy(resolve("LICENSE"), join(stage, "LICENSE"));
 // Backend bundles are authoritative; only declared external runtime packages are copied.
 // Vite bundles renderer and MCP. Reject unresolved/non-declared static dependencies.
@@ -63,21 +72,24 @@ if (existsSync(developmentShell)) {
   // This is a newly created private candidate copy, never the installed Electron distribution.
   const { unlinkSync } = await import("node:fs"); unlinkSync(developmentShell);
 }
-// FFmpeg remains an explicitly declared external prerequisite for this preview:
-// do not redistribute GPL binaries before exact corresponding-source/license review.
+const bundledWinMedia = existsSync(join(stage, "resources/media/ffmpeg.exe")) && existsSync(join(stage, "resources/media/ffprobe.exe"));
+const bundledLinuxMedia = existsSync(join(stage, "resources/media/ffmpeg")) && existsSync(join(stage, "resources/media/ffprobe"));
+const requiresExternalFfmpeg = process.platform === "win32" ? !bundledWinMedia : !bundledLinuxMedia;
 const notice = { commit, version: metadata.version, platform: process.platform, arch: process.arch, electronVersion,
-  unsigned: true, release: false, ffmpeg: "External FFmpeg/ffprobe with libass, libx264, AAC and loudnorm required; PATH or AIVORA_V4_FFMPEG/AIVORA_V4_FFPROBE.",
+  unsigned: true, release: false, ffmpeg: requiresExternalFfmpeg
+    ? "External FFmpeg/ffprobe with libass, libx264, AAC and loudnorm required; PATH or AIVORA_V4_FFMPEG/AIVORA_V4_FFPROBE."
+    : "Bundled verified FFmpeg/ffprobe in resources/media.",
   mcp: "resources/mcp/entry.cjs requires compatible system Node.js (22+ with node:sqlite)." };
 writeFileSync(join(stage, "resources", "CANDIDATE.json"), JSON.stringify(notice, null, 2));
 const platform = process.platform === "win32" ? Platform.WINDOWS : Platform.LINUX;
 const targets = platform.createTarget(installer ? (process.platform === "win32" ? ["nsis"] : ["AppImage", "deb"]) : ["dir"]);
 process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
 const paths = await build({ projectDir: stage, targets, publish: "never", config: {
-  appId: "com.aivora.studio.v4.preview", productName: "AIVORA Studio v4 Preview", electronVersion, electronDist: dist, npmRebuild: false,
+  appId: "com.aivora.studio", productName: "AIVORA Studio v4 Preview", electronVersion, electronDist: dist, npmRebuild: false,
   directories: { output, buildResources: "build" }, files: ["out-v4/**/*", "package.json", "LICENSE", "!**/*.map"],
   asar: true, extraResources: [{ from: "resources", to: "." }],
   win: { signExecutable: false, artifactName: "AIVORA-v4-Preview-${version}-win-${arch}.${ext}" },
-  nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true, runAfterFinish: false, deleteAppDataOnUninstall: false },
+  nsis: { include: "build/installer.nsh", allowElevation: false, unicode: true, oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true, runAfterFinish: false, deleteAppDataOnUninstall: false },
   linux: { icon: "build/icon.png", category: "AudioVideo", executableName: "aivora-v4-preview", artifactName: "AIVORA-v4-Preview-${version}-linux-${arch}.${ext}" },
   deb: { depends: ["ffmpeg", "libgtk-3-0t64 | libgtk-3-0", "libnss3", "libxss1", "libasound2t64 | libasound2"] },
 } });
@@ -85,7 +97,24 @@ const unpacked = join(output, process.platform === "win32" ? "win-unpacked" : "l
 const executable = join(unpacked, process.platform === "win32" ? "AIVORA Studio v4 Preview.exe" : "aivora-v4-preview");
 const asar = join(unpacked, "resources", "app.asar");
 if (!existsSync(executable) || !existsSync(asar) || existsSync(join(unpacked,"resources","default_app.asar"))) throw Error("Actual packaged entry missing or development shell included");
+if (process.platform === "win32") {
+  const nshText = readFileSync(resolve("build/installer.nsh"), "utf8");
+  const ownedFiles = new Set([...nshText.matchAll(/StrCmp \$3 "([^"]+)" owned/g)].map(m => m[1]));
+  const ownedFolders = new Set([...nshText.matchAll(/StrCmp \$3 "([^"]+)" descend/g)].map(m => m[1]));
+  const verifyNsh = (folder, relPrefix = "") => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const rel = relPrefix ? `${relPrefix}\\${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (!ownedFolders.has(rel)) throw Error(`build/installer.nsh missing folder whitelist entry: ${rel}`);
+        verifyNsh(join(folder, entry.name), rel);
+      } else if (entry.name !== "AIVORA Studio v4 Preview.exe" && !/^uninstall.*\.exe$/i.test(entry.name)) {
+        if (!ownedFiles.has(rel)) throw Error(`build/installer.nsh missing file whitelist entry: ${rel}`);
+      }
+    }
+  };
+  verifyNsh(unpacked);
+}
 const payload = { sha256: createHash("sha256").update(readFileSync(asar)).digest("hex"), bytes: statSync(asar).size };
 const artifacts = paths.filter(path => existsSync(path) && statSync(path).isFile()).map(path => ({ path, sha256: createHash("sha256").update(readFileSync(path)).digest("hex"), bytes: statSync(path).size }));
 writeFileSync(join(dir, "candidate.json"), JSON.stringify({ ...notice, output, executable, payload, artifacts }, null, 2));
-console.log(JSON.stringify({ ok: true, dir, output, executable, payload, artifacts, requiresExternalFfmpeg: true }));
+console.log(JSON.stringify({ ok: true, dir, output, executable, payload, artifacts, requiresExternalFfmpeg }));

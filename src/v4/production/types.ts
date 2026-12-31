@@ -12,8 +12,8 @@ export interface ShotBasis {
 export interface ShotGroupLink {
   id: string;
   sourceSha256: string;
-  /** Manual cut positions are reviewed intent, not verified beat semantics. */
-  boundarySource: "manual";
+  /** Manual or auto-detected+human-reviewed cut positions are reviewed intent, not verified beat semantics. */
+  boundarySource: "manual" | "auto-detected-reviewed";
 }
 export interface ShotTake extends ShotBasis {
   group?: ShotGroupLink;
@@ -59,10 +59,10 @@ export type ProductionCommand<Timeline> =
   | { type: "setEpisodeSubtitles"; episodeId: string; document: SubtitleDocument }
   | { type: "setEpisodeOverlay"; episodeId: string; document: OverlayDocument; timelineBasis: string }
   | { type: "addShotTake"; take: ShotTake }
-  | { type: "registerShotGroup"; groupId: string; sourceSha256: string; takes: ShotTake[] }
-  | { type: "adoptShotTake"; takeId: string; timeline?: Timeline }
+  | { type: "registerShotGroup"; groupId: string; sourceSha256: string; takes: ShotTake[]; boundarySource?: "manual" | "auto-detected-reviewed" }
+  | { type: "adoptShotTake"; takeId: string; createTake?: ShotTake; timeline?: Timeline }
   | { type: "setShotLock"; shotId: string; locked: boolean }
-  | { type: "queueShotJobs"; jobs: ShotJobRequest[] }
+  | { type: "queueShotJobs"; jobs: ShotJobRequest[]; controlAssets?: ProjectAsset[] }
   | { type: "markShotJobRunning"; jobId: string; providerReceiptId?: string }
   | { type: "finishShotJob"; jobId: string; outcome: Exclude<ShotJobStatus, "queued" | "running">;
       take?: ShotTake; asset?: ProjectAsset; error?: string; providerReceiptId?: string };

@@ -206,5 +206,14 @@ export function applyFilmCommand<T>(content: ProjectContent<T>, command: FilmCom
       else film.adoptions[position] = adoption;
       return true;
     }
+    case "addDirectorRevisionCard": {
+      const card = command.card;
+      if (!card || typeof card.id !== "string" || !card.id.trim() || card.templateVersion !== "v1" ||
+          !card.shotId.trim() || !card.issueSummary.trim() || !card.actionInstruction.trim()) {
+        throw new Error("导演修订卡格式无效。");
+      }
+      film.revisionCards ??= [];
+      return immutableAppend(film.revisionCards, card);
+    }
   }
 }

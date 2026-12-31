@@ -9,6 +9,7 @@ export type MediaProbe = {
   image?: { streamIndex: number; width: number; height: number };
   video?: {
     streamIndex: number;
+    codec?: string;
     width: number;
     height: number;
     frameRate: MediaFrameRate;
@@ -18,6 +19,7 @@ export type MediaProbe = {
   };
   audio?: {
     streamIndex: number;
+    codec?: string;
     sampleRate: number;
     channels: number;
     startTick: number;
@@ -55,5 +57,6 @@ export interface MediaRenderOptions {
   overlay?: OverlayPlan;
   subtitles?: SubtitleRenderOptions;
   loudness?: LoudnessTarget;
+  preferHardwareEncode?: boolean;
 }
 export type MediaExportResult = ExportResult & { loudness?: LoudnessReport };

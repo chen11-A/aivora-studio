@@ -99,9 +99,11 @@ export function validateContent<T>(
 export type Mutation<T> =
   | ProjectCommand<T>
   | { type: "changeScriptRevision"; scriptText: string; revisionId: string }
+  | { type: "restoreProjectRecord"; project: import("./types").ProjectRecord; timeline: T }
+  | { type: "restoreShots"; shots: ProjectShot[] }
   | { type: "restoreFilm"; bundle: FilmBundle }
   | { type: "restoreStage"; stage: StageState }
-  | { type: "restoreProduction"; bundle: ProductionBundle<T> }
+  | { type: "restoreProduction"; bundle: ProductionBundle<T>; removeManualTakeId?: string; addManualTake?: import("../production").ShotTake }
   | { type: "removeManualTake"; id: string }
   | { type: "removeShotGroup"; groupId: string }
   | { type: "removeEpisode"; id: string }
@@ -181,6 +183,68 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       inverse = { type: "renameProject", title: content.project.title };
       content.project.title = mutation.title;
       break;
+    case "setProjectIntent": {
+      const intent = mutation.intent;
+      if (!intent || !["16:9", "9:16"].includes(intent.aspectRatio) ||
+          typeof intent.primaryLanguage !== "string" || !intent.primaryLanguage.trim() ||
+          typeof intent.visualStyle !== "string" || typeof intent.seriesMode !== "boolean" ||
+          !Array.isArray(intent.seriesFacts) ||
+          (intent.targetDurationSec !== undefined && (!Number.isFinite(intent.targetDurationSec) || intent.targetDurationSec <= 0))) {
+        throw new Error("制作意图配置无效。");
+      }
+      const nextTimeline = mutation.timeline !== undefined ? detached(mutation.timeline) : content.timeline;
+      if (canonicalJson(content.project.intent ?? null) === canonicalJson(intent) &&
+          canonicalJson(content.timeline) === canonicalJson(nextTimeline)) {
+        return { content, inverse: null };
+      }
+      inverse = { type: "restoreProjectRecord", project: detached(content.project), timeline: detached(content.timeline) };
+      content.project.intent = detached(intent);
+      content.timeline = nextTimeline;
+      break;
+    }
+    case "setCharacterVoice": {
+      const profile = mutation.profile;
+      assertText(profile?.entityId, "角色身份 ID");
+      assertText(profile?.voiceName, "角色声线");
+      if (!["native_mix", "external_dry_dialogue", "multi_stem"].includes(profile.audioOwnership)) {
+        throw new Error("声音所有权模式无效。");
+      }
+      const voices = [...(content.project.characterVoices ?? [])];
+      const idx = voices.findIndex((item) => item.entityId === profile.entityId);
+      if (idx >= 0 && canonicalJson(voices[idx]) === canonicalJson(profile)) return { content, inverse: null };
+      inverse = { type: "restoreProjectRecord", project: detached(content.project), timeline: detached(content.timeline) };
+      if (idx >= 0) voices[idx] = detached(profile);
+      else voices.push(detached(profile));
+      content.project.characterVoices = voices;
+      break;
+    }
+    case "restoreProjectRecord":
+      inverse = { type: "restoreProjectRecord", project: detached(content.project), timeline: detached(content.timeline) };
+      content.project = detached(mutation.project);
+      content.timeline = detached(mutation.timeline);
+      break;
+    case "reorderProjectShots": {
+      if (!Array.isArray(mutation.shotIds) || mutation.shotIds.length !== content.shots.length ||
+          new Set(mutation.shotIds).size !== content.shots.length) {
+        throw new Error("镜头调序列表必须完整覆盖全部既有镜头 ID。");
+      }
+      const byId = new Map(content.shots.map((shot) => [shot.id, shot]));
+      const nextShots = mutation.shotIds.map((id) => {
+        const shot = byId.get(id);
+        if (!shot) throw new Error(`调序包含不存在的镜头：${id}`);
+        const assignedScene = mutation.sceneAssignments?.[id] ?? shot.sceneId;
+        if (!content.scenes.some((scene) => scene.id === assignedScene)) throw new Error("目标场次不存在。");
+        return { ...shot, sceneId: assignedScene };
+      });
+      if (canonicalJson(nextShots) === canonicalJson(content.shots)) return { content, inverse: null };
+      inverse = { type: "restoreShots", shots: detached(content.shots) };
+      content.shots = nextShots;
+      break;
+    }
+    case "restoreShots":
+      inverse = { type: "restoreShots", shots: detached(content.shots) };
+      content.shots = detached(mutation.shots);
+      break;
     case "editScript":
     case "changeScriptRevision": {
       assertText(mutation.scriptText, "剧本", true);
@@ -196,17 +260,29 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
     case "adoptDirectorProposal":
     case "addAssetCandidate":
     case "adoptAssetCandidate":
+    case "addDirectorRevisionCard":
       inverse = { type: "restoreFilm", bundle: filmBundle(content) };
       if (!applyFilmCommand(content, mutation)) return { content, inverse: null };
       break;
     case "selectEpisode":
     case "setEpisodeSubtitles":
     case "setEpisodeOverlay":
-    case "adoptShotTake":
     case "setShotLock":
       inverse = { type: "restoreProduction", bundle: productionBundle(content) };
       if (!applyProductionCommand(content, mutation)) return { content, inverse: null };
       break;
+    case "adoptShotTake": {
+      const createdNewTake = mutation.createTake !== undefined &&
+        !content.production.takes.some((take) => take.id === mutation.createTake!.id);
+      const beforeBundle = productionBundle(content);
+      if (!applyProductionCommand(content, mutation)) return { content, inverse: null };
+      inverse = {
+        type: "restoreProduction",
+        bundle: beforeBundle,
+        ...(createdNewTake ? { removeManualTakeId: mutation.createTake!.id } : {}),
+      };
+      break;
+    }
     case "registerShotGroup":
       inverse = { type: "removeShotGroup", groupId: mutation.groupId };
       if (!registerShotGroup(content, mutation)) return { content, inverse: null };
@@ -221,10 +297,21 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
     case "removeManualTake":
       inverse = { type: "addShotTake", take: removeManualTake(content, mutation.id) };
       break;
-    case "restoreProduction":
-      inverse = { type: "restoreProduction", bundle: productionBundle(content) };
+    case "restoreProduction": {
+      const beforeBundle = productionBundle(content);
+      if (mutation.addManualTake) {
+        applyProductionCommand(content, { type: "addShotTake", take: mutation.addManualTake });
+      }
       restoreProduction(content, mutation.bundle);
+      const removedTake = mutation.removeManualTakeId ? removeManualTake(content, mutation.removeManualTakeId) : undefined;
+      inverse = {
+        type: "restoreProduction",
+        bundle: beforeBundle,
+        ...(removedTake ? { addManualTake: removedTake } : {}),
+        ...(mutation.addManualTake ? { removeManualTakeId: mutation.addManualTake.id } : {}),
+      };
       break;
+    }
     case "setSceneStage":
     case "setStageBinding":
       inverse = { type: "restoreStage", stage: detached(content.stage) };

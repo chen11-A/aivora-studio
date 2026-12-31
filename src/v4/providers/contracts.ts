@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "../core/json";
 
 export type ProviderTask = "director" | "image" | "video" | "vision" | "speech";
-export type ProviderName = "google" | "openai";
+export type ProviderName = "google" | "openai" | "volcengine";
 export interface ProviderScope {
   readonly provider?: ProviderName; // omitted only for original Google Phase 1 routes
   readonly accountId: string;
@@ -11,7 +11,7 @@ export interface ProviderScope {
   readonly remoteProjectId: string;
   readonly model: string;
   readonly modelVersion: string;
-  readonly apiVersion: "v1beta" | "v1";
+  readonly apiVersion: "v1beta" | "v1" | "v3";
 }
 export interface ModelCapability {
   readonly scope: ProviderScope;
@@ -24,8 +24,13 @@ export interface ModelCapability {
   readonly status: "verified" | "unknown" | "unsupported";
   readonly imageModalities?: readonly ("TEXT" | "IMAGE")[];
   readonly omni?: {
+    readonly modes: readonly ("text" | "first-frame" | "first-last" | "references" | "extend")[];
+    readonly resolutions: readonly ("360p" | "480p" | "720p" | "1080p" | "4k")[];
+  };
+  readonly seedance?: {
     readonly modes: readonly ("text" | "first-frame" | "first-last" | "references")[];
-    readonly resolutions: readonly ("360p" | "720p" | "1080p" | "4k")[];
+    readonly resolutions: readonly ("480p" | "720p" | "1080p")[];
+    readonly maxDurationSec: number;
   };
   readonly visionImages?: boolean;
   readonly speechVoices?: readonly string[];
@@ -76,7 +81,13 @@ function text(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 export function validScope(scope: ProviderScope): boolean {
-  return ((scope.provider ?? "google") === "google" ? scope.apiVersion === "v1beta" : scope.provider === "openai" && scope.apiVersion === "v1") && text(scope.model) && /^[a-zA-Z0-9_.-]+$/.test(scope.model) &&
+  const provider = scope.provider ?? "google";
+  const versionOk = provider === "google"
+    ? scope.apiVersion === "v1beta"
+    : provider === "openai"
+      ? scope.apiVersion === "v1"
+      : provider === "volcengine" && scope.apiVersion === "v3";
+  return versionOk && text(scope.model) && /^[a-zA-Z0-9_.-]+$/.test(scope.model) &&
     [scope.accountId, scope.credentialRevision, scope.billingScope, scope.remoteProjectId, scope.modelVersion].every(text);
 }
 export function capabilityReason(capability: ModelCapability, scope: ProviderScope, task: ProviderTask, now: number): string | null {
@@ -84,14 +95,17 @@ export function capabilityReason(capability: ModelCapability, scope: ProviderSco
   if (capability.status !== "verified" || !text(capability.sourceUrl) ||
       !Number.isFinite(capability.checkedAt) || !Number.isFinite(capability.expiresAt) ||
       capability.checkedAt > now || capability.expiresAt <= now) return "当前账户的模型能力未验证或已过期。";
-  if (task === "image" && (scope.provider ?? "google") === "google" && (!capability.imageModalities?.includes("IMAGE") ||
+  const provider = scope.provider ?? "google";
+  if (task === "image" && provider === "google" && (!capability.imageModalities?.includes("IMAGE") ||
       capability.imageModalities.some(m => m !== "IMAGE" && m !== "TEXT") ||
       new Set(capability.imageModalities).size !== capability.imageModalities.length)) return "当前模型未验证所请求的生图模式。";
-  if (task === "video" && ((scope.provider ?? "google") !== "google" || !capability.omni?.modes.length || !capability.omni.resolutions.length)) {
-    return "未验证正式视频生成模式。";
+  if (task === "video") {
+    if (provider === "google" && (!capability.omni?.modes.length || !capability.omni.resolutions.length)) return "未验证正式视频生成模式。";
+    if (provider === "volcengine" && (!capability.seedance?.modes.length || !capability.seedance.resolutions.length)) return "未验证 Seedance 视频生成模式。";
+    if (provider !== "google" && provider !== "volcengine") return "未验证正式视频生成模式。";
   }
-  if (task === "vision" && (!capability.visionImages || scope.provider !== "openai")) return "未验证已实现的实际图像输入能力。";
-  if (task === "speech" && ((scope.provider ?? "google") !== "google" || !capability.speechVoices?.length)) return "当前语音合成路线或预设声线未验证；OpenAI 需另行接入 Realtime。";
+  if (task === "vision" && (!capability.visionImages || (provider !== "openai" && provider !== "google"))) return "未验证已实现的实际图像输入能力。";
+  if (task === "speech" && (provider !== "google" || !capability.speechVoices?.length)) return "当前语音合成路线或预设声线未验证；OpenAI 需另行接入 Realtime。";
   return null;
 }
 export function requestId(request: Omit<PreparedRequest, "id">): string {

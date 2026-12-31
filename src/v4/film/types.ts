@@ -12,6 +12,9 @@ export interface FilmEntity {
   name: string;
 }
 
+export type ReferenceRole = "primary" | "face" | "full-body" | "side" | "environment" | "prop";
+export type ShotCategory = "establishing" | "dialogue" | "action" | "reaction" | "multi-actor" | "prop" | "insert";
+
 export interface FilmBeat {
   id: string;
   sceneId: string;
@@ -25,6 +28,9 @@ export interface FilmBeat {
   props?: string[];
   stateBefore?: Record<string, string>;
   stateAfter?: Record<string, string>;
+  cause?: string;
+  consequence?: string;
+  mustShowAction?: string;
 }
 
 export interface FilmOutline {
@@ -45,11 +51,16 @@ export interface DirectorShot {
   id: string;
   sceneId: string;
   title: string;
+  category?: ShotCategory;
   beatIds: string[];
   /** Planned lines, never evidence of audible performance. */
   lines: DirectorLine[];
   durationTick: number;
   referenceEntityIds: string[];
+  /** Optional per-shot variant binding (entityId -> variantId) so costume/time-of-day changes affect only target shots. */
+  variantOverrides?: Record<string, string>;
+  continuityMode?: "same-camera" | "camera-switch" | "cross-scene";
+  cameraIntent?: string;
 }
 
 export interface DirectorProposal {
@@ -74,7 +85,7 @@ export interface AssetCandidate {
   assetId: string;
   scriptRevision: string;
   outlineId: string;
-  /** Reference purpose, e.g. face / full-body / environment / prop. */
+  /** Reference purpose, e.g. primary / face / full-body / side / environment / prop. */
   role: string;
   variantId?: string;
 }
@@ -84,6 +95,17 @@ export interface AssetAdoption {
   role: string;
   candidateId: string;
   variantId?: string;
+}
+
+export interface DirectorRevisionCard {
+  id: string;
+  templateVersion: "v1";
+  shotId: string;
+  observationRecordId?: string;
+  category: "technical" | "semantic" | "consistency" | "seam" | "audio";
+  issueSummary: string;
+  actionInstruction: string;
+  createdAt: string;
 }
 
 export interface FilmState {
@@ -96,6 +118,7 @@ export interface FilmState {
   variants: FilmVariant[];
   candidates: AssetCandidate[];
   adoptions: AssetAdoption[];
+  revisionCards?: DirectorRevisionCard[];
 }
 
 export type FilmCommand =
@@ -104,4 +127,5 @@ export type FilmCommand =
   | { type: "addDirectorProposal"; proposal: DirectorProposal }
   | { type: "adoptDirectorProposal"; proposalId: string }
   | { type: "addAssetCandidate"; candidate: AssetCandidate }
-  | { type: "adoptAssetCandidate"; candidateId: string };
+  | { type: "adoptAssetCandidate"; candidateId: string }
+  | { type: "addDirectorRevisionCard"; card: DirectorRevisionCard };

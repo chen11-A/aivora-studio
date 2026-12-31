@@ -3,10 +3,28 @@ import type { StageCommand, StageState } from "../stage/types";
 import type { AssetCandidate, FilmCommand, FilmState } from "../film/types";
 
 /** Pure v4 project contracts. These records are structured-clone / JSON data, not DB handles. */
+export interface ProjectIntent {
+  aspectRatio: "16:9" | "9:16";
+  primaryLanguage: string;
+  visualStyle: string;
+  targetDurationSec?: number;
+  seriesMode: boolean;
+  seriesFacts: string[];
+}
+
+export interface CharacterVoiceProfile {
+  entityId: string;
+  voiceName: string;
+  stylePrompt: string;
+  audioOwnership: "native_mix" | "external_dry_dialogue" | "multi_stem";
+}
+
 export interface ProjectRecord {
   id: string;
   title: string;
   scriptText: string;
+  intent?: ProjectIntent;
+  characterVoices?: CharacterVoiceProfile[];
 }
 
 export interface ProjectEpisode {
@@ -35,6 +53,15 @@ export interface VfrProvenance {
   manifestSha256: string;
 }
 
+export interface CrossProjectAssetProvenance {
+  kind: "shared-asset";
+  originProjectId: string;
+  originProjectTitle: string;
+  originRevision: number;
+  rightsNote: string;
+  exportedAt: string;
+}
+
 export interface ProjectAsset {
   id: string;
   kind: "video" | "audio" | "image";
@@ -46,6 +73,7 @@ export interface ProjectAsset {
   durationTick?: number;
   /** Immutable verified source package for an explicitly normalized work copy. */
   provenance?: VfrProvenance;
+  sharedProvenance?: CrossProjectAssetProvenance;
 }
 
 export interface ProjectContent<Timeline> {
@@ -73,6 +101,7 @@ export interface ProjectInput<Timeline> {
   timeline: Timeline;
   projectId?: string;
   scriptText?: string;
+  intent?: ProjectIntent;
   episodes?: ProjectEpisode[];
   scenes?: ProjectScene[];
   shots?: ProjectShot[];
@@ -90,6 +119,9 @@ export type ProjectCommand<Timeline> =
   | StageCommand
   | ProductionCommand<Timeline>
   | { type: "renameProject"; title: string }
+  | { type: "setProjectIntent"; intent: ProjectIntent; timeline?: Timeline }
+  | { type: "setCharacterVoice"; profile: CharacterVoiceProfile }
+  | { type: "reorderProjectShots"; shotIds: string[]; sceneAssignments?: Record<string, string> }
   | { type: "editScript"; scriptText: string }
   | { type: "addEpisode"; episode: ProjectEpisode }
   | { type: "addScene"; scene: ProjectScene }

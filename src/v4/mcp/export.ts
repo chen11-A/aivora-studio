@@ -20,16 +20,16 @@ function verifyScope(scope: OutputScope) {
   const current = approveOutput(scope.path);
   if (scope.dev !== current.dev || scope.ino !== current.ino) throw new Error("输出目录已变化。");
 }
-type State = { exportId: string; revision: number; episodeId: string | null; fileName: string; status: "prepared" | "rendering" | "completed" | "failed"; sha256?: string; byteLength?: number; frames: number; durationTick: number; normalizeAudio: boolean; loudnessTarget?: LoudnessTarget; loudness?: LoudnessReport; subtitleNotes?: string[] };
-type Job = { state: State; expires: number; plan: RenderPlan; assets: ProjectAsset[]; options: MediaRenderOptions; font?: { path: string; sha256: string; byteLength: number } };
+type State = { exportId: string; revision: number; episodeId: string | null; fileName: string; status: "prepared" | "rendering" | "completed" | "failed" | "cancelled"; sha256?: string; byteLength?: number; frames: number; durationTick: number; normalizeAudio: boolean; loudnessTarget?: LoudnessTarget; loudness?: LoudnessReport; subtitleNotes?: string[] };
+type Job = { state: State; expires: number; plan: RenderPlan; assets: ProjectAsset[]; options: MediaRenderOptions; font?: { path: string; sha256: string; byteLength: number }; controller?: AbortController };
 export class LocalExports {
   private jobs = new Map<string, Job>();
   constructor(private repo: ProjectRepository<TimelineDocument>, private scope: OutputScope, private tools: MediaTools) {}
   private assertCurrent(snapshot: ProjectSnapshot<TimelineDocument>, revision: number) {
     if (this.repo.snapshot().revision !== revision || snapshot.revision !== revision) throw new Error("工程版本变化，请重新准备。");
   }
-  private async verify(asset: ProjectAsset, path: string) {
-    const digest = await fingerprint(path);
+  private async verify(asset: ProjectAsset, path: string, signal?: AbortSignal) {
+    const digest = await fingerprint(path, signal);
     if (digest.sha256 !== asset.sha256 || digest.byteLength !== asset.byteLength) throw new Error("素材身份变化，请重新准备。");
   }
   private async prepareFont(path: string) {
@@ -55,6 +55,15 @@ export class LocalExports {
     this.jobs.set(exportId, { state, expires: Date.now() + 300000, plan, assets, options, font });
     return { ...state, assets: assets.map(({ id, sha256, byteLength }) => ({ id, sha256, byteLength })), subtitleCues: options.subtitles?.plan.cues.length ?? 0, overlayClips: options.overlay?.clips.length ?? 0, transitionCount: plan.transitions.length, note: "合成当前主画面、实际混音、已绑定叠加与字幕，不联网；请明确确认后执行。" };
   }
+  cancel(id: string) {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error("本会话不存在此导出记录。");
+    if (job.state.status === "prepared" || job.state.status === "rendering") {
+      job.controller?.abort();
+      job.state.status = "cancelled";
+    }
+    return { ...job.state };
+  }
   async status(id: string) {
     const job = this.jobs.get(id);
     if (!job) throw new Error("本会话不存在此记录；重启后不推断完成状态。");
@@ -68,9 +77,12 @@ export class LocalExports {
     }
     return { ...job.state };
   }
-  async apply(id: string, snapshot: ProjectSnapshot<TimelineDocument>) {
+  async apply(id: string, snapshot: ProjectSnapshot<TimelineDocument>, externalSignal?: AbortSignal) {
     const job = this.jobs.get(id);
     if (!job || job.state.status !== "prepared" || job.expires <= Date.now() || job.state.revision !== snapshot.revision) throw new Error("导出准备记录无效。");
+    const controller = new AbortController();
+    job.controller = controller;
+    const signal = externalSignal ? AbortSignal.any([externalSignal, controller.signal]) : controller.signal;
     job.state.status = "rendering";
     let staging: string | undefined;
     try {
@@ -81,31 +93,38 @@ export class LocalExports {
       const paths = new Map<string, string>();
       for (const [index, asset] of job.assets.entries()) {
         const source = this.repo.resolveAssetPath(asset.id);
-        await this.verify(asset, source);
+        await this.verify(asset, source, signal);
         const suffix = extname(asset.relativePath);
         const path = join(staging, `source-${index}${suffix}`);
         await copyFile(source, path, constants.COPYFILE_EXCL);
-        await this.verify(asset, path);
+        await this.verify(asset, path, signal);
         paths.set(asset.id, path);
       }
       const options = structuredClone(job.options);
       if (job.font && options.subtitles) {
         const copied = join(staging, "subtitle-font" + extname(job.font.path));
         await copyFile(job.font.path, copied, constants.COPYFILE_EXCL);
-        const digest = await fingerprint(copied);
+        const digest = await fingerprint(copied, signal);
         if (digest.sha256 !== job.font.sha256 || digest.byteLength !== job.font.byteLength) throw new Error("字幕字体已变化，请重新准备。");
         options.subtitles.fontPath = copied;
       }
       const result = await exportMp4(job.plan, id => {
         const path = paths.get(id); if (!path) throw new Error("素材不存在。"); return path;
-      }, join(staging, "film.mp4"), this.tools, undefined, options);
-      for (const asset of job.assets) await this.verify(asset, this.repo.resolveAssetPath(asset.id));
+      }, join(staging, "film.mp4"), this.tools, signal, options);
+      if (signal.aborted) throw new Error("导出已取消。");
+      for (const asset of job.assets) await this.verify(asset, this.repo.resolveAssetPath(asset.id), signal);
       this.assertCurrent(snapshot, job.state.revision);
       verifyScope(this.scope);
       await link(result.path, join(this.scope.path, job.state.fileName));
       Object.assign(job.state, { status: "completed", sha256: result.sha256, byteLength: result.byteLength, ...(result.loudness ? { loudness: result.loudness } : {}) });
       return { ...job.state };
-    } catch (error) { job.state.status = "failed"; throw error; }
-    finally { if (staging) { verifyScope(this.scope); await rm(staging, { recursive: true, force: true }); } }
+    } catch (error) {
+      job.state.status = signal.aborted ? "cancelled" : "failed";
+      throw error;
+    }
+    finally {
+      job.controller = undefined;
+      if (staging) { verifyScope(this.scope); await rm(staging, { recursive: true, force: true }); }
+    }
   }
 }
