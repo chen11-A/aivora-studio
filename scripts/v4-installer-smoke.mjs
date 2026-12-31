@@ -24,6 +24,24 @@ const projectBytes=dir=>{
   if(file.isDirectory())walk(full,name+"/");else if(file.isFile())out[name]=sha(full);else throw Error("Unexpected link in synthetic project");
  }};walk(dir,"");return out;
 };
+const remainingPayload=(dir)=>{
+ const leaves=[];
+ const walk=(path,prefix)=>{
+  let entries;try{entries=readdirSync(path,{withFileTypes:true});}catch(error){if(error.code==="ENOENT")return;throw error;}
+  for(const entry of entries){
+   const name=prefix+entry.name;
+   if(entry.isDirectory())walk(join(path,entry.name),name+"/");else leaves.push(name);
+  }
+ };
+ walk(dir,"");return leaves.sort();
+};
+const waitForRemoved=async dir=>{
+ let remaining=remainingPayload(dir);
+ for(let i=0;i<40&&remaining.length;i++){
+  await new Promise(resolve=>setTimeout(resolve,500));remaining=remainingPayload(dir);
+ }
+ assert.deepEqual(remaining,[],"uninstall must remove all installed payload files before sandbox cleanup");
+};
 const verifyAndLaunch=(binary,label,capture)=>{
  assert.ok(existsSync(binary),`Missing ${label} executable`);
  const payload=join(dirname(binary),"resources","app.asar");assert.equal(sha(payload),receipt.payload.sha256);
@@ -31,6 +49,7 @@ const verifyAndLaunch=(binary,label,capture)=>{
  if(smoke.status!==0)throw Error(smoke.error??`${label} smoke failed ${smoke.status}`);
  results.push({label,payloadSha256:sha(payload),actualSoftwareEntry:true});
 };
+let primaryFailed=false;
 try{
  if(process.platform==="win32"){
   const installer=receipt.artifacts.find(a=>a.path.toLowerCase().endsWith(".exe"));assert.ok(installer);
@@ -38,17 +57,22 @@ try{
   const appData=join(process.env.APPDATA??homedir(),"AIVORA Studio v4");mkdirSync(appData,{recursive:true});
   const marker=join(appData,"hosted-ci-preserve-project.txt");writeFileSync(marker,"preserve v4 project on uninstall",{flag:"wx"});
   const keptProject=join(appData,"projects","hosted-ci-synthetic");mkdirSync(dirname(keptProject),{recursive:true});assert.equal(existsSync(keptProject),false);
+  let windowsFailed=false;
   try{
    run(installer.path,["/S",`/D=${installed}`]);
    const binary=join(installed,"AIVORA Studio v4 Preview.exe");verifyAndLaunch(binary,"Windows NSIS installed",keptProject);
    const before=projectBytes(keptProject);assert.ok(Object.keys(before).includes("project.v4.sqlite"));
    const uninstaller=readdirSync(installed).find(name=>/^uninstall.*\.exe$/i.test(name));assert.ok(uninstaller);
    run(join(installed,uninstaller),["/S"]);
-   for(let i=0;i<40&&existsSync(binary);i++)await new Promise(resolve=>setTimeout(resolve,500));
+   await waitForRemoved(installed);
    assert.equal(existsSync(binary),false,"uninstall must actually remove the candidate executable");
    assert.equal(readFileSync(marker,"utf8"),"preserve v4 project on uninstall");assert.deepEqual(projectBytes(keptProject),before);
    results.push({label:"Windows uninstall preserved actual synthetic project bytes",actualSoftwareEntry:false});
-  }finally{if(existsSync(marker))rmSync(marker);if(existsSync(keptProject))rmSync(keptProject,{recursive:true,force:true});}
+  }catch(error){windowsFailed=true;throw error;}
+  finally{
+   try{if(existsSync(marker))rmSync(marker);if(existsSync(keptProject))rmSync(keptProject,{recursive:true,force:true});}
+   catch(error){if(!windowsFailed)throw error;console.error("Additional Windows synthetic project cleanup failure:",error);}
+  }
  }else if(process.platform==="linux"){
   const deb=receipt.artifacts.find(a=>a.path.endsWith(".deb")),appimage=receipt.artifacts.find(a=>a.path.endsWith(".AppImage"));assert.ok(deb&&appimage);
   const packageName=run("dpkg-deb",["-f",deb.path,"Package"]).trim();assert.equal(packageName,"aivora-studio-v4");
@@ -66,6 +90,10 @@ try{
   const imageExtract=join(sandbox,"appimage");mkdirSync(imageExtract);run(appimage.path,["--appimage-extract"],{cwd:imageExtract});
   verifyAndLaunch(join(imageExtract,"squashfs-root","aivora-v4-preview"),"Linux AppImage extracted entry (not FUSE mount)");
  }else throw Error("Unsupported runner platform");
- writeFileSync(join(evidence,"installer-verification.json"),JSON.stringify({ok:true,...details,results,requiresExternalFfmpeg:true},null,2));
- console.log(JSON.stringify({installerSmoke:true,commit:details.commit,results,externalFfmpeg:true,release:false}));
-}finally{rmSync(sandbox,{recursive:true,force:true});}
+}catch(error){primaryFailed=true;throw error;}
+finally{
+ try{rmSync(sandbox,{recursive:true,force:true,...(process.platform==="win32"?{maxRetries:5,retryDelay:150}:{})});}
+ catch(error){if(!primaryFailed)throw error;console.error("Additional sandbox cleanup failure:",error);}
+}
+writeFileSync(join(evidence,"installer-verification.json"),JSON.stringify({ok:true,...details,results,requiresExternalFfmpeg:true},null,2));
+console.log(JSON.stringify({installerSmoke:true,commit:details.commit,results,externalFfmpeg:true,release:false}));
