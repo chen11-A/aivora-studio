@@ -18,7 +18,7 @@ const tooLarge=()=>Error("切点候选仅分析不超过60秒、3600帧、256MiB
 const localArgs=["-hide_banner","-v","error","-nostdin","-xerror","-threads","2","-max_pixels",String(limits.pixels),"-filter_threads","1","-copyts",...LOCAL_INPUT_OPTIONS];
 
 /** Verify actual native frame PTS before reading visual scores; never round a boundary. */
-async function nativeFrames(path:string,tools:MediaTools,signal:AbortSignal){
+export async function nativeFrames(path:string,tools:MediaTools,signal:AbortSignal){
  const info=JSON.parse(await runMedia(tools.ffprobePath,["-v","error","-threads","2","-max_pixels",String(limits.pixels),...LOCAL_INPUT_OPTIONS,"-show_streams","-of","json",path],signal)) as {streams:{index:number;codec_type:string;time_base:string;r_frame_rate:string;width:number;height:number;disposition?:{attached_pic?:number}}[]};
  const stream=info.streams.find(v=>v.codec_type==="video"&&!v.disposition?.attached_pic);
  const rational=(value:string)=>{
@@ -49,7 +49,7 @@ async function nativeFrames(path:string,tools:MediaTools,signal:AbortSignal){
  if(!pts.length)throw Error("原片没有可核实的解码帧。");
  return {streamIndex:stream.index,base,rate,pts,durationTick:pts.length*frameTick};
 }
-type Native=Awaited<ReturnType<typeof nativeFrames>>;
+export type Native=Awaited<ReturnType<typeof nativeFrames>>;
 async function scores(path:string,native:Native,tools:MediaTools,signal:AbortSignal){
  const found:{sourceFrame:number;score:number}[]=[];
  let pending=false,index=0;
@@ -73,17 +73,30 @@ async function scores(path:string,native:Native,tools:MediaTools,signal:AbortSig
 function candidates(found:Awaited<ReturnType<typeof scores>>,native:Native,snapshot:Snapshot){
  const chosen=found.slice().sort((a,b)=>b.score-a.score||a.sourceFrame-b.sourceFrame).slice(0,limits.candidates).sort((a,b)=>a.sourceFrame-b.sourceFrame);
  const tileFrames=[...new Set(chosen.flatMap(c=>[c.sourceFrame-1,c.sourceFrame]))].sort((a,b)=>a-b);
- const projectTick=BigInt(frameToTick(1,snapshot.timeline.frameRate));
- const result:CutCandidate[]=chosen.map(c=>{
-  const pts=native.pts[c.sourceFrame]!,num=(pts-native.pts[0]!)*BigInt(native.base.num)*BigInt(TICKS_PER_SECOND),den=BigInt(native.base.den);
-  const frame=num%(den*projectTick)===0n?Number(num/(den*projectTick)):null;
-  // A coarse container timebase may align by accident but the existing CFR
-  // source sampler could select an earlier frame. Do not offer that project frame.
-  const projectFrame=frame!==null&&sourceFrameAtTick(frame*Number(projectTick),native.rate)===c.sourceFrame?frame:null;
-  return {...c,nativePts:String(pts),relativeTickNumerator:String(num),relativeTickDenominator:String(den),projectFrame,beforeTile:tileFrames.indexOf(c.sourceFrame-1),afterTile:tileFrames.indexOf(c.sourceFrame)};
- });
+ const result:CutCandidate[]=chosen.map(c=>({...c,...nativeFrameEvidence(native,c.sourceFrame,snapshot),beforeTile:tileFrames.indexOf(c.sourceFrame-1),afterTile:tileFrames.indexOf(c.sourceFrame)}));
  return {result,tileFrames};
 }
+/** PTS and project grid correspondence are independent of the analysis method. */
+export function nativeFrameEvidence(native:Native,sourceFrame:number,snapshot:Snapshot){
+ const projectTick=BigInt(frameToTick(1,snapshot.timeline.frameRate));
+ const pts=native.pts[sourceFrame]!,num=(pts-native.pts[0]!)*BigInt(native.base.num)*BigInt(TICKS_PER_SECOND),den=BigInt(native.base.den);
+ const frame=num%(den*projectTick)===0n?Number(num/(den*projectTick)):null;
+ const projectFrame=frame!==null&&sourceFrameAtTick(frame*Number(projectTick),native.rate)===sourceFrame?frame:null;
+ return {nativePts:String(pts),relativeTickNumerator:String(num),relativeTickDenominator:String(den),projectFrame};
+}
+export async function captureGroupVideo(repo:Repo,asset:Snapshot["assets"][number],staging:string,tools:MediaTools,signal:AbortSignal){
+ const source=repo.resolveAssetPath(asset.id),info=await lstat(source);
+ if(!info.isFile()||info.size!==asset.byteLength||info.size>limits.bytes)throw Error("原片实际文件已改变。");
+ const captured=join(staging,"source.media");
+ await copyFile(source,captured,constants.COPYFILE_EXCL);
+ const verified=await fingerprint(captured,signal);
+ if(verified.sha256!==asset.sha256||verified.byteLength!==asset.byteLength)throw Error("原片实际内容已改变。");
+ const native=await nativeFrames(captured,tools,signal);
+ if(native.durationTick!==asset.durationTick)throw Error("原片实际时长已改变。");
+ const verifyLive=async()=>{const live=await fingerprint(source,signal);if(live.sha256!==asset.sha256||live.byteLength!==asset.byteLength)throw Error("原片实际内容已改变。");};
+ return {captured,native,verifyLive};
+}
+
 async function writeSheet(path:string,output:string,native:Native,tileFrames:number[],tools:MediaTools,signal:AbortSignal){
  const columns=Math.min(4,tileFrames.length),rows=Math.ceil(tileFrames.length/columns);
  const select=tileFrames.map(n=>`eq(n\\,${n})`).join("+");
@@ -127,20 +140,13 @@ export class GroupCutSession{
   let staging:string|undefined,published=false;
   const assertCurrent=()=>{checkAbort(signal);if(this.active!==job||!matches(request,repo.snapshot()))throw Error("切点候选已失效。");};
   try{
-   const source=repo.resolveAssetPath(asset.id),info=await lstat(source);
-   if(!info.isFile()||info.size!==asset.byteLength||info.size>limits.bytes)throw Error("原片实际文件已改变。");
    staging=await mkdtemp(join(tmpdir(),"aivora-group-cut-"));
-   const captured=join(staging,"source.media");
-   await copyFile(source,captured,constants.COPYFILE_EXCL);
-   const verified=await fingerprint(captured,signal);
-   if(verified.sha256!==asset.sha256||verified.byteLength!==asset.byteLength)throw Error("原片实际内容已改变。");
-   const native=await nativeFrames(captured,tools,signal);
-   if(native.durationTick!==asset.durationTick)throw Error("原片实际时长已改变。");
+   const {captured,native,verifyLive:verifySource}=await captureGroupVideo(repo,asset,staging,tools,signal);
    const found=await scores(captured,native,tools,signal);
    const {result,tileFrames}=candidates(found,native,snapshot);
    const version=(await runMedia(tools.ffmpegPath,["-version"],signal)).split("\n")[0]!;
    const review:GroupCutReview={assetId:asset.id,sourceSha256:asset.sha256,sourceByteLength:asset.byteLength,nativeFrameCount:native.pts.length,nativeTimeBase:native.base,firstPts:String(native.pts[0]),method:"ffmpeg-scdet",version,threshold,totalCandidates:found.length,candidates:result};
-   const verifyLive=async()=>{const live=await fingerprint(source,signal);if(live.sha256!==asset.sha256||live.byteLength!==asset.byteLength)throw Error("原片实际内容已改变。");assertCurrent();};
+   const verifyLive=async()=>{await verifySource();assertCurrent();};
    if(tileFrames.length){
     await publishNew(request.outputPath,".png",signal,async temporary=>{review.sheet=await writeSheet(captured,temporary,native,tileFrames,tools,signal);await verifyLive();});
     published=true;

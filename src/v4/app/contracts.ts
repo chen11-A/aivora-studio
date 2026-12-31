@@ -1,3 +1,4 @@
+import type {GroupSemanticRequest,ReleaseGroupSemantic,GroupSemanticResult} from "./group-semantic-contract";
 import type {GroupCutRequest,ReleaseGroupCuts,GroupCutResult} from "./group-cut-contract";
 import type {SpeechAuditionRequest,ReleaseSpeechAudition,SpeechAuditionResult} from "./speech-audition-contract";
 import type {ComfyDesktopRequest,ComfyWorkerRequest,ComfyWorkerData} from "./comfy-contract";
@@ -70,7 +71,7 @@ export type RevisionEdit =
   | { type:"addFilmVariant";entityId:string;name:string;description?:string }
   | { type: "undo" }
   | { type: "redo" };
-export type DesktopRequest = GroupCutRequest | ReleaseGroupCuts | SpeechAuditionRequest | ReleaseSpeechAudition | ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest | ComfyDesktopRequest
+export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | GroupCutRequest | ReleaseGroupCuts | SpeechAuditionRequest | ReleaseSpeechAudition | ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest | ComfyDesktopRequest
   | {kind:"inspectComfy";origin:string}
 
   | { kind: "new"; title: string; fixture: boolean; size?: "1080" | "360" }
@@ -94,7 +95,7 @@ export type DesktopRequest = GroupCutRequest | ReleaseGroupCuts | SpeechAudition
 
 export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "audio">;
 
-export type DesktopResponse = (GroupCutResult&{url?:string}) | ExtraDesktopResponse | ComfyWorkerData | (SpeechAuditionResult&{url:string})
+export type DesktopResponse = (GroupSemanticResult&{url:string}) | (GroupCutResult&{url?:string}) | ExtraDesktopResponse | ComfyWorkerData | (SpeechAuditionResult&{url:string})
   | {kind:"providerSettings";settings:ProviderSettingsView}
   | {kind:"mediaDoctor";result:MediaDoctorResult}
   | {kind:"comfyDoctor";origin:string;version:string;devices:readonly {name:string;type:string;vramTotal:number|null;vramFree:number|null}[];nodeCount:number;status:"metadata-only"}
@@ -110,7 +111,7 @@ export type DesktopResponse = (GroupCutResult&{url?:string}) | ExtraDesktopRespo
   | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
   | {kind:"batchReview";review:BatchReview};
 
-export type WorkerRequest = (GroupCutRequest&{outputPath:string}) | ReleaseGroupCuts | ExtraWorkerRequest | ComfyWorkerRequest | (SpeechAuditionRequest&{outputPath:string}) | ReleaseSpeechAudition
+export type WorkerRequest = (GroupSemanticRequest&{outputPath:string;modelDirectory:string}) | ReleaseGroupSemantic | (GroupCutRequest&{outputPath:string}) | ReleaseGroupCuts | ExtraWorkerRequest | ComfyWorkerRequest | (SpeechAuditionRequest&{outputPath:string}) | ReleaseSpeechAudition
   | { kind: "new"; directory: string; title: string; fixture: boolean; size?: "1080" | "360" }
   | { kind: "open"; directory: string;expectedProjectId?:string }
   | { kind: "close" }
@@ -129,7 +130,7 @@ export type WorkerRequest = (GroupCutRequest&{outputPath:string}) | ReleaseGroup
   | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
   | { kind: "cancelRender" };
 
-export type WorkerResponse = (GroupCutResult&{path?:string}) | ExtraWorkerResponse | ComfyWorkerData | (SpeechAuditionResult&{path:string})
+export type WorkerResponse = (GroupSemanticResult&{path:string}) | (GroupCutResult&{path?:string}) | ExtraWorkerResponse | ComfyWorkerData | (SpeechAuditionResult&{path:string})
   | { kind: "project"; directory: string; snapshot: Snapshot }
   | { kind: "closed" }
   | { kind: "cancelled" }

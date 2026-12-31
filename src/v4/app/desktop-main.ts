@@ -2,6 +2,8 @@ import {OperatorMain} from "./operator-main";
 import {loadOperatorTrust,operatorLaunchEnabled,readSignedOperatorFile,assertProtectedOperatorRuntime} from "./operator-trust";
 import {SpeechAuditionPreviewSession} from "./speech-audition-preview";
 import {GroupCutPreviewSession} from "./group-cut-preview";
+import {GroupSemanticPreviewSession} from "./group-semantic-preview";
+import {localSemanticSupported} from "./group-semantic-adapter";
 import {copyContinuityPreview} from "./continuity-preview";
 import { finishLocalShutdown } from "./local-shutdown";
 import { bundledSubtitleFontPath } from "./linux-fontconfig";
@@ -36,6 +38,11 @@ let lastProject:LastProject|undefined;
 let activeProjectId:string|undefined,activeRevision:number|undefined;
 const speechAudition=new SpeechAuditionPreviewSession({send,cancel:request=>worker?.connected?worker.request(request):undefined,publish:path=>publishPreview(path,"audio/wav"),revoke:revokePreview});
 const groupCuts=new GroupCutPreviewSession({send,cancel:request=>worker?.connected?worker.request(request):undefined,publish:path=>publishPreview(path,"image/png"),revoke:revokePreview});
+const groupSemantics=new GroupSemanticPreviewSession({send,cancel:request=>worker?.connected?worker.request(request):undefined,publish:path=>publishPreview(path,"image/png"),revoke:revokePreview,chooseModel:async()=>{
+ if(!localSemanticSupported())throw Error("本地视频模型当前仅提供 Linux x64 实验运行器（完整推理未验收）；可继续手动登记。");
+ const chosen=await dialog.showOpenDialog(mainWindow!,{title:"选择已安装的官方离线模型目录（不下载、不联网）",properties:["openDirectory"]});
+ return chosen.canceled?undefined:chosen.filePaths[0];
+}});
 const lastProjectFile=join(app.getPath("userData"),"last-v4-project.json");
 let previewRoot: string;
 let quitting = false;
@@ -104,7 +111,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (!request || typeof request !== "object") throw new Error("无效操作。");
   const win = mainWindow!;
   if(["new","open","reopen","close","edit","import","importScript","saveProviderAccount","removeProviderAccount","chooseProviderRoute","clearProviderRoute","configureMediaTools","resetMediaTools"].includes(request.kind))operatorMain.invalidate();
-  if(["new","open","reopen","close"].includes(request.kind)){speechAudition.release();groupCuts.release();}
+  if(["new","open","reopen","close"].includes(request.kind)){speechAudition.release();groupCuts.release();groupSemantics.release();}
   let response: WorkerResponse;
   switch (request.kind) {
     case "checkMediaTools":{
@@ -113,6 +120,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       return {kind:"mediaDoctor",result};
     }
     case "configureMediaTools":{
+      groupSemantics.release();
       if(activeDirectory)throw new Error("请先关闭工程，再更换本地媒体工具。");
       const ffmpeg=await dialog.showOpenDialog(win,{title:"选择已安装的 FFmpeg 可执行文件",properties:["openFile"]});
       if(ffmpeg.canceled||!ffmpeg.filePaths[0])return {kind:"cancelled"};
@@ -126,6 +134,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       return {kind:"mediaDoctor",result};
     }
     case "resetMediaTools":{
+      groupSemantics.release();
       if(activeDirectory)throw new Error("请先关闭工程，再重置本地媒体工具。");
       await resetMediaSettings(mediaSettingsFile);await worker?.shutdown();worker=undefined;configuredMedia=undefined;mediaConfigError=undefined;
       return {kind:"mediaDoctor",result:await checkMediaTools({ffmpegPath:toolPath("ffmpeg"),ffprobePath:toolPath("ffprobe")},app.getPath("userData"))};
@@ -215,6 +224,10 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       response = await send({ ...request, path: selected.filePaths[0] });
       break;
     }
+    case "groupSemantic":
+      if(request.projectId!==activeProjectId||request.revision!==activeRevision)throw Error("工程已发生变化，请刷新后重试。");
+      return groupSemantics.prepare(request,previewRoot);
+    case "releaseGroupSemantic":groupSemantics.release(request);return {kind:"cancelled"};
     case "groupCuts":
       if(request.projectId!==activeProjectId||request.revision!==activeRevision)throw Error("工程已发生变化，请刷新后重试。");
       return groupCuts.prepare(request,previewRoot);
@@ -299,7 +312,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   }
   if (response.kind === "project") {
     if (activeDirectory !== response.directory) { invalidatePreviews();localComfyReview=undefined; }
-    if(activeProjectId!==response.snapshot.project.id||activeRevision!==response.snapshot.revision){speechAudition.release();groupCuts.release();}
+    if(activeProjectId!==response.snapshot.project.id||activeRevision!==response.snapshot.revision){speechAudition.release();groupCuts.release();groupSemantics.release();}
     activeDirectory = response.directory;
     activeProjectId=response.snapshot.project.id;activeRevision=response.snapshot.revision;
     if(lastProject?.directory!==activeDirectory||lastProject.projectId!==activeProjectId){
@@ -307,7 +320,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       try{await persistLastProject(lastProjectFile,next);lastProject=next;}catch{lastProject=next;return {...response,lastProjectWarning:"工程仍已保存，但最近项目记录未能写入；重新启动后请手动打开。"};}
     }
   } else if (response.kind === "closed") {
-    activeDirectory = undefined;activeProjectId=undefined;activeRevision=undefined;localComfyReview=undefined;speechAudition.release();groupCuts.release();
+    activeDirectory = undefined;activeProjectId=undefined;activeRevision=undefined;localComfyReview=undefined;speechAudition.release();groupCuts.release();groupSemantics.release();
     invalidatePreviews();
   } else if(response.kind==="continuityReference"){
     const {path,...rest}=response,cache=join(previewRoot,randomUUID()+".png");
@@ -337,6 +350,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
     const { path, ...rest } = response;
     return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4", response.kind === "preview") };
   }
+  if(response.kind==="groupSemantic")throw Error("剧情匹配回执缺少当前预览会话。");
   if(response.kind==="groupCuts")throw Error("切点回执缺少当前预览会话。");
   if(response.kind==="speechAudition")throw Error("试听回执缺少当前预览会话。");
   return response;
@@ -367,7 +381,7 @@ app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
   if (quitting) return;
   event.preventDefault();
-  quitting = true;speechAudition.release();groupCuts.release();operatorMain.invalidate();
+  quitting = true;speechAudition.release();groupCuts.release();groupSemantics.release();operatorMain.invalidate();
   void finishLocalShutdown(
     () => worker?.shutdown(),
     () => previewRoot ? rm(previewRoot, { recursive: true, force: true }) : undefined,

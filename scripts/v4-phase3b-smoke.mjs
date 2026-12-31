@@ -72,6 +72,18 @@ try{
   await page.getByText("长视频按镜头分段登记（候选）",{exact:true}).click();
   const group=page.locator("details.batch-panel").filter({has:page.getByRole("combobox",{name:"镜头组原片"})});
   await group.getByRole("combobox",{name:"镜头组原片"}).selectOption({value:beforeCuts.assets.find(a=>a.sha256===groupHash).id});
+  const semantic=group.getByRole("button",{name:"选择离线模型并分析剧情候选",exact:true});
+  assert.equal(await semantic.isEnabled(),false);
+  await group.getByRole("checkbox",{name:"登记组镜头 1"}).check();
+  await group.getByRole("checkbox",{name:"登记组镜头 2"}).check();
+  assert.equal(await semantic.isEnabled(),true);
+  await choose([join(root,"missing-offline-model")]);
+  await semantic.click();
+  await group.getByText(process.platform==="linux"&&process.arch==="x64"?/离线模型目录缺少官方运行库或未安装/:/仅提供 Linux x64 实验运行器/).waitFor({timeout:90000});
+  assert.deepEqual((await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot,beforeCuts);
+  await group.getByRole("button",{name:"清除剧情候选"}).click();
+  await group.getByRole("checkbox",{name:"登记组镜头 1"}).uncheck();
+  await group.getByRole("checkbox",{name:"登记组镜头 2"}).uncheck();
   await group.getByRole("button",{name:"分析切点候选",exact:true}).click();
   await group.getByText(/已扫描 288 个原片帧.*共 3 个候选/).waitFor({timeout:90000});
   for(const n of [120,210,240])await group.getByText(new RegExp("精确对应项目源帧 "+n+"$")).waitFor();
