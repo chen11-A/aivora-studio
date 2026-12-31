@@ -2,30 +2,38 @@ import { ObservationVision } from "./ObservationVision";
 import { ObservationDecision, RevisionHistory } from "./ObservationDecision";
 import { picture } from "../film/feedback";
 import { useState } from "react";
+import { create } from "zustand";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
 import type { ExtraDesktopResponse, ObservationSelection } from "../app/extra-contracts";
 
 type Choice = { label: string; selection: ObservationSelection };
 
-export function ObservationPanel({
-  snapshot,
-  choices,
-  busy,
-}: {
+type ObservationProps = {
   snapshot: Snapshot;
   choices: Choice[];
   busy: boolean;
-}) {
+};
+
+// The request outlives a seam, including a switch through a clip with no observation panel.
+const useVisionRunning = create<boolean>(() => false);
+
+export function ObservationPanel(props: ObservationProps) {
+  const { snapshot, choices } = props;
+  if (!choices.length) return null;
+  const scope = JSON.stringify([snapshot.project.id, snapshot.revision, snapshot.production.activeEpisodeId,
+    choices.map(({ selection }) => selection)]);
+  return <ObservationSession key={scope} {...props} />;
+}
+
+function ObservationSession({ snapshot, choices, busy }: ObservationProps) {
   const [result, setResult] = useState<Extract<ExtraDesktopResponse, { kind: "observation" }>>();
   const [running, setRunning] = useState(false);
-  const [visionRunning, setVisionRunning] = useState(false);
+  const visionRunning = useVisionRunning();
   const [message, setMessage] = useState("");
   const [finding, setFinding] = useState("");
   const [findingKind, setKind] = useState<"fact" | "suggestion">("fact");
   const [selected, setSelected] = useState<string[]>([]);
   const [keyInput, setKeyInput] = useState("");
-
-  if (!choices.length) return null;
 
   async function observe(selection: ObservationSelection) {
     setResult(undefined);
@@ -109,6 +117,7 @@ export function ObservationPanel({
         })}
         {running && <button onClick={() => void window.aivoraV4.request({ kind: "cancelRender" })}>取消观察</button>}
       </div>
+      {visionRunning && !result && <p role="status">上一次审片操作仍在进行，请稍候。</p>}
       {message && <p role="status">{message}</p>}
       {result && result.projectId === snapshot.project.id && (
         <section className="stack-8" data-testid="observation-result">
@@ -161,7 +170,7 @@ export function ObservationPanel({
           {visionRunning && <p role="status">正在核对本次审片，请稍候…</p>}
           {result.revision === snapshot.revision && <ObservationVision
             key={result.observationId + ":" + selected.join(",")}
-            result={result} selected={selected} busy={locked} lock={setVisionRunning}/>}
+            result={result} selected={selected} busy={locked} lock={useVisionRunning.setState}/>}
         </section>
       )}
     </details>

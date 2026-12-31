@@ -66,6 +66,7 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
         onChange={e => selected({ [key]: Number(e.target.value) })} /></label>;
   }
   const hand = draft.hand === "left" ? "左" : "右";
+  const hasGrip = ["touch", "pull", "release"].includes(draft.action);
   const evidence = cut.end;
   const timeLabel = (s: number) => Math.max(0, Math.min(last, Math.ceil(s*TICKS_PER_SECOND/step)));
   return <div className="stack-8">
@@ -106,6 +107,12 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
         <label className="field">压页外沿（书本自身）<select data-testid="stage-edge" value={draft.edge}
           onChange={e => selected({edge:e.target.value as Rehearsal["edge"]})}>
           <option value="left">左页外沿</option><option value="right">右页外沿</option></select></label>
+        {hasGrip && <label className="field">夹点位置（书页自身）
+          <select data-testid="stage-grip-end" value={draft.gripEnd ?? ""}
+            onChange={e => selected({gripEnd:e.target.value as Rehearsal["gripEnd"]})}>
+            <option value="" disabled>未指定（按下端预演）</option>
+            <option value="top">上端</option><option value="bottom">下端</option>
+          </select></label>}
         {(draft.action === "pull" || draft.action === "release") && number("简模抽出距离（厘米）", "distanceCm", 10.6)}
         {(draft.action === "touch" || draft.action === "pull") && <label className="field">纸角接触方式
           <select data-testid="stage-contact" value={draft.contactMode ?? ""} onChange={e => {
@@ -129,6 +136,7 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
       {prior && <button onClick={() => {
         const p = prior.plan;
         selected({ hand:p.hand, edge:p.edge, anchor:p.anchor, hinge:p.hinge, angleIn:p.angleOut,
+          ...(hasGrip && p.gripEnd ? {gripEnd:p.gripEnd} : {}),
           crossingIn:p.crossingOut, distanceCm:p.distanceCm, ring:p.ring === "hit" ? "tail" : "none" });
       }}>沿用上镜计划位置</button>}
       <button data-testid="stage-rehearse" disabled={!!invalid} onClick={() => setPreview(true)}>本地排练</button>

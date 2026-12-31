@@ -150,6 +150,9 @@ export function joinIssues(input: Input, shot: DirectorShot, p: Rehearsal, cut: 
   const { entry, cut: upstream, observations } = prev;
   const prior = entry?.plan;
   const last = observations.find(o => o.frame === upstream.lastFrame);
+  if (prior?.gripEnd && p.gripEnd && prior.gripEnd !== p.gripEnd &&
+      ((prior.action === "touch" && p.action === "pull") || (prior.action === "pull" && p.action === "release")))
+    issues.push("本镜和上镜指定的纸角夹点分属书页上下端，请复核同一纸角和指腹位置。");
   if (p.relation === "match" && prior && (prior.camera !== p.camera || prior.fov !== p.fov))
     issues.push("机位或视角已改，不可继续同机位接图。");
   if (p.relation === "threshold") {

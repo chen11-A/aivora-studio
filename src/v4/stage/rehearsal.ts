@@ -21,6 +21,8 @@ export interface Rehearsal {
   exception: string;
   hand: "left" | "right";
   edge: "left" | "right";
+  // Book-local. Legacy plans draw the lower grip without asserting an observed endpoint.
+  gripEnd?: "top" | "bottom";
   // Axis is in the local set, never inferred from the screen.
   hinge: "left" | "right";
   angleIn: number;
@@ -61,6 +63,8 @@ export function validateRehearsal(p: Rehearsal, durationTick: number) {
   const within = (n: number, max: number) => Number.isFinite(n) && n >= 0 && n <= max;
   if (!within(p.startSec, p.stopSec) || !within(p.stopSec, durationTick / TICKS_PER_SECOND) ||
       p.stopSec <= p.startSec) throw Error("动作起止须在本镜时长内，结束晚于开始");
+  if (p.gripEnd !== undefined && (!["touch", "pull", "release"].includes(p.action) ||
+    (p.gripEnd !== "top" && p.gripEnd !== "bottom"))) throw Error("请核对书页夹点位置与动作");
   if (p.contactMode !== undefined && !(p.action === "touch" && p.contactMode === "leave-gap" ||
     p.action === "pull" && p.contactMode === "first-touch")) throw Error("请核对触纸方式与动作");
   if (p.contactMode === "first-touch" ? !(typeof p.touchSec === "number" && p.touchSec > 0 && p.touchSec < p.startSec)
@@ -185,10 +189,12 @@ export function localRehearsal(sceneId: string, p: Rehearsal, tick: number, dura
     if (p.action !== "turn") {
       const approach = p.action === "release" ? state.f : 1 - state.touch;
       const x = gripX + side * approach * .038;
-      add("食指", [.012, .012, .033], [x, .7575 + approach * .033, .022], [.08, 0, 0], "#d79163", "sphere");
-      add("拇指", [.012, .012, .029], [x + side * (1 - state.grip) * .018, .7445 - (1 - state.grip) * .012, .022],
+      const end = p.gripEnd === "top" ? -1 : 1;
+      const gripZ = .022 * end;
+      add("食指", [.012, .012, .033], [x, .7575 + approach * .033, gripZ], [.08 * end, 0, 0], "#d79163", "sphere");
+      add("拇指", [.012, .012, .029], [x + side * (1 - state.grip) * .018, .7445 - (1 - state.grip) * .012, gripZ],
         [0, 0, 0], "#c77f58", "sphere");
-      add("袖口", [.06, .04, .085], [x + side * .014, .78 + approach * .036, .094], [0, 0, 0], "#80324a");
+      add("袖口", [.06, .04, .085], [x + side * .014, .78 + approach * .036, .094 * end], [0, 0, 0], "#80324a");
     }
     target = [side * (p.camera === "close" ? .13 : .04), .755, 0];
   }
