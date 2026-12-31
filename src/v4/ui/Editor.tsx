@@ -51,6 +51,8 @@ export function Editor(props: Props) {
   const overlayStale = !!overlayRecord && overlayRecord.timelineBasis !== overlayTimelineBasis(plan);
   const [mode, setMode] = useState<"video" | "stage">("video");
   const [timeDraft, setTimeDraft] = useState<string>();
+  const timeInput = useRef<HTMLInputElement>(null);
+  const locateButton = useRef<HTMLButtonElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [programmePlayback, setProgrammePlayback] = useState(0);
@@ -70,6 +72,22 @@ export function Editor(props: Props) {
     if (mode === "stage") props.scrub(next);
     else void props.seek(next);
   };
+  function resetTimecode() {
+    timeInput.current?.setCustomValidity("");
+    setTimeDraft(undefined);
+  }
+  function seekTimecode() {
+    if (!plan.totalFrames || props.rendering) return;
+    const next = timeDraft === undefined ? frame : parseTimecode(timeDraft, plan.frameRate, plan.totalFrames);
+    if (next === null) {
+      timeInput.current?.focus();
+      timeInput.current?.setCustomValidity("请输入片内有效时间码，格式为 时:分:秒:帧");
+      timeInput.current?.reportValidity();
+      return;
+    }
+    resetTimecode();
+    locate(next);
+  }
   const movie = mode === "video" && props.preview?.frame === undefined ? props.preview : undefined;
 
   function startPlayer(element: HTMLVideoElement) {
@@ -312,17 +330,13 @@ export function Editor(props: Props) {
             <span className="timecode">
               <input
                 aria-label="主时间码（非丢帧）"
+                ref={timeInput}
                 value={timeDraft ?? formatTimecode(frame, plan.frameRate)}
-                onChange={(e) => setTimeDraft(e.target.value)}
-                onBlur={() => setTimeDraft(undefined)}
+                onChange={(e) => { e.target.setCustomValidity(""); setTimeDraft(e.target.value); }}
+                onBlur={(e) => { if (e.relatedTarget !== locateButton.current) resetTimecode(); }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    const next = parseTimecode(e.currentTarget.value, plan.frameRate, plan.totalFrames);
-                    if (next !== null) {
-                      locate(next);
-                      setTimeDraft(undefined);
-                    } else e.currentTarget.setCustomValidity("无效时间码");
-                  } else e.currentTarget.setCustomValidity("");
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) seekTimecode();
+                  if (e.key === "Escape") resetTimecode();
                 }}
               />
               <small className="tabular">/ {duration.toFixed(3)} s</small>
@@ -331,7 +345,10 @@ export function Editor(props: Props) {
               <button aria-label="前一帧" disabled={!plan.totalFrames || !!props.rendering || frame === 0} onClick={() => locate(frame - 1)}>
                 <SkipBack size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>
-              <button aria-label="定位预览帧" disabled={!plan.totalFrames || !!props.rendering} onClick={() => locate(frame)}>定位帧</button>
+              <button aria-label="定位预览帧" ref={locateButton} disabled={!plan.totalFrames || !!props.rendering}
+                onMouseDown={(e) => { if (document.activeElement === timeInput.current) e.preventDefault(); }}
+                onBlur={(e) => { if (e.relatedTarget !== timeInput.current) resetTimecode(); }}
+                onClick={seekTimecode}>定位帧</button>
               <button aria-label="后一帧" disabled={!plan.totalFrames || !!props.rendering || frame >= plan.totalFrames - 1} onClick={() => locate(frame + 1)}>
                 <SkipForward size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>

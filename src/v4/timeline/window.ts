@@ -32,6 +32,8 @@ export interface WindowRequest extends WindowEvidence {
 export interface WindowEdit extends Omit<WindowRequest,"length"|"available"> {
   /** A separate, explicit whole-shot decision. Recomputed from both placements at commit/redo. */
   join?: { firstId:string; secondId:string; basis:string; reviewed:true; rebindStill?:true };
+  /** Single-window only; reviewed static overlays outside the changed master frames. */
+  preserveStill?: { basis:string; reviewed:true };
   clipId: string;
   priorTakeId: string;
   priorSha256: string;

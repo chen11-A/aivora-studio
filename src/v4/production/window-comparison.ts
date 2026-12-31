@@ -3,6 +3,7 @@ import { currentAssetCandidates, currentDirectorProposal } from "../film";
 import { assertWindowSourceAllowed, replaceWindow, solveSourceWindow, ticksPerFrame,
   type WindowEdit, type WindowEvidence, type WindowRequest, type WindowSolution } from "../timeline";
 import { prepareJoinWindow } from "./join-window";
+import { singleWindowOverlay } from "./window-overlay";
 import type { ShotTake } from "./types";
 import { actionAnchors, type MarkedRun, type WindowTiming } from "./window-timing";
 
@@ -14,7 +15,10 @@ export type TrialRange = { mode:"join"|"single"; shotId:string; clipId:string;
 export interface Trial {
   take: ShotTake;
   available: number;
-  outcome: "fit" | "pending" | "conflict" | "excluded";
+  outcome: "fit" | "preview" | "pending" | "conflict" | "excluded";
+  /** Independent of the math. Even a feasible window may be read-only. */
+  applyBlocked?: string;
+  previewCut?: WindowRequest["cut"];
   reason: string;
   gap?: number;
   min?: number;
@@ -65,16 +69,16 @@ export function compareWindows(snapshot:Input, range:TrialRange, timing:WindowTi
   const clips = timeline.tracks.find(t=>t.kind==="video")?.clips;
   const original = clips?.find(c=>c.id===range.clipId);
   const required = timingRequired(range,timing);
+  const layer=joining ? undefined : singleWindowOverlay(snapshot,range.clipId,range.start,range.end);
+  const applyBlocked=[selected?.locked?"本镜已锁定，保留当前版本。":"",layer?.blocked].filter(Boolean).join(" ");
   const test = (take:ShotTake):Trial => {
     const available = Math.floor((take.sourceOutTick-take.sourceInTick)/step);
-    const base:Trial = {take,available,outcome:"excluded",reason:""};
+    const base:Trial = {take,available,outcome:"excluded",reason:"",...(applyBlocked?{applyBlocked}:{})};
     const pending = (reason:string):Trial => ({...base,outcome:"pending",reason});
     const conflict = (reason:string,gap?:number):Trial => ({...base,outcome:"conflict",reason,gap});
     try {
-      if (!prior || !priorAsset || !selected || selected.locked || !proposal || !shot ||
-          !joining && original?.takeId!==prior.id) throw Error("原镜锁定或当前选版不可用。");
-      if (!joining && production.episodeOverlays?.some(o=>o.episodeId===production.activeEpisodeId && o.document.clips.length))
-        throw Error("请先核对已绑定画面的叠加轨。");
+      if (!prior || !priorAsset || !selected || !proposal || !shot ||
+          !joining && original?.takeId!==prior.id) throw Error("当前选版不可用。");
       if (take.stageGuide || take.staleReason || take.proposalId!==proposal.id ||
           take.scriptRevision!==proposal.scriptRevision || take.outlineId!==proposal.outlineId ||
           take.referenceCandidateIds.some(id=>!refs.some(r=>r.id===id && shot.referenceEntityIds.includes(r.entityId))))
@@ -121,22 +125,24 @@ export function compareWindows(snapshot:Input, range:TrialRange, timing:WindowTi
         return pending(`源起帧可选 ${solution.min}–${solution.max}。`);
       if (!joining && !needsAttempt && !d.contact)
         return pending(`原速可从 ${solution.min}–${solution.max} 帧起，尚未说明是否需完整保留动作。`);
+      const reason=`原速 [${source}, ${source+length+(solution.splice?.skip??0)})` +
+        (solution.splice ? `，跳过 ${solution.splice.skip} 帧` : "，连续") +
+        (pacing==="natural-review" ? "，自然节奏待审" : pacing==="plan" ? "，双时点相符" : "，表演待核");
+      if (applyBlocked) return {...base,outcome:"preview",reason,previewCut:solution.splice};
       const edit:WindowEdit = joining ? prepareJoinWindow(snapshot,range.shotId,take.id,source,request) :
         {clipId:range.clipId,priorTakeId:prior.id,priorSha256:priorAsset.sha256,takeSha256:asset.sha256,
          sourceApproved:true,contact:attempt?"reviewed":"none",targetStart:range.start,targetEnd:range.end,
          sourceStart:source,anchors,usableStart:request.usableStart,usableEnd:request.usableEnd,
+         ...(layer?.preserveStill?{preserveStill:layer.preserveStill}:{}),
          ...(attempt?{attempt}:{}),...(solution.splice?{cut:solution.splice}:{}),...(pacing?{pacing}:{})};
       replaceWindow(timeline,prior,take,assets,edit);
-      return {...base,outcome:"fit",edit,reason:
-        `原速 [${source}, ${source+length+(edit.cut?.skip??0)})` +
-        (edit.cut ? `，跳过 ${edit.cut.skip} 帧` : "，连续") +
-        (pacing==="natural-review" ? "，自然节奏待审" : pacing==="plan" ? "，双时点相符" : "，表演待核")};
+      return {...base,outcome:"fit",edit,reason};
     } catch(e) { return {...base,reason:explain(e)}; }
   };
-  const rank = {fit:0,conflict:1,pending:2,excluded:3};
+  const rank = {fit:0,preview:1,conflict:2,pending:3,excluded:4};
+  const skip=(t:Trial)=>t.edit?.cut?.skip??t.previewCut?.skip??0;
   return production.takes.filter(t=>t.shotId===range.shotId && t.id!==prior?.id).map(test)
     .sort((a,b)=>rank[a.outcome]-rank[b.outcome] ||
-      (a.outcome==="fit" ? Number(!!a.edit?.cut)-Number(!!b.edit?.cut) ||
-        (a.edit?.cut?.skip??0)-(b.edit?.cut?.skip??0) :
+      (a.outcome==="fit" || a.outcome==="preview" ? skip(a)-skip(b) :
         (a.gap || Infinity)-(b.gap || Infinity)));
 }

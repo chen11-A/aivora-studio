@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import type { Snapshot } from "../app/contracts";
 import { observationBasis } from "../app/worker-extras";
 import { applyProductionCommand } from "../core/production-state";
+import { compileCurrentOverlay } from "../core/overlay-state";
+import { overlayTimelineBasis } from "../overlay/domain";
 import { artKey, type Input } from "../stage/art";
 import { emptyObservation, type Observation } from "../stage/contact";
 import { cutState } from "../stage/cut-state";
@@ -129,4 +131,74 @@ it("keeps invalidated sources and unobserved trials out of the recommendation",(
   const result=compareWindows(s,single,windowTiming(s,"18"),{pacing:"plan"},drafts);
   expect(result.some(t=>t.edit)).toBe(false);
   expect(result.find(t=>t.take.id==="d")?.outcome).toBe("excluded");
+});
+
+function crossingOverlay() {
+  const s=snapshot(), track=s.timeline.tracks[0]!;
+  s.timeline={...s.timeline,tracks:[{...track,clips:[
+    {id:"17",assetId:"a",timelineStartTick:0,sourceInTick:0,sourceOutTick:30*step},
+    {...track.clips[0]!,timelineStartTick:30*step},
+    {id:"19",assetId:"a",timelineStartTick:180*step,sourceInTick:0,sourceOutTick:30*step},
+  ]}]};
+  const hash="f".repeat(64);
+  s.assets.push({id:"ink",name:"ink",sha256:hash,kind:"image",byteLength:100,relativePath:"ink.png"});
+  s.production.episodeOverlays.push({episodeId:"e",timelineBasis:overlayTimelineBasis(compileTimeline(s.timeline)),
+    document:{version:1,clips:[{id:"words",assetId:"ink",sha256:hash,kind:"still",sourceInTick:0,sourceOutTick:0,
+      timelineStartTick:170*step,timelineEndTick:205*step,width:.5,height:.5,
+      keyframes:[{frameOffset:0,x:0,y:0,opacity:1}]}]}});
+  s.stage.studio!.plans[0]!.basis=cutState(s,s.film.proposals[0]!.shots[0]!).basis;
+  return s;
+}
+
+it("shows all source timing conflicts under a static overlay crossing into the next shot, with no write decision",()=>{
+  const s=crossingOverlay(), before=structuredClone(s);
+  const trials=compareWindows(s,single,windowTiming(s,"18"),{pacing:"plan"},drafts);
+  expect(trials.find(t=>t.take.id==="b")).toMatchObject({outcome:"conflict",gap:18});
+  expect(trials.find(t=>t.take.id==="c")).toMatchObject({outcome:"conflict",gap:60});
+  expect(trials[0]).toMatchObject({outcome:"preview",take:{id:"d"},source:4});
+  expect(trials[0]!.applyBlocked).toContain("主帧 [170, 180)（片段内 [140, 150)）");
+  expect(trials.every(t=>!t.edit)).toBe(true);
+  const clean=snapshot();
+  const edit=compareWindows(clean,single,windowTiming(clean,"18"),{pacing:"plan"},drafts)[0]!.edit!;
+  expect(()=>applyProductionCommand(s,{type:"adoptShotTake",takeId:"d",fixedWindow:true,windowEdit:{
+    ...edit,preserveStill:{reviewed:true,basis:"fake"}}})).toThrow(/V2 覆盖/);
+  expect(s).toEqual(before);
+});
+
+it("keeps a disjoint still only with explicit unchanged proof, even at the adjoining frame",()=>{
+  const s=crossingOverlay(), before=compileCurrentOverlay(s)!;
+  const inputs=new Map(drafts).set("d",{...fit,end:"138"});
+  const tryEnd=(end:number)=>compareWindows(s,{...single,end},windowTiming(s,"18"),{pacing:"plan"},inputs)[0]!;
+  expect(tryEnd(141).applyBlocked).toContain("主帧 [170, 171)");
+  const edit=tryEnd(140).edit!;
+  expect(edit.preserveStill?.reviewed).toBe(true);
+  const apply=(windowEdit:typeof edit)=>applyProductionCommand(s,{type:"adoptShotTake",takeId:"d",fixedWindow:true,windowEdit});
+  expect(()=>apply({...edit,preserveStill:undefined})).toThrow(/重新核对/);
+  expect(()=>apply({...edit,targetEnd:141})).toThrow(/V2 覆盖/);
+  const frame=s.production.episodeOverlays[0]!.document.clips[0]!.keyframes[0]!;
+  frame.x=.25;
+  expect(()=>apply(edit)).toThrow(/重新核对/);
+  frame.x=0;
+  apply(edit);
+  const after=compileCurrentOverlay(s)!;
+  expect(after.clips).toEqual(before.clips);
+  expect(after.timelineBasis).not.toBe(before.timelineBasis);
+  const spans=compileTimeline(s.timeline).videoSpans;
+  expect(spans[1]).toMatchObject({takeId:"d",outputFrames:140,lockedSource:{takeId:"a",firstSample:0}});
+  expect(spans[2]).toMatchObject({takeId:"a",sourceInTick:140*step,outputFrames:10});
+  expect(spans[3]).toMatchObject({clipId:"19",outputStartFrame:180});
+});
+
+it("keeps stale, animated or locked windows read-only without hiding length conflicts",()=>{
+  for(const issue of ["stale","animated","locked"]) {
+    const s=crossingOverlay(),layer=s.production.episodeOverlays[0]!;
+    if(issue==="stale")layer.timelineBasis="old";
+    if(issue==="animated")layer.document.clips[0]!.keyframes.push({frameOffset:5,x:.25,y:0,opacity:1});
+    if(issue==="locked")s.production.takeSelections[0]!.locked=true;
+    const trials=compareWindows(s,{...single,end:60},windowTiming(s,"18"),{},
+      new Map([["c",{contact:"none" as const}]]));
+    expect(trials.find(t=>t.take.id==="c")).toMatchObject({outcome:"preview",applyBlocked:expect.any(String)});
+    expect(trials.some(t=>t.edit)).toBe(false);
+    expect(compareWindows(s,single,windowTiming(s,"18"),{},new Map()).find(t=>t.take.id==="c")?.gap).toBe(60);
+  }
 });

@@ -148,6 +148,53 @@ it("keeps hard audio cues while comparing full takes and clears confirmations on
   }
 });
 
+it("keeps the single-window ranking readable under V2, only unlocking after an explicit disjoint review",async()=>{
+  const snapshot=fixture();
+  snapshot.timeline={...snapshot.timeline,tracks:[{id:"main",kind:"video",clips:[
+    {id:"18",shotId:"18",assetId:"a",takeId:"a",sourceInTick:0,sourceOutTick:150*step,timelineStartTick:0}
+  ]}]};
+  snapshot.production.takeSelections[0]!.takeId="a";
+  const plan=compileTimeline(snapshot.timeline),span=plan.videoSpans[0]!;
+  const layer=snapshot.production.episodeOverlays[0]!;
+  layer.timelineBasis=overlayTimelineBasis(plan);
+  layer.document.clips[0]!.timelineStartTick=120*step;
+  const edit=vi.fn(),holder=document.createElement("div");
+  document.body.append(holder);
+  const root=createRoot(holder);
+  vi.stubGlobal("React",React);
+  vi.stubGlobal("confirm",()=>true);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  try{
+    await React.act(async()=>root.render(React.createElement(EditorWindow,{snapshot,span,frame:119,disabled:false,edit})));
+    const panel=holder.querySelector<HTMLElement>('[data-testid="editor-window"]')!;
+    const choose=(index:number,value:string)=>React.act(async()=>{
+      const field=panel.querySelectorAll("select")[index]!;
+      field.value=value;
+      field.dispatchEvent(new Event("change",{bubbles:true}));
+    });
+    const button=()=>Array.from(panel.querySelectorAll("button")).find(b=>b.textContent==="确认保声换画")!;
+    expect(panel.querySelector('[data-testid="window-readonly"]')!.textContent).toContain("[120, 150)");
+    expect(panel.textContent).toContain("缺 60 帧");
+    await choose(0,"b");await choose(1,"none");
+    expect(panel.textContent).toContain("仅预排");
+    expect(button().disabled).toBe(true);
+    expect(panel.querySelector('input[type="checkbox"]')).toBeNull();
+    await React.act(async()=>panel.querySelectorAll("button")[1]!.click());
+    await choose(0,"b");await choose(1,"none");
+    const boxes=panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    expect(boxes).toHaveLength(2);
+    await React.act(async()=>boxes[0]!.click());
+    expect(button().disabled).toBe(true);
+    await React.act(async()=>boxes[1]!.click());
+    expect(button().disabled).toBe(false);
+    await React.act(async()=>button().click());
+    expect(edit.mock.calls[0]?.[0].windowEdit).toMatchObject({targetEnd:120,preserveStill:{reviewed:true}});
+  }finally{
+    await React.act(async()=>root.unmount());
+    holder.remove();vi.unstubAllGlobals();
+  }
+});
+
 it("rejects discontinuous locks, a different shot, retiming and a cut inside the replacement",()=>{
   const s=fixture(), command=prepareJoinWindow(s,"18","b",0);
   const [a,b]=s.timeline.tracks[0]!.clips;

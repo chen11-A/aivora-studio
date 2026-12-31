@@ -14,7 +14,7 @@ interface Props {
 const signed=(v:number)=>v>0?"+"+v:String(v);
 const formatMs=(frame:number,targetSec:number,step:number)=>
   signed(Math.round((frame*step/TICKS_PER_SECOND-targetSec)*1000))+" ms";
-const labels={fit:"可试剪",pending:"缺标注",excluded:"不可用",conflict:"无解"};
+const labels={fit:"可试剪",preview:"仅预排",pending:"缺标注",excluded:"不可用",conflict:"无解"};
 
 /** Per-revision drafts. Changing the take never carries a source observation
  * across files; changing timing, source or permission clears both approvals. */
@@ -28,7 +28,7 @@ export function WindowComparison({snapshot,range,disabled,submit}:Props) {
   const {mode,start,end,shotOffset}=range;
   const join=mode==="join", length=end-start;
   const step=ticksPerFrame(timeline.frameRate);
-  const layer=join?p.episodeOverlays?.find(o=>o.episodeId===p.activeEpisodeId):undefined;
+  const layer=p.episodeOverlays?.find(o=>o.episodeId===p.activeEpisodeId);
   const sha=(id:string)=>assets.find(a=>a.id===id)?.sha256.slice(0,12);
   const {plan}=timing;
   const required=timingRequired(range,timing);
@@ -38,9 +38,11 @@ export function WindowComparison({snapshot,range,disabled,submit}:Props) {
   const take=active?.take,edit=active?.edit;
   const d:MarkDraft=drafts.get(pick)??{};
   const ordered=trials.filter(t=>t.edit);
-  const best=ordered[0];
+  const previews=trials.filter(t=>t.outcome==="preview");
+  const best=ordered[0]??previews[0];
+  const blocked=trials.find(t=>t.applyBlocked)?.applyBlocked;
   const nearest=trials.find(t=>t.gap);
-  const ready=!!edit&&checked&&(!layer||rebind);
+  const ready=!blocked&&!!edit&&checked&&(!layer||rebind);
   function reset(){check(false);acceptLayer(false);}
   function choose(id:string){select(id);reset();}
   function update(value:MarkDraft){
@@ -67,9 +69,10 @@ export function WindowComparison({snapshot,range,disabled,submit}:Props) {
       value={d[key]??initial??""} onChange={e=>update({[key]:e.target.value})}/></label>;
   }
   const source=active?.source??0;
+  const cut=edit?.cut??active?.previewCut;
   const placed=(at:number)=>{
     const delta=at-source;
-    return delta+shotOffset+start-(edit?.cut&&delta>=edit.cut.at+edit.cut.skip?edit.cut.skip:0);
+    return delta+shotOffset+start-(cut&&delta>=cut.at+cut.skip?cut.skip:0);
   };
   const motion=!!(d.pull||d.held||targets.pacing);
   const attempted=motion||d.contact==="reviewed"||!!(d.first||d.id||d.end);
@@ -102,8 +105,9 @@ export function WindowComparison({snapshot,range,disabled,submit}:Props) {
       平移 {plan?stamp(mark.pull,plan.pull,plan.startSec):mark.pull}，停稳 {plan?stamp(mark.held,plan.held,plan.stopSec):mark.held}。
       仅首个标注帧，未采样区间未知。{mark.note || "本版唯一可核的尝试会预填，仍须复核。"}
     </p>)}
-    <details open={!!pick} data-testid="window-ranking">
-      <summary>跨候选原速试排 · {ordered.length}/{trials.length} 可试剪</summary>
+    {blocked&&<p data-testid="window-readonly" role="status">只读预排，不能应用。{blocked}</p>}
+    <details open={!!pick||!!blocked} data-testid="window-ranking">
+      <summary>跨候选原速试排 · {ordered.length}/{trials.length} 可试剪{previews.length?` · ${previews.length} 条仅预排`:""}</summary>
       {best?<p>优先核对 {sha(best.take.assetId)}。连续取段优先，其次比较须跳过的帧数。同档仍须人工看片。</p>:
        <p>保留原版。{nearest?`已有量化冲突最小相差 ${nearest.gap} 帧，来自 ${sha(nearest.take.assetId)}。`:"未找到已能直接试剪的取段。"}
          缺标注不能判为动作失败。</p>}
@@ -166,6 +170,7 @@ export function WindowComparison({snapshot,range,disabled,submit}:Props) {
               {" "}X {Math.floor(k.x*timeline.width/2)*2}，Y {Math.floor(k.y*timeline.height/2)*2}，
               {Math.floor(c.width*timeline.width/2)*2}×{Math.floor(c.height*timeline.height/2)*2}，不透明度 {Math.round(k.opacity*255)}/255</p>;
           })}
+          {!join&&<p>本次解锁范围与 V2 静图没有重叠，保留它的画幅、位置和时段。</p>}
           <label><input type="checkbox" checked={rebind} onChange={e=>acceptLayer(e.target.checked)}/>
             已核对 V2 的位置和时段，同意原位重新绑定。试剪后还需复看实际遮挡。</label>
         </div>}

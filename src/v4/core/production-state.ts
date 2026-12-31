@@ -5,6 +5,7 @@ import { assertPlannedStageRangeCurrent } from "../stage/planning";
 import { prepareGuidedAdoption,prepareFixedWindowAdoption } from "../production/guided-adoption";
 import { prepareJoinWindow } from "../production/join-window";
 import { assertActionTiming } from "../production/window-timing";
+import { verifySingleWindowOverlay } from "../production/window-overlay";
 import { compileOverlay, overlayTimelineBasis } from "../overlay/domain";
 import { byId } from "../film/validation";
 import { validateSubtitleDocument } from "../subtitles";
@@ -420,11 +421,12 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
             if(command.createTake||command.timeline!==undefined)throw Error("整镜合并只能使用已登记候选，不能另附剪辑。");
             const decision=prepareJoinWindow(content as unknown as ProjectContent<TimelineDocument>,take.shotId,take.id,command.windowEdit!.sourceStart,command.windowEdit);
             if(canonicalJson(decision)!==canonicalJson(command.windowEdit))throw Error("合并依据或 V2 复核已变化，请重新确认。");
-          }else if(overlay)throw Error("当前分集有绑定主画面的叠加轨，请先明确处理叠加依据，不自动改写。");
+          }else if(overlay&&!command.windowEdit)throw Error("当前分集有绑定主画面的叠加轨，请先明确处理叠加依据，不自动改写。");
           if(command.windowEdit){
             const edit=command.windowEdit;
             assertWindowSourceAllowed(content.film.revisionCards,take,content.assets,p.takes);
             if(!join){
+              verifySingleWindowOverlay(content as unknown as ProjectContent<TimelineDocument>,edit);
               const segments=compileTimeline(timeline).videoSpans.filter(s=>(s.shotId??s.clipId)===take.shotId);
               const span=segments.find(s=>s.clipId===edit.clipId);
               if(!span)throw Error("原镜放置已变化。");
@@ -433,11 +435,13 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
             }
           }
           prepared=prepareFixedWindowAdoption(timeline,record?.document,prior,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true,command.windowEdit);
-          if(overlay&&join?.rebindStill){
+          if(overlay&&(join?.rebindStill||command.windowEdit?.preserveStill)){
             const next=compileTimeline(detached(prepared.timeline));
             const before=compileOverlay(overlay.document,compileTimeline(timeline));
             const after=compileOverlay(overlay.document,next);
-            if(canonicalJson(before.clips)!==canonicalJson(after.clips))throw Error("V2 位置或时钟变化，已停止合并。");
+            if(before.width!==after.width||before.height!==after.height||before.totalFrames!==after.totalFrames||
+              canonicalJson(before.frameRate)!==canonicalJson(after.frameRate)||canonicalJson(before.clips)!==canonicalJson(after.clips))
+              throw Error("V2 画幅、位置或时钟变化，已停止换画。");
             overlay.timelineBasis=overlayTimelineBasis(next);
           }
         }else prepared=prepareGuidedAdoption(timeline,record?.document,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);

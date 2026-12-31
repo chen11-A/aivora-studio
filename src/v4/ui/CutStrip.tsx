@@ -3,6 +3,7 @@ import type { Snapshot } from "../app/contracts";
 import { currentDirectorProposal } from "../film";
 import type { RenderPlan } from "../timeline";
 import { acceptsRender } from "./render-identity";
+import { formatTimecode } from "./timecode";
 
 interface Props {
   snapshot: Snapshot;
@@ -112,7 +113,7 @@ export function CutStrip({snapshot, plan, disabled, show}: Props) {
         <img src={sample.url} style={{width:"100%", maxHeight:128, objectFit:"contain"}}
           alt={"第 " + sample.number + " 镜" + sample.label + "帧"}
           onError={() => {if (ticket.current === sample.ticket) setError("本地缩略图读取失败，请重新取帧。");}}/>
-        <span>镜 {sample.number} · {sample.label} · 主帧 {sample.frame}</span>
+        <span>镜 {sample.number} · {sample.label} · {formatTimecode(sample.frame, plan.frameRate)} · 主帧 {sample.frame}（从 0 计）</span>
       </button>)}
     </div>}
   </section>;

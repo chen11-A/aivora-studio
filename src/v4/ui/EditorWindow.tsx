@@ -50,19 +50,18 @@ function SingleWindow({snapshot,span,frame,disabled,edit,shotId,base}:Props & {s
   if(!prior||!proposal||!selected||selected.takeId!==prior.id)return null;
   const current=originalSpan(span);
   const localFrame=frame-span.outputStartFrame;
-  const locked=disabled||selected.locked;
   return <details className="panel" data-testid="editor-window">
     <summary>原速选段 · 保声换画</summary>
     <p className="hint">按项目帧率计数，零起，终点不含。镜内帧相对当前片段，候选帧相对登记入点。只替换解锁区，邻镜、原声音源、配音和字幕时钟保留。可撤销。</p>
     <p>{span.nativeAudio?.gain?`原声沿用 ${assets.find(a=>a.id===current.assetId)?.name??current.assetId}`:"继续沿用当前声音设置"}。更改解锁区间会清空本次试排草稿。</p>
-    <fieldset disabled={locked} className="row wrap">
+    <fieldset disabled={disabled} className="row wrap">
       <label className="field">镜内解锁起帧<input type="number" min={0} step={1} value={start} onChange={e=>setStart(e.target.value)}/></label>
       <label className="field">镜内解锁终点<input type="number" min={1} step={1} value={end} onChange={e=>setEnd(e.target.value)}/></label>
       <button onClick={()=>setStart(String(localFrame))}>从播放头开始</button>
       <button onClick={()=>setEnd(String(localFrame+1))}>含播放头这一帧结束</button>
     </fieldset>
     <WindowComparison key={JSON.stringify([snapshot.project.id,snapshot.revision,span.clipId,start,end])}
-      snapshot={snapshot} range={range} disabled={locked}
+      snapshot={snapshot} range={range} disabled={disabled}
       submit={(takeId,windowEdit)=>edit({type:"adoptShotTake",takeId,fixedWindow:true,windowEdit},"局部换画并保留原声")}/>
   </details>;
 }

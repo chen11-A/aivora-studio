@@ -166,6 +166,17 @@ it("real App reorder keeps the selected placement and offset, arbitrary cross-sc
   const before=await snapshot(),beforePlan=compileTimeline(before.timeline);
   expect(ordered(before)).toEqual(["A","B","C"]);await checkedPcm(before,2,"original");
   const beforeMovie=await exportMovie(before,"original");expect(ids(beforeMovie)).toEqual(Array.from({length:90},(_,i)=>i+1));
+  const jump=buttons("定位预览帧");
+  let tc!: HTMLInputElement;
+  await React.act(async()=>{tc=changeInput("主时间码（非丢帧）","00:00:01:12");tc.focus();});
+  await React.act(async()=>{jump.focus();});
+  await click(jump);
+  focus("B",42,12*tick);
+  expect(ids(latestFramePath)).toEqual([43]);
+  await React.act(async()=>{tc.focus();changeInput("主时间码（非丢帧）","00:00:03:00");});
+  await click(jump);
+  expect(tc.validity.valid).toBe(false);
+  focus("B",42,12*tick);
   const beforeCaption=captionPixels(beforeMovie,72),beforeClear=captionPixels(beforeMovie,12);expect(beforeCaption).toBeGreaterThan(12);expect(beforeClear).toBe(0);
   await seek(72);focus("C",72,12*tick);expect(ids(latestFramePath)).toEqual([73]);const stageBefore=sampleStageFrame(before.stage,beforePlan,72)!;
   await click(buttons("← 前移"));let s=await snapshot();expect(ordered(s)).toEqual(["A","C","B"]);focus("C",42,12*tick);expect(ids(latestFramePath)).toEqual([73]);expect(s.revision).toBe(before.revision+1);history(s);
