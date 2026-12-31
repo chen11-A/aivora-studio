@@ -53,10 +53,24 @@ export function findPlan(input: Input, shot: DirectorShot) {
 export function findReview(input: Input, shot: DirectorShot) {
   return input.stage?.studio?.reviews.find(r => r.key === artKey(input, "shot", shot.id));
 }
+// An exterior/interior pair can be one doorway, but only by explicit link.
+export function doorwaySource(input: Input, shot: DirectorShot) {
+  const shots = currentDirectorProposal(input.film)?.shots ?? [];
+  const prior = shots[shots.findIndex(s => s.id === shot.id) - 1];
+  if (!prior || prior.sceneId === shot.sceneId) return;
+  const local = (id: string) => input.scenes.some(s => s.id === id && s.episodeId === input.production.activeEpisodeId);
+  if (local(prior.sceneId) && local(shot.sceneId) && findPlan(input, prior)?.plan.action === "door") return prior;
+}
+
 export function previousShot(input: Input, shot: DirectorShot, plan: Rehearsal) {
   const shots = currentDirectorProposal(input.film)?.shots ?? [];
   const index = shots.findIndex(s => s.id === shot.id);
   if (index <= 0 || plan.relation === "cross" || plan.relation === "jump") return;
+  if (plan.relation === "threshold") {
+    const prior = doorwaySource(input, shot);
+    if (prior && prior.id === plan.fromShot && plan.action === "door") return prior;
+    return;
+  }
   const previous = plan.relation === "resume" ? shots.slice(0, index).find(s => s.id === plan.fromShot) : shots[index-1];
   return previous?.sceneId === shot.sceneId ? previous : undefined;
 }
@@ -88,6 +102,8 @@ export function applyStudioChange<T>(content: ProjectContent<T>, change: StudioC
         const p = change.plan;
         validateRehearsal(p, shot.durationTick);
         const previous = previousEvidence(input, shot, p);
+        if (p.relation === "threshold" && (!previous || previous.entry?.plan.anchor !== p.anchor))
+          throw Error("跨场反打须绑定同集相邻门镜及同一门框");
         if (!previous && ["match", "reverse", "resume"].includes(p.relation)) throw Error("请指定当前场次内较早的返回镜或改用换场");
         if (p.permitStack && !cut.end?.source.sha256) throw Error("无可核对的原片，不批准运动叠加");
         studio.plans.push({ key, plan: detached(p), durationTick: shot.durationTick, basis: cut.basis, previousBasis: previous?.basis });
@@ -119,6 +135,7 @@ export function endContact(cut: CutState, observations: Observation[]) {
 export function joinIssues(input: Input, shot: DirectorShot, p: Rehearsal, cut: CutState) {
   const issues: string[] = [];
   const prev = previousEvidence(input, shot, p);
+  if (!prev && p.relation === "threshold") issues.push("跨场同门依据缺失，请重新指定本集相邻的门镜。");
   if (!prev && ["match", "reverse", "resume"].includes(p.relation)) issues.push("上镜或插镜返回点不明，请核对同场关系。");
   if (p.executor !== "keep" && cut.end && (p.sourceMotion === "unknown" || p.sourceMotion === "moving" && !p.permitStack))
     issues.push("原片运镜未知或已有运动。请保留原片运动，或确认记录后再单独批准叠加。");
@@ -134,7 +151,18 @@ export function joinIssues(input: Input, shot: DirectorShot, p: Rehearsal, cut: 
   const last = observations.find(o => o.frame === upstream.lastFrame);
   if (p.relation === "match" && prior && (prior.camera !== p.camera || prior.fov !== p.fov))
     issues.push("机位或视角已改，不可继续同机位接图。");
-  if (p.relation === "reverse" && prior && prior.camera === p.camera)
+  if (p.relation === "threshold") {
+    if (!entry || entry.basis !== upstream.basis || !upstream.end || upstream.end.combined ||
+        upstream.end.source.stale || !upstream.end.source.sha256 || upstream.end.source.retime?.kind === "hold")
+      issues.push("前场门镜缺少当前有效的单一出点，请重看原片。");
+    if (cut.firstFrame !== undefined && (upstream.lastFrame === undefined || upstream.lastFrame + 1 !== cut.firstFrame ||
+        cut.at(cut.firstFrame)?.combined)) issues.push("实际剪辑中两侧门镜未直接相接，请检查剪辑顺序或转场。");
+    if (prior && (prior.hand !== p.hand || prior.angleOut !== p.angleIn || prior.crossingOut !== p.crossingIn))
+      issues.push("两侧计划的门角、过槛或用手不一致，请核对前镜计划。");
+    if (last?.phase === "door" && (last.angle !== p.angleIn || last.crossing !== p.crossingIn))
+      issues.push("反打入态与前镜实测出点不一致，不能直接承接。");
+  }
+  if ((p.relation === "reverse" || p.relation === "threshold") && prior && prior.camera === p.camera)
     issues.push("反打仍沿用上镜机位，请先切换观察方向。");
   if (["door", "pull", "release"].includes(p.action) && prior && prior.action !== "still" && prior.anchor !== p.anchor)
     issues.push("实物、门轴或压页身份已变化，需重新建立接续。");

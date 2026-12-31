@@ -150,3 +150,27 @@ it("cannot pool attempts, unknown length, finger drift or a camera push", () => 
   zoom.marks.edgeTop=[.3,.1]; zoom.marks.edgeBottom=[.3,.9];
   expect(contactReport([grip,mark(80,"pull",.37),zoom],149).reason).toContain("位移");
 });
+
+it("links scenes only through an explicit adjacent same-door rehearsal", () => {
+  const second={...b,sceneId:"inside"};
+  const s=structuredClone(project());
+  s.scenes.push({...scene,id:"inside"});
+  s.film.proposals[0]!.shots[1]=second;
+  const door={...initialRehearsal("door",5),anchor:"铜铃门",angleOut:47,crossingOut:0};
+  const link:Rehearsal={...door,relation:"threshold",fromShot:a.id,camera:"back",angleIn:47,
+    angleOut:82,crossingOut:100,ring:"hit"};
+  put(s,a,door);
+  expect(()=>put(s,second,{...link,relation:"reverse"})).toThrow(/场次/);
+  expect(()=>put(s,second,{...link,anchor:"侧门"})).toThrow(/门框/);
+  expect(()=>put(s,second,{...link,fromShot:c.id})).toThrow(/相邻/);
+  put(s,second,link);
+  expect(shotStudio(s,second).issues.join()).toContain("不可核实");
+  see(s,{...emptyObservation(149),anchor:door.anchor,phase:"door",hinge:"left",angle:47,crossing:0,visibility:"clear",bell:"none"});
+  expect(shotStudio(s,second).issues.join()).toContain("已变化");
+  put(s,second,link);
+  expect(shotStudio(s,second).issues).toEqual([]);
+  expect(shotStudio(s,second).continuityMode).toBe("camera-switch");
+  expect(joinIssues(s,second,{...link,angleIn:48},cutState(s,second)).join()).toContain("实测出点");
+  const switched={...s,scenes:s.scenes.map(x=>x.id===scene.id?{...x,episodeId:"other"}:x)};
+  expect(()=>put(switched,second,link)).toThrow(/同集/);
+});

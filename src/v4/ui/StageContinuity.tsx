@@ -4,7 +4,7 @@ import type { DirectorShot } from "../film";
 import { artForShot, isLocked } from "../stage/art";
 import { cutState, projectedEnd } from "../stage/cut-state";
 import { actions, angles, initialRehearsal, localRehearsal, rehearsalState, relations, validateRehearsal, type Action, type Rehearsal } from "../stage/rehearsal";
-import { findPlan, joinIssues, previousShot, shotStudio } from "../stage/studio";
+import { doorwaySource, findPlan, joinIssues, previousShot, shotStudio } from "../stage/studio";
 import { ticksPerFrame, ticksToSeconds, TICKS_PER_SECOND } from "../timeline";
 import { StageFrameReview } from "./StageFrameReview";
 import { ThreePreview } from "./StageView";
@@ -47,6 +47,7 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
     setPreview(false);
   };
   const tick = Math.min(at * step, shot.durationTick - 1);
+  const doorway = draft.action === "door" ? doorwaySource(snapshot, shot) : undefined;
   const previous = previousShot(snapshot, shot, draft);
   const prior = previous && findPlan(snapshot, previous);
   const output = shotStudio(snapshot, shot);
@@ -56,6 +57,8 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
   const actual = projectedEnd(cut, draft, shot.durationTick);
   let invalid = "";
   try { validateRehearsal(draft, shot.durationTick); } catch (err) { invalid = err instanceof Error ? err.message : String(err); }
+  if (draft.relation === "threshold" && (!prior || prior.plan.anchor !== draft.anchor))
+    invalid = "请核对同集相邻门镜，填入相同门框标识。";
   const measured = !invalid && preview && localRehearsal(shot.sceneId, draft, tick, shot.durationTick);
   function number(label: string, key: "fov"|"angleIn"|"angleOut"|"crossingIn"|"crossingOut"|"startSec"|"stopSec"|"distanceCm", max: number) {
     return <label className="field">{label}
@@ -74,8 +77,11 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
       <label className="field">局部动作<select data-testid="stage-action" value={draft.action}
         onChange={e => { selected(initialRehearsal(e.target.value as Action, duration, ticksToSeconds(step))); setAt(0); }}>
         {Object.entries(actions).map(([k,v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-      <label className="field">剪接关系<select value={draft.relation} onChange={e => selected({ relation: e.target.value as Rehearsal["relation"] })}>
-        {Object.entries(relations).map(([k,v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+      <label className="field">剪接关系<select value={draft.relation} onChange={e => selected(e.target.value === "threshold"
+        ? { relation: "threshold", fromShot: doorway?.id ?? "" }
+        : { relation: e.target.value as Rehearsal["relation"], fromShot: "" })}>
+        {Object.entries(relations).filter(([k]) => k !== "threshold" || doorway || draft.relation === k).map(([k,v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+      {draft.relation === "threshold" && <p className="hint">前场门镜 · {doorway?.title ?? "待指定"} · {prior?.plan.anchor ?? "请重核"}。排练可参考前镜计划，实际承接还需核对裁后末帧。</p>}
       <label className="field">观察方向<select value={draft.camera} onChange={e => selected({ camera: e.target.value as Rehearsal["camera"] })}>
         {Object.entries(angles).map(([k,v]) => <option key={k} value={k}>{v}</option>)}</select></label>
       {number("垂直视角（度）", "fov", 110)}
@@ -105,7 +111,7 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
       {number("动作开始（秒）", "startSec", duration)}{number("到位（秒）", "stopSec", duration)}
     </div>
     <div className="row wrap">
-      <button data-testid="stage-reverse" onClick={() => selected({camera: draft.camera === "back" ? "front" : "back", relation: "reverse"})}>反打重投影</button>
+      <button data-testid="stage-reverse" onClick={() => selected({camera: draft.camera === "back" ? "front" : "back", relation: draft.relation === "threshold" ? "threshold" : "reverse"})}>反打重投影</button>
       {prior && <button onClick={() => {
         const p = prior.plan;
         selected({ hand:p.hand, edge:p.edge, anchor:p.anchor, hinge:p.hinge, angleIn:p.angleOut,

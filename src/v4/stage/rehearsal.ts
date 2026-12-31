@@ -6,7 +6,7 @@ export const actions = {
   release: "同页松手", ticket: "滑票与转正", still: "接续停留",
 };
 export const relations = {
-  auto: "沿用分镜", match: "同机顺接", reverse: "反打重投影", insert: "插入特写",
+  auto: "沿用分镜", match: "同机顺接", reverse: "反打重投影", threshold: "跨场同门反打", insert: "插入特写",
   resume: "回到指定镜头", jump: "有意跳时", cross: "换场重建",
 };
 export const angles = { front: "正面", back: "反面", overhead: "俯拍", close: "局部近景" };
@@ -53,6 +53,8 @@ export function validateRehearsal(p: Rehearsal, durationTick: number) {
       !["none", "hit", "tail"].includes(p.ring) || !["unknown", "still", "moving"].includes(p.sourceMotion) ||
       !["keep", "model", "post"].includes(p.executor) || typeof p.permitStack !== "boolean" ||
       ![p.anchor, p.fromShot, p.exception].every(x => typeof x === "string" && x.length <= 300)) throw Error("局部调度参数无效");
+  if (p.relation === "threshold" && (p.action !== "door" || !p.fromShot.trim() || !p.anchor.trim()))
+    throw Error("请明确相邻门镜与同一门框的识别依据");
   const within = (n: number, max: number) => Number.isFinite(n) && n >= 0 && n <= max;
   if (!within(p.startSec, p.stopSec) || !within(p.stopSec, durationTick / TICKS_PER_SECOND) ||
       p.stopSec <= p.startSec) throw Error("动作起止须在本镜时长内，结束晚于开始");

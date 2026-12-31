@@ -57,7 +57,9 @@ export function App() {
   const [animatic, setAnimatic] = useState<AnimaticPreview>();
   const [frame, setFrame] = useState(0);
   const frameRequest = useRef(0);
-
+  const pendingFrames = useRef(0), errorEpoch = useRef(0);
+  const [decoding, setDecoding] = useState(false);
+  function actionFailed(error: unknown) { ++errorEpoch.current; setFailed(true); setStatus(describeError(error)); }
   const [zoom,setZoom]=useState(1);
   useSettingsFocus(settings);
   const snapshot = project?.snapshot;
@@ -198,8 +200,7 @@ export function App() {
       else if(response.kind==="seriesExport")setStatus("分集导出 · 新写 "+response.written+" · 复用 "+response.reused+" · 待审看 "+response.directory);
       else if (response.kind === "cancelled") setStatus("已取消，未执行操作。");
     } catch (error) {
-      setFailed(true);
-      setStatus(describeError(error));
+      actionFailed(error);
       try {
         const refreshed = await window.aivoraV4.request({ kind: "snapshot" });
         if (refreshed.kind === "project") applyProject(refreshed);
@@ -220,6 +221,7 @@ export function App() {
   }
 
   function openOrClose(kind: "open" | "close" | "reopen", description: string) {
+    if (pendingFrames.current) return;
     if (snapshot && (script !== snapshot.project.scriptText || title.trim() !== snapshot.project.title) && !window.confirm("剧本或剧名尚未保存，继续会丢弃未提交的内容。确定继续？")) return;
     void act({ kind }, description);
   }
@@ -229,6 +231,8 @@ export function App() {
     if (!at || !plan?.totalFrames) return;
     const clamped = Math.max(0, Math.min(nextFrame, plan.totalFrames - 1));
     const ticket = ++frameRequest.current;
+    const epoch = errorEpoch.current;
+    if (++pendingFrames.current === 1) setDecoding(true);
     setFrame(clamped);
     setPreview(undefined);
     setFailed(false);
@@ -236,15 +240,16 @@ export function App() {
       const result = await window.aivoraV4.request({ kind: "frame", projectId: at.snapshot.project.id, revision: at.snapshot.revision, frame: clamped });
       if (result.kind !== "frame" || !acceptsFrame(latest.current?.snapshot, result, ticket, frameRequest.current)) return;
       setPreview({ url: result.url, revision: result.revision, frame: result.frame });
+      if (epoch !== errorEpoch.current) return;
       const notes = subtitleNote(result.subtitleNotes);
       if (retainEditStatus) {
         if (notes) setStatus((current) => current + notes);
       } else setStatus(`实际解码帧 ${result.frame + 1} · 修订 ${result.revision}${notes}`);
     } catch (error) {
-      if (ticket !== frameRequest.current) return;
+      if (ticket !== frameRequest.current || epoch !== errorEpoch.current) return;
       setFailed(true);
       setStatus(retainEditStatus ? `镜头顺序已保存，但实际帧预览未完成：${describeError(error)}` : describeError(error));
-    }
+    } finally { if (--pendingFrames.current === 0) setDecoding(false); }
   }
 
   async function render(kind: "preview" | "export" | "handoff", autoplay = false, format: HandoffFormat = "otio") {
@@ -287,8 +292,7 @@ export function App() {
         setStatus(`MP4 已导出 · 修订 ${result.revision}${isCurrent ? "" : "（先前版本）"} · ${ticksToSeconds(result.durationTick).toFixed(2)} 秒：${result.path}${subtitleNote(result.subtitleNotes)}`);
       } else if (result.kind === "cancelled") setStatus("导出已取消。");
     } catch (error) {
-      setFailed(true);
-      setStatus(describeError(error));
+      actionFailed(error);
     } finally {
       renderLock.current = false;
       setRendering("");
@@ -309,8 +313,7 @@ export function App() {
         setStatus(`故事卷预演完成 · 修订 ${result.revision} · ${result.receipt.audio === "temporary-guide-voice" ? "本地临时对白，非成片" : "静音计划，非成片"}`);
       } else if (result.kind === "animatic") setStatus("旧修订的预演已过期，未显示到当前稿。");
     } catch (error) {
-      setFailed(true);
-      setStatus(describeError(error));
+      actionFailed(error);
     } finally {
       renderLock.current = false;
       setRendering("");
@@ -368,9 +371,9 @@ export function App() {
           <WorkspaceActions key={project?.instanceKey??project?.directory} snapshot={snapshot} plan={plan} disabled={!!activity||!!rendering}
             act={act} normalizeAudio={normalizeAudio} zoom={zoom} setZoom={setZoom} shotName={shotName}
             locate={(id,n)=>{setStage(3);setSelectedClip(id);void seek(n);}} />
-          <button disabled={!!activity||!!rendering} onClick={() => openOrClose("open", "打开工程")}><FolderOpen size={14} strokeWidth={1.75} aria-hidden="true" />打开工程</button>
-          <button disabled={!snapshot || !!activity || !!rendering} onClick={() => openOrClose("close", "关闭工程")}><XCircle size={14} strokeWidth={1.75} aria-hidden="true" />关闭工程</button>
-          <button disabled={!!activity || !!rendering} onClick={() => openOrClose("reopen", "恢复工程")}><RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />重新打开</button>
+          <button disabled={decoding || !!activity || !!rendering} onClick={() => openOrClose("open", "打开工程")}><FolderOpen size={14} strokeWidth={1.75} aria-hidden="true" />打开工程</button>
+          <button disabled={decoding || !snapshot || !!activity || !!rendering} onClick={() => openOrClose("close", "关闭工程")}><XCircle size={14} strokeWidth={1.75} aria-hidden="true" />关闭工程</button>
+          <button disabled={decoding || !!activity || !!rendering} onClick={() => openOrClose("reopen", "恢复工程")}><RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />重新打开</button>
           <span className="separator" />
           <button disabled={!snapshot?.canUndo || !!activity} onClick={() => edit({ type: "undo" }, "撤销")} aria-label="撤销"><Undo2 size={14} strokeWidth={1.75} aria-hidden="true" />撤销</button>
           <button disabled={!snapshot?.canRedo || !!activity} onClick={() => edit({ type: "redo" }, "重做")} aria-label="重做"><Redo2 size={14} strokeWidth={1.75} aria-hidden="true" />重做</button>
@@ -487,7 +490,7 @@ export function App() {
       <footer className="statusbar">
         <span className={failed ? "status error" : "status"} role="status">
           {failed ? <AlertCircle size={13} strokeWidth={1.75} aria-hidden="true" /> : <CheckCircle2 size={13} strokeWidth={1.75} aria-hidden="true" />}
-          {activity || rendering || status}
+          {activity || rendering || (decoding && !failed ? "正在解码预览帧，请稍候再切换工程…" : status)}
         </span>
         <span>{snapshot ? `修订 ${snapshot.revision} · ${shotCount} 镜 · ${videoClips.length} 已采用 · ${totalTime}` : "v4 独立 SQLite WAL 工程"}</span>
       </footer>
