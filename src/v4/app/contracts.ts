@@ -106,6 +106,7 @@ export type RevisionEdit =
   | { type: "undo" }
   | { type: "redo" };
 export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | GroupCutRequest | ReleaseGroupCuts | SpeechAuditionRequest | ReleaseSpeechAudition | ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest | ComfyDesktopRequest
+  | {kind:"importConnection";origin:import("./import-connection").ImportOrigin}
   | {kind:"inspectComfy";origin:string}
   | { kind: "cloudDirector"; projectId: string; revision: number; targetSeconds?: number; maximumShotSeconds?: number }
   | { kind: "cloudImage"; projectId: string; revision: number; entityId: string; role: string; variantId?: string; visualDirection: string }

@@ -20,6 +20,7 @@ export function hasProviderTaskAdapter(provider: unknown, task: unknown): boolea
   return false;
 }
 export type AccountView = {
+  videoOnly?: boolean;
   scope: ProviderAccountScope;
   label: string;
   models: readonly ProviderModelListing[];
@@ -36,7 +37,7 @@ export type AccountView = {
 export type RouteView = { task: ModelTask; accountId: string; credentialRevision: string; modelId: string };
 export function listedRouteChoices(accounts: readonly AccountView[], task: ModelTask, now = Date.now()) {
   return accounts
-    .filter(account => hasProviderTaskAdapter(account.scope.provider, task))
+    .filter(account => (!account.videoOnly || task === "video") && hasProviderTaskAdapter(account.scope.provider, task))
     .flatMap(account =>
       account.models
         .filter(model => model.status === "listed-only" && !isRetiredModelListing(model, now))
@@ -47,6 +48,7 @@ export function listedRouteChoices(accounts: readonly AccountView[], task: Model
 export function routeDraftReason(accounts: readonly AccountView[], route: RouteView, now = Date.now()): string | null {
   const account = accounts.find(entry => entry.scope.accountId === route.accountId);
   if (!account) return "原账户不存在";
+  if (account.videoOnly && route.task !== "video") return "原连接仅允许视频生成";
   if (!hasProviderTaskAdapter(account.scope.provider, route.task)) return "此供应商尚无该任务适配器";
   if (account.scope.credentialRevision !== route.credentialRevision) return "账户修订已变化";
   const listed = account.models.find(model => model.status === "listed-only" && model.id === route.modelId);

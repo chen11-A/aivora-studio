@@ -17,6 +17,7 @@ import { copyContinuityPreview } from "./continuity-preview";
 import { finishLocalShutdown } from "./local-shutdown";
 import { bundledSubtitleFontPath } from "./linux-fontconfig";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { importSettingsDialog } from "./import-settings-dialog";
 import { userInfo } from "node:os";
 import { createRequire } from "node:module";
 import { join, isAbsolute, basename } from "node:path";
@@ -257,6 +258,9 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
         const result = await inspectComfy(instance, { currentInstance: () => instance, timeoutMs: 8000 });
         return { kind: "comfyDoctor", origin: instance.origin, version: result.version, devices: result.devices, nodeCount: Object.keys(result.objectInfo).length, status: "metadata-only" };
       }
+      case "importConnection":
+        operatorMain.invalidate(); pendingBatchReview=undefined; vision.invalidate();
+        return {kind:"providerSettings",settings:await importSettingsDialog(win,providers,request.origin,usingTestProfile)};
       case "providerSettings": case "saveProviderAccount": case "setAccountFundingPolicy": case "setRuntimePolicy": case "discoverProviderModels": case "chooseProviderRoute": case "clearProviderRoute": case "removeProviderAccount":
         if (request.kind !== "providerSettings") vision.invalidate();
         pendingBatchReview = undefined;

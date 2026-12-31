@@ -1,4 +1,5 @@
 import { canonicalJson } from "../core/json";
+import { projectHeaders } from "./project-header";
 import { z } from "zod";
 import type { ProviderName } from "./contracts";
 import { bounded, transportOnce, type NetworkDependencies } from "./http";
@@ -98,7 +99,7 @@ export async function discoverModels(
           ? { Authorization: `Bearer ${credential}` }
           : {
               Authorization: `Bearer ${credential}`,
-              "OpenAI-Project": account.remoteProjectId,
+              ...projectHeaders(account.remoteProjectId, credential, account.organizationId),
               ...(account.organizationId ? { "OpenAI-Organization": account.organizationId } : {}),
             };
       const response = await transportOnce(deps, signal, url.toString(), headers, "GET");

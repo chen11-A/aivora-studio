@@ -180,6 +180,7 @@ export class ProviderSettingsStore {
       return {
         scope: acc.scope,
         label: acc.label,
+        ...(acc.videoOnly ? {videoOnly:true} : {}),
         models: acc.models,
         ...(proof ? { fundingVerifiedUntil: proof.expiresAt } : {}),
         ...(acc.checkedAt !== undefined ? { checkedAt: acc.checkedAt } : {}),
@@ -357,7 +358,7 @@ export class ProviderSettingsStore {
       if (!isModelTask(request.task) || !hasProviderTaskAdapter(account.scope.provider, request.task)) {
         throw new Error("此供应商尚无该任务适配器。");
       }
-      const viewAcc: AccountView = { scope: account.scope, label: account.label, models: account.models };
+      const viewAcc: AccountView = { scope: account.scope, label: account.label, models: account.models, videoOnly: account.videoOnly };
       if (!listedRouteChoices([viewAcc], request.task).some((choice) => choice.model.id === request.modelId)) {
         throw new Error("请先发现此账户的官方模型列表（已过滤停用/退役型号）。");
       }

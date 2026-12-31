@@ -1,4 +1,5 @@
 import {fixedOperatorModel} from "./operator-promo";
+import {projectHeaders} from "./project-header";
 import { canonicalJson } from "../core/json";
 import { z } from "zod";
 import { capabilityReason, digest, fundingReason, requestId, sameTarget, type ModelCapability, type PreparedRequest, type Target } from "./contracts";
@@ -123,7 +124,7 @@ async function execute<T>(
       if(operator&&(!current()||fundingReason(request,deps.approval,proof,now())||signal.aborted))
         throw Error("独立操作员授权在账本保留后已失效，未派发，禁止自动重试。");
       const response=await transportOnce(deps,signal,`https://api.openai.com/v1/${endpoint}`,{
-        Authorization:`Bearer ${secret}`,"OpenAI-Project":request.scope.remoteProjectId,"Content-Type":"application/json",
+        Authorization:`Bearer ${secret}`,...projectHeaders(request.scope.remoteProjectId,secret,request.scope.organizationId),"Content-Type":"application/json",
         ...(request.scope.organizationId?{"OpenAI-Organization":request.scope.organizationId}:{}),
       },"POST",request.body);
       responseId=response.headers.get("x-request-id");

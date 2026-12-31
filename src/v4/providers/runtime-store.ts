@@ -12,6 +12,7 @@ export type FundingTier = "tier1_zero_paid" | "tier2_isolated_grant" | "tier3_un
 export type AutonomyTier = "collaborative" | "cautious" | "managed";
 export type RuntimeTask = "director" | "image" | "video" | "voice" | "speech-alignment" | "vision";
 export interface StoredProviderAccount {
+  readonly videoOnly?: boolean;
   readonly scope: ProviderAccountScope; readonly label: string; readonly baseUrl?: string;
   readonly fundingTier: FundingTier; readonly grantCeilingMicrosUsd: number; readonly keyCipher: string;
   readonly models: readonly ProviderModelListing[]; readonly checkedAt?: number;
@@ -105,11 +106,15 @@ export class RuntimeStore {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS unclaimed_receipts_project ON unclaimed_receipts(project_id, claimed_at);
     `);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.db.prepare("SELECT name FROM pragma_table_info('provider_accounts') WHERE name='video_only'").get())
+        this.db.exec("ALTER TABLE provider_accounts ADD COLUMN video_only INTEGER NOT NULL DEFAULT 0 CHECK(video_only IN (0,1))");
+      this.db.exec("COMMIT");
+    } catch (e) { this.db.exec("ROLLBACK"); throw e; }
     this.ledger = new DispatchLedger(this.db);
   }
-  close(): void {
-    this.db.close();
-  }
+  close(): void { this.db.close(); }
   getPolicy(): RuntimePolicySettings {
     const row = this.db.prepare("SELECT grant_only_mode, autonomy_tier, pause_new_dispatches FROM runtime_settings WHERE singleton = 1")
       .get() as { grant_only_mode: number; autonomy_tier: AutonomyTier; pause_new_dispatches: number };
@@ -152,6 +157,7 @@ export class RuntimeStore {
         remoteProjectId: String(row.remote_project_id),
       },
       label: String(row.label),
+      ...(row.video_only === 1 ? {videoOnly:true} : {}),
       ...(row.base_url ? { baseUrl: String(row.base_url) } : {}),
       fundingTier: row.funding_tier as FundingTier,
       grantCeilingMicrosUsd: Number(row.grant_ceiling_micros_usd),
@@ -167,8 +173,8 @@ export class RuntimeStore {
     this.db.prepare(`
       INSERT OR REPLACE INTO provider_accounts
         (account_id, provider, label, credential_revision, billing_scope, remote_project_id, base_url,
-         funding_tier, grant_ceiling_micros_usd, key_cipher, models_json, checked_at, cooldown_until_ms, last_rate_limit_reason)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         funding_tier, grant_ceiling_micros_usd, key_cipher, models_json, checked_at, cooldown_until_ms, last_rate_limit_reason, video_only)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       account.scope.accountId,
       account.scope.provider,
@@ -183,8 +189,17 @@ export class RuntimeStore {
       JSON.stringify(account.models),
       account.checkedAt ?? null,
       account.cooldownUntilMs ?? 0,
-      account.lastRateLimitReason ?? null,
+      account.lastRateLimitReason ?? null, account.videoOnly ? 1 : 0,
     );
+  }
+  importIfMissing(account: StoredProviderAccount) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.db.prepare("SELECT 1 FROM provider_accounts WHERE provider=? OR account_id=?").get(account.scope.provider, account.scope.accountId))
+        throw Error("v4 已有此服务商连接。未覆盖、未添加重复连接。");
+      this.saveAccount(account);
+      this.db.exec("COMMIT");
+    } catch (e) { this.db.exec("ROLLBACK"); throw e; }
   }
   updateAccountModels(account: ProviderAccountScope, models: readonly ProviderModelListing[], checkedAt: number): void {
     this.settingsEpoch++;
@@ -250,6 +265,7 @@ export class RuntimeStore {
     }));
   }
   setRoute(route: StoredProviderRoute): void {
+    if (route.task !== "video" && this.findAccount(route.accountId)?.videoOnly) throw Error("此连接仅允许视频生成。");
     this.settingsEpoch++;
     this.db.prepare("INSERT OR REPLACE INTO provider_routes (task, account_id, credential_revision, model_id) VALUES (?, ?, ?, ?)")
       .run(route.task, route.accountId, route.credentialRevision, route.modelId);
@@ -303,6 +319,7 @@ export class RuntimeStore {
     if (!account || account.scope.credentialRevision !== request.scope.credentialRevision) {
       throw new Error("供应商账户不存在或密钥修订已变化，禁止派发。");
     }
+    if (account.videoOnly && runtimeTask !== "video") throw Error("此连接仅允许视频生成。");
     if (account.scope.provider !== (request.scope.provider ?? "google") ||
         account.scope.billingScope !== request.scope.billingScope ||
         account.scope.remoteProjectId !== request.scope.remoteProjectId) {
