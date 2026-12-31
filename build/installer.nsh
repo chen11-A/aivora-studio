@@ -96,6 +96,8 @@
       StrCmp $3 "resources\RELEASE.json" owned
       StrCmp $3 "resources\MEDIA-NOTICE.txt" owned
       StrCmp $3 "resources\mcp\entry.cjs" owned
+      StrCmp $3 "resources\speech\qwen-local.py" owned
+      StrCmp $3 "resources\speech\README.md" owned
       StrCmp $3 "resources\fonts\NotoSansCJK-Regular.ttc" owned
       StrCmp $3 "resources\fonts\OFL-1.1-LICENSE.txt" owned
       StrCmp $3 "resources\media\ffmpeg.exe" owned
@@ -170,6 +172,10 @@
       StrCmp $3 "locales" descend
       StrCmp $3 "resources" descend
       StrCmp $3 "resources\mcp" descend
+      ${If} $AivoraMode == "legacy"
+        StrCmp $3 "resources\speech" unsafe
+      ${EndIf}
+      StrCmp $3 "resources\speech" descend
       StrCmp $3 "resources\fonts" descend
       StrCmp $3 "resources\media" descend
       StrCmp $3 "resources\audio" descend
