@@ -1,3 +1,5 @@
+import { reviewCloud } from "./cloud-review";
+import { prepareBatchReview } from "../production/batch-review";
 import { join } from "node:path";
 import type { MediaTools } from "../media";
 import type { EvidenceApproval } from "../observations";
@@ -7,7 +9,7 @@ import { dispatchCloudDirectorProposal, dispatchCloudReferenceImage } from "./cl
 import {
   dispatchCloudShotVideo,
   dispatchCloudVideoBatch,
-  inspectBatchDispatchEligibility,
+
 } from "./cloud-video-gateway";
 import { dispatchCloudVisionObservation } from "./cloud-vision-gateway";
 import type { BatchReview, DesktopRequest, Snapshot, WorkerRequest, WorkerResponse } from "./contracts";
@@ -75,6 +77,7 @@ export async function executeMainCloudRequest(
   host: MainCloudHost,
 ): Promise<WorkerResponse> {
   const ctx = {
+    assertCurrent: async () => { await currentProjectSnapshot(host.send,request.projectId,request.revision); },
     runtimeStore: host.runtimeStore,
     providerSettings: host.providers,
     stagingRoot: host.stagingRoot,
@@ -178,10 +181,13 @@ export async function executeMainCloudRequest(
       return current;
     }
     case "prepareBatch": {
-      const base = await host.send(request);
-      if (base.kind !== "batchReview") return base;
+      host.setPendingBatch(undefined);
       const current = await currentProjectSnapshot(host.send, request.projectId, request.revision);
-      const enriched = inspectBatchDispatchEligibility(ctx, current.snapshot, base.review);
+      const base = prepareBatchReview(current.snapshot,request.shotIds);
+      const enriched = await reviewCloud(ctx,current.snapshot,base,
+        id=>resolveSnapshotAsset(current.directory,current.snapshot,id),host.mediaTools())
+        .catch((error:unknown)=>({...base,canDispatch:false,reason:error instanceof Error?error.message:"无法核验"}));
+      await ctx.assertCurrent();
       host.setPendingBatch(enriched);
       return { kind: "batchReview", review: enriched };
     }
@@ -192,17 +198,26 @@ export async function executeMainCloudRequest(
         throw new Error(review?.reason ? `${review.reason}（禁止派发）` : "赠金-only 资金与模型能力未验证，禁止派发；未创建远程任务。");
       }
       host.setPendingBatch(undefined);
+      if (!review.nonce || !review.expiresAt || Date.now()>=review.expiresAt ||
+          (review.sampleDigest && request.sampleDigest !== review.sampleDigest)) throw Error("批准已过期或尚未认可同段样片。");
+      const fresh = await reviewCloud(ctx,current.snapshot,prepareBatchReview(current.snapshot,review.jobs.map(j=>j.shotId)),
+        id=>resolveSnapshotAsset(current.directory,current.snapshot,id),host.mediaTools(),review.nonce,review.expiresAt);
+      if (!fresh.canDispatch || fresh.digest!==review.digest) throw Error("批次依据或实际请求已变化，请重新核对。");
+      if (fresh.paid && (!Number.isSafeInteger(request.paidLimitMicrosUsd) ||
+          request.paidLimitMicrosUsd! < fresh.estimatedCeilingMicrosUsd!)) throw Error("缺本笔实付上限或报价超限。");
       const ctrl = new AbortController();
       host.setActiveController(ctrl);
       try {
-        await dispatchCloudVideoBatch(
+        const results = await dispatchCloudVideoBatch(
           ctx,
           current.snapshot,
           (id) => resolveSnapshotAsset(current.directory, current.snapshot, id),
           host.mediaTools(),
           review.jobs.map((j) => j.shotId),
-          { signal: ctrl.signal },
+          { signal: ctrl.signal, review: fresh },
         );
+        const failure=results.find(r=>r.status==="failed");
+        if(failure) throw Error(failure.error ?? "批次部分失败，请核对账本，未自动重发。");
         const latest = await host.send({ kind: "snapshot" });
         return latest.kind === "project" ? latest : current;
       } finally {

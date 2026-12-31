@@ -1,4 +1,4 @@
-import { isRetimed, mapSourceRangeToPresentation, requireTick, ticksPerFrame, TICKS_PER_SECOND, TICKS_PER_AUDIO_SAMPLE,
+import { isRetimed, originalSpan, mapSourceRangeToPresentation, requireTick, ticksPerFrame, TICKS_PER_SECOND, TICKS_PER_AUDIO_SAMPLE,
   type RenderPlan, type TimelineTrack } from "../timeline";
 import type { SubtitleCue, SubtitleDocument, SubtitleIssue, SubtitleLine, SubtitlePlan, SubtitleVariant } from "./types";
 
@@ -67,7 +67,8 @@ export function setSubtitleVariant(doc: SubtitleDocument, lineId: string, varian
 
 function mapLine(line: SubtitleLine, variant: SubtitleVariant, plan: RenderPlan): SubtitleCue[] {
   const segments: SubtitleCue[] = [];
-  for (const span of plan.videoSpans) {
+  for (const picture of plan.videoSpans) {
+    const span=originalSpan(picture);
     if ((span.originClipId ?? span.clipId) !== line.originClipId ||
         (span.shotId ?? span.clipId) !== line.shotId ||
         span.assetId !== line.videoAssetId || (line.takeId !== undefined && span.takeId !== line.takeId)) continue;
@@ -100,7 +101,8 @@ function readability(cue: SubtitleCue, plan: RenderPlan): SubtitleIssue[] {
 export function subtitleTimelineBasis(plan: RenderPlan): string {
   return JSON.stringify([plan.width, plan.height, plan.frameRate.num, plan.frameRate.den, plan.totalTicks,
     plan.videoSpans.map((span) => [span.clipId, span.originClipId ?? span.clipId, span.shotId ?? span.clipId,
-      span.takeId ?? null, span.assetId, span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick, span.retime ?? null, span.transitionIn ?? null])]);
+      span.takeId ?? null, span.assetId, span.sourceInTick, span.sourceOutTick, span.timelineStartTick, span.timelineEndTick, span.retime ?? null, span.transitionIn ?? null,
+      ...(span.lockedSource?[span.lockedSource]:[])])]);
 }
 
 export function compileSubtitles(doc: SubtitleDocument, plan: RenderPlan): SubtitlePlan {

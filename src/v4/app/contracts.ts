@@ -50,6 +50,8 @@ export type RevisionEdit =
   | { type: "addAssetCandidate"; entityId: string; assetId: string; variantId?: string; role?: ReferenceRole | string }
   | { type: "adoptAssetCandidate"; candidateId: string }
   | { type: "addDirectorRevisionCard"; card: import("../film").DirectorRevisionCard }
+  | import("../stage/studio").StudioCommand
+  | { type: "directorDecision"; decision: import("../film/types").DirectorDecision }
   | { type: "setSceneStage"; stage: SceneStage; bindings?: StageBinding[]; planReviewed?: true }
   | { type: "setStageBinding"; binding: StageBinding }
   | { type: "split"; clipId: string; atFrame: number }
@@ -68,7 +70,7 @@ export type RevisionEdit =
   | { type:"selectEpisode";episodeId:string }
   | { type:"addShotTake";shotId:string;assetId:string }
   | { type:"registerShotGroup";assetId:string;rows:ShotGroupRow[];manualReviewed:true;boundarySource?:"manual"|"auto-detected-reviewed" }
-  | { type:"adoptShotTake";takeId:string;subtitleReanchorReviewed?:true;fixedWindow?:true }
+  | { type:"adoptShotTake";takeId:string;subtitleReanchorReviewed?:true;fixedWindow?:true;windowEdit?:import("../timeline").WindowEdit }
   | { type:"setShotLock";shotId:string;locked:boolean }
   | {type:"setEpisodeOverlay";episodeId:string;document:OverlayDocument;timelineBasis:string}
   | {type:"setVideoTransition";rightClipId:string;transition?:VideoTransitionEdit}
@@ -90,6 +92,8 @@ export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | Group
   | { kind: "cloudSpeechAlign"; projectId: string; revision: number; lineId: string; language: string; audioClipId: string; diarization?: boolean }
   | { kind: "cloudVision"; projectId: string; revision: number; observationId: string; frameIds?: string[]; useContactSheet?: boolean }
   | { kind: "new"; title: string; fixture: boolean; size?: "1080" | "360"; aspectRatio?: "16:9" | "9:16" }
+  | {kind:"backupProject";projectId:string;revision:number}|{kind:"restoreProject"}
+  | {kind:"exportSeries";projectId:string;revision:number;episodeIds:string[];normalizeAudio?:boolean}
   | { kind: "open" }
   | { kind: "close" }
   | { kind: "reopen" }
@@ -103,18 +107,20 @@ export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | Group
   | { kind: "preview"; projectId: string; revision: number; normalizeAudio?:boolean }
   | { kind: "export"; projectId: string; revision: number; normalizeAudio?:boolean }
   | { kind:"subtitleExport";projectId:string;revision:number }
-  | { kind: "handoff"; projectId: string; revision: number; format?: HandoffFormat }
+  | { kind: "handoff"; projectId: string; revision: number; format?: HandoffFormat;normalizeAudio?:boolean }
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
-  | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
+  | {kind:"authorizeBatch";projectId:string;revision:number;digest:string;paidLimitMicrosUsd?:number;sampleDigest?:string}
   | { kind: "cancelRender" };
 
 export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "audio">;
 
 export type DesktopResponse = (GroupSemanticResult&{url:string}) | (GroupCutResult&{url?:string}) | ExtraDesktopResponse | ComfyWorkerData | (SpeechAuditionResult&{url:string})
+  | {kind:"projectCopy";directory:string;projectId:string;revision:number}
+  | {kind:"seriesExport";directory:string;written:number;reused:number}
   | {kind:"providerSettings";settings:ProviderSettingsView}
   | {kind:"mediaDoctor";result:MediaDoctorResult}
   | {kind:"comfyDoctor";origin:string;version:string;devices:readonly {name:string;type:string;vramTotal:number|null;vramFree:number|null}[];nodeCount:number;status:"metadata-only"}
-  | { kind: "project"; directory: string; snapshot: Snapshot;lastProjectWarning?:string }
+  | { kind: "project"; directory: string; snapshot: Snapshot;instanceKey?:string;lastProjectWarning?:string }
   | { kind: "closed" }
   | { kind: "cancelled" }
   | { kind: "reference"; projectId: string; revision: number; assetId: string; url: string }
@@ -140,15 +146,16 @@ export type WorkerRequest = (GroupSemanticRequest&{outputPath:string;modelDirect
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number; outputPath: string }
   | { kind: "preview"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
-  | { kind: "export"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
+  | { kind: "export"; projectId: string; revision: number; episodeId?:string; validateOnly?:boolean; outputPath: string;normalizeAudio?:boolean }
   | {kind:"subtitleExport";projectId:string;revision:number;outputPath:string}
-  | { kind: "handoff"; projectId: string; revision: number; outputPath: string; format?: HandoffFormat }
+  | { kind: "handoff"; projectId: string; revision: number; outputPath: string; format?: HandoffFormat;normalizeAudio?:boolean }
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
-  | {kind:"authorizeBatch";projectId:string;revision:number;digest:string}
+  | {kind:"authorizeBatch";projectId:string;revision:number;digest:string;paidLimitMicrosUsd?:number;sampleDigest?:string}
   | { kind: "ingestReceipts"; projectId: string; receipts: import("../providers").UnclaimedReceipt[] }
   | { kind: "cancelRender" };
 
 export type WorkerResponse = (GroupSemanticResult&{path:string}) | (GroupCutResult&{path?:string}) | ExtraWorkerResponse | ComfyWorkerData | (SpeechAuditionResult&{path:string})
+  | {kind:"seriesValidated"}
   | { kind: "project"; directory: string; snapshot: Snapshot }
   | { kind: "externalUnchanged" }
   | { kind: "observationSession"; directory: string; manifest: import("../observations").ObservationManifest; existing: import("../core/observation-state").StoredObservation[] }

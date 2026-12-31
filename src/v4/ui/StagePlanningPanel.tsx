@@ -5,6 +5,7 @@ import {currentDirectorProposal} from "../film";
 import {ticksToSeconds} from "../timeline";
 import type {SceneStage,Vec3} from "../stage";
 import {assertCurrentStagePlan,createStageProposal,samplePlannedStage,setPlannedCameraPose,setPlannedObjectPose,stagePlanningContext,suggestBlocking,type BlockingAction} from "../stage/planning";
+import {StageContinuity} from "./StageContinuity";
 import {ThreePreview} from "./StageView";
 
 type Props={snapshot:Snapshot;busy:boolean;edit(command:RevisionEdit,description:string):void};
@@ -18,6 +19,7 @@ export function StagePlanningPanel({snapshot,busy,edit}:Props){
  return <details className="panel" data-testid="stage-planning-panel"><summary>场次 3D 调度（计划预演）</summary>
   <p className="hint">使用当前已采用镜头计划的帧钟和同场次身份，不必先有视频。站位、房间代理边界和机位焦点只是可编辑建议，不代表原文已拍摄或真实回片。</p>
   {scenes.length>1&&<label className="field">场次<select aria-label="调度场次" value={scene.id} onChange={e=>setSceneChoice(e.target.value)}>{scenes.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label>}
+  <StageContinuity key={scene.id + proposal.id} {...{snapshot,busy,edit}} shots={proposal.shots.filter(s=>s.sceneId===scene.id)}/>
   <ScenePlan key={scene.id} {...{snapshot,busy,edit}} sceneId={scene.id}/>
  </details>;
 }
@@ -82,7 +84,7 @@ function ScenePlan({snapshot,busy,edit,sceneId}:Props&{sceneId:string}){
       const next=context.cues.find(c=>c.beatId===e.target.value)!;setCueId(next.beatId);setFrame(next.startTick/context.frameTick);setObjectId("");setTargetId("");
     }}>{context.cues.map(c=><option key={c.beatId} value={c.beatId}>{ticksToSeconds(c.startTick).toFixed(2)}s {c.text}</option>)}</select></label>
     <div className="stage-view" data-testid="planned-stage-sample" data-frame={sample.frame} data-performance-tick={sample.performanceTick} data-shot-id={sample.shotId} data-camera-id={sample.camera.id}>
-      <ThreePreview sample={sample}/><div className="stage-overlay">计划预演 · 非实际回片<br/>场次计划帧 {sample.frame} / {maxFrame+1} · {sample.camera.name}</div>
+      <ThreePreview sample={sample} aspect={snapshot.timeline.width/snapshot.timeline.height}/><div className="stage-overlay">计划预演 · 非实际回片<br/>场次计划帧 {sample.frame} / {maxFrame+1} · {sample.camera.name}</div>
     </div>
     <label className="field">场次计划帧<input aria-label="调度计划帧" type="number" step="1" min="0" max={maxFrame} value={at} onChange={e=>{const f=Number(e.target.value);if(Number.isSafeInteger(f))setFrame(f);}}/></label>
     {!!cue&&<p className="hint">{cue.text} · {ticksToSeconds(cue.startTick).toFixed(3)}–{ticksToSeconds(cue.endTick).toFixed(3)}s · {cue.kind==="action"?"动作轨迹待确认":"对白身份已确认，焦点为机位建议"}。代理白线表示对象朝向，不是眼睛或口型。</p>}

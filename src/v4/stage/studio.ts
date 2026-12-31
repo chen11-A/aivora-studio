@@ -1,0 +1,190 @@
+import { canonicalJson, detached } from "../core/json";
+import type { ProjectContent } from "../core/types";
+import { currentDirectorProposal, type DirectorShot } from "../film";
+import { artForShot, artKey, isLocked, previewArt, validateArt, type ArtChange, type ArtState, type Input } from "./art";
+import { contactReport, validateObservation, type Observation } from "./contact";
+import { cutState, projectedEnd, type CutState } from "./cut-state";
+import { validateRehearsal, type Rehearsal } from "./rehearsal";
+
+export interface RehearsalEntry {
+  key: string;
+  durationTick: number;
+  plan: Rehearsal;
+  basis: string;
+  previousBasis?: string;
+}
+export interface ReviewEntry { key: string; basis: string; observations: Observation[] }
+export interface StudioState extends ArtState {
+  plans: RehearsalEntry[];
+  reviews: ReviewEntry[];
+}
+export type StudioChange = ArtChange |
+  { kind: "plan"; shotId: string; plan: Rehearsal | null; basis: string } |
+  { kind: "observe"; shotId: string; observation: Observation; basis: string };
+export type StudioCommand = { type: "editStudio"; change: StudioChange };
+
+export function validateStudio(studio?: StudioState) {
+  if (studio === undefined) return;
+  validateArt(studio);
+  if (!Array.isArray(studio.plans) || !Array.isArray(studio.reviews)) throw Error("本地调度记录有误");
+  const seen = new Set<string>();
+  for (const p of studio.plans) {
+    if (!p.key || typeof p.basis !== "string" || !p.basis || seen.has(p.key) || !Number.isSafeInteger(p.durationTick))
+      throw Error("镜头排练记录重复或缺失");
+    seen.add(p.key);
+    validateRehearsal(p.plan, p.durationTick);
+  }
+  seen.clear();
+  for (const review of studio.reviews) {
+    if (!review.key || !review.basis || !Array.isArray(review.observations) || seen.has(review.key)) throw Error("实帧观察记录有误");
+    const frames = new Set<number>();
+    for (const o of review.observations) {
+      validateObservation(o);
+      if (frames.has(o.frame)) throw Error("同一主帧只能有一条当前标注");
+      frames.add(o.frame);
+    }
+    seen.add(review.key);
+  }
+}
+
+export function findPlan(input: Input, shot: DirectorShot) {
+  return input.stage?.studio?.plans.find(p => p.key === artKey(input, "shot", shot.id));
+}
+export function findReview(input: Input, shot: DirectorShot) {
+  return input.stage?.studio?.reviews.find(r => r.key === artKey(input, "shot", shot.id));
+}
+export function previousShot(input: Input, shot: DirectorShot, plan: Rehearsal) {
+  const shots = currentDirectorProposal(input.film)?.shots ?? [];
+  const index = shots.findIndex(s => s.id === shot.id);
+  if (index <= 0 || plan.relation === "cross" || plan.relation === "jump") return;
+  const previous = plan.relation === "resume" ? shots.slice(0, index).find(s => s.id === plan.fromShot) : shots[index-1];
+  return previous?.sceneId === shot.sceneId ? previous : undefined;
+}
+function previousEvidence(input: Input, shot: DirectorShot, plan: Rehearsal) {
+  const prior = previousShot(input, shot, plan);
+  if (!prior) return;
+  const cut = cutState(input, prior);
+  const review = findReview(input, prior);
+  const entry = findPlan(input, prior);
+  const observations = review?.basis === cut.basis ? review.observations : [];
+  return { prior, cut, entry, observations, basis: canonicalJson({ id: prior.id, cut: cut.basis, plan: entry?.plan, observations }) };
+}
+export function applyStudioChange<T>(content: ProjectContent<T>, change: StudioChange): void {
+  const input = content as unknown as Input;
+  const studio: StudioState = detached(content.stage.studio ?? { layers: [], frozen: [], plans: [], reviews: [] });
+  if (change.kind === "art" || change.kind === "freeze") {
+    Object.assign(studio, previewArt(input, change).art);
+  } else if (change.kind === "plan" || change.kind === "observe") {
+    const shot = currentDirectorProposal(content.film)?.shots.find(s => s.id === change.shotId);
+    if (!shot || !content.scenes.some(s => s.id === shot.sceneId && s.episodeId === content.production.activeEpisodeId))
+      throw Error("镜头不属于当前分集或导演计划");
+    const key = artKey(input, "shot", shot.id);
+    const cut = cutState(input, shot);
+    if (change.basis !== cut.basis) throw Error("画幅、素材、机位或裁窗已变化，请重新查看");
+    if (change.kind === "plan") {
+      if (isLocked(input, shot.id)) throw Error("请先解除镜头锁");
+      studio.plans = studio.plans.filter(item => item.key !== key);
+      if (change.plan) {
+        const p = change.plan;
+        validateRehearsal(p, shot.durationTick);
+        const previous = previousEvidence(input, shot, p);
+        if (!previous && ["match", "reverse", "resume"].includes(p.relation)) throw Error("请指定当前场次内较早的返回镜或改用换场");
+        if (p.permitStack && !cut.end?.source.sha256) throw Error("无可核对的原片，不批准运动叠加");
+        studio.plans.push({ key, plan: detached(p), durationTick: shot.durationTick, basis: cut.basis, previousBasis: previous?.basis });
+      }
+    } else {
+      const o = change.observation;
+      validateObservation(o);
+      const sample = cut.at(o.frame);
+      if (!sample || sample.combined || sample.source.stale || !sample.source.sha256 || !sample.source.takeId)
+        throw Error("请选择有明确源文件和候选的单一可见帧");
+      const old = studio.reviews.find(r => r.key === key);
+      const observations = old?.basis === cut.basis ? old.observations.filter(x => x.frame !== o.frame) : [];
+      observations.push(detached(o));
+      studio.reviews = studio.reviews.filter(r => r.key !== key);
+      studio.reviews.push({ key, basis: cut.basis, observations: observations.sort((a,b) => a.frame - b.frame) });
+    }
+  } else throw Error("未知的美术或排练编辑");
+  validateStudio(studio);
+  content.stage.studio = studio;
+}
+
+export function endContact(cut: CutState, observations: Observation[]) {
+  const end = cut.end;
+  if (!end || end.combined || end.source.stale || end.source.retime?.kind === "hold") return "末态缺失、混合、已失效或定格，无法核实平抽";
+  const same = observations.filter(o => cut.at(o.frame)?.source.clipId === end.source.clipId);
+  return contactReport(same, end.frame).reason;
+}
+
+export function joinIssues(input: Input, shot: DirectorShot, p: Rehearsal, cut: CutState) {
+  const issues: string[] = [];
+  const prev = previousEvidence(input, shot, p);
+  if (!prev && ["match", "reverse", "resume"].includes(p.relation)) issues.push("上镜或插镜返回点不明，请核对同场关系。");
+  if (p.executor !== "keep" && cut.end && (p.sourceMotion === "unknown" || p.sourceMotion === "moving" && !p.permitStack))
+    issues.push("原片运镜未知或已有运动。请保留原片运动，或确认记录后再单独批准叠加。");
+  if (p.action === "door" && (p.angleOut < p.angleIn || p.crossingOut < p.crossingIn) && !p.exception.trim())
+    issues.push("本镜门角或过槛进度倒退，确有回拉请注明依据。");
+  if (p.action !== "still" && !p.anchor.trim()) issues.push("请填写同一实物和部位的识别依据。");
+  if (!prev) {
+    if (p.action === "release" && p.relation !== "jump") issues.push("松手前缺少可核对的抽出镜头。");
+    return issues;
+  }
+  const { entry, cut: upstream, observations } = prev;
+  const prior = entry?.plan;
+  const last = observations.find(o => o.frame === upstream.lastFrame);
+  if (p.relation === "match" && prior && (prior.camera !== p.camera || prior.fov !== p.fov))
+    issues.push("机位或视角已改，不可继续同机位接图。");
+  if (p.relation === "reverse" && prior && prior.camera === p.camera)
+    issues.push("反打仍沿用上镜机位，请先切换观察方向。");
+  if (["door", "pull", "release"].includes(p.action) && prior && prior.action !== "still" && prior.anchor !== p.anchor)
+    issues.push("实物、门轴或压页身份已变化，需重新建立接续。");
+  if (p.action === "door" && (prior?.action === "door" || p.relation === "reverse" || p.relation === "match")) {
+    if (prior?.action === "door" && prior.hinge !== p.hinge || last && last.hinge !== "unknown" && last.hinge !== p.hinge)
+      issues.push("同一扇门的世界铰链位置不一致。");
+    if (!last || last.phase !== "door" || last.visibility !== "clear" || last.hinge === "unknown" ||
+        last.angle === null || last.crossing === null || last.anchor !== p.anchor)
+      issues.push("上镜裁后门轴、门角或过槛阶段不可核实，不能继承预设。");
+    else if ((p.angleIn < last.angle || p.crossingIn < last.crossing) && !p.exception.trim())
+      issues.push("反打门角或过槛进度倒退，请恢复上镜出态或明确回拉依据。");
+    if (p.ring === "hit" && (prior?.ring === "hit" || observations.some(o => o.bell === "hit"))) issues.push("同一次开门已起铃，后镜请只留余音。");
+  }
+  if (p.action === "pull" && prior?.action === "touch" &&
+    (prior.hand !== p.hand || prior.edge !== p.edge || !last || last.phase !== "touch" || last.anchor !== p.anchor || last.visibility !== "clear"))
+    issues.push("前镜切点尚未证实触纸，不能把碰书页或留缝当作已经贴纸。");
+  if (p.action === "release") {
+    if (prior?.action !== "pull" || prior.edge !== p.edge || prior.hand !== p.hand || last?.anchor !== p.anchor)
+      issues.push("请核实上镜平抽、同一册同一页与同一夹点。");
+    if (entry && prior?.action === "pull") {
+      const projection = projectedEnd(upstream, prior, entry.durationTick);
+      if (entry.basis !== upstream.basis) issues.push("前镜选版、动作或裁点已变化，请重审前镜。");
+      if (!projection || projection.marginSec < 0) issues.push("前镜最后有效源时刻早于停稳或无法映射，不可直接接松手。");
+    }
+    const reason = endContact(upstream, observations);
+    if (reason) issues.push(reason);
+  }
+  return issues;
+}
+
+/** The caller signs basis locally, not as prompt text. A new cut invalidates added motion.
+ * Absence of a local rehearsal does not force ordinary shots into the precision workflow. */
+export function shotStudio(input: Input, shot: DirectorShot) {
+  const art = artForShot(input, shot);
+  const entry = findPlan(input, shot);
+  const issues = [...art.issues];
+  let continuityMode: DirectorShot["continuityMode"];
+  let motion: string | undefined;
+  let basis = art.basis;
+  if (entry) {
+    const p = entry.plan, cut = cutState(input, shot);
+    const prev = previousEvidence(input, shot, p);
+    if (entry.basis !== cut.basis || entry.previousBasis !== prev?.basis)
+      issues.push("空间排练依据已变化，请复核本镜和上镜的实际裁点、机位与选版。");
+    issues.push(...joinIssues(input, shot, p, cut));
+    if (p.relation !== "auto") {
+      continuityMode = p.relation === "match" ? "same-camera" : p.relation === "cross" || p.relation === "jump" ? "cross-scene" : "camera-switch";
+    }
+    motion = p.executor === "model" ? shot.cameraIntent ?? "" : "";
+    basis = canonicalJson({ art: art.value, plan: p, cut: cut.basis, prior: prev?.basis });
+  }
+  return { issues, visualStyle: art.visualStyle, references: art.references, basis, motion, continuityMode };
+}

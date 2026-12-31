@@ -3,16 +3,14 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson } from "../core/json";
-import { validMoney, type Approval, type CreditEvidence, type PreparedRequest, type ProviderName } from "./contracts";
+import { markPaidApproval, validMoney, type Approval, type CreditEvidence, type PreparedRequest, type ProviderName } from "./contracts";
 import { isRetiredModelListing, type ProviderAccountScope, type ProviderModelListing } from "./discovery";
 import { DispatchLedger, type DispatchState } from "./ledger";
 import { parseRetryAfterMs, quoteMaxCostCeiling, type MaxCostQuote, type QuoteParameters } from "./pricing";
 export { parseRetryAfterMs, quoteMaxCostCeiling, type MaxCostQuote, type QuoteParameters };
-
 export type FundingTier = "tier1_zero_paid" | "tier2_isolated_grant" | "tier3_unverified";
 export type AutonomyTier = "collaborative" | "cautious" | "managed";
 export type RuntimeTask = "director" | "image" | "video" | "voice" | "speech-alignment" | "vision";
-
 export interface StoredProviderAccount {
   readonly scope: ProviderAccountScope; readonly label: string; readonly baseUrl?: string;
   readonly fundingTier: FundingTier; readonly grantCeilingMicrosUsd: number; readonly keyCipher: string;
@@ -34,17 +32,30 @@ export interface RateLimitClassification {
   readonly kind: "rpm_or_tpm" | "concurrency" | "quota_exhausted";
   readonly retryAfterMs: number; readonly cooldownUntilMs: number; readonly summary: string;
 }
-
 /**
  * Single application-global SQLite WAL runtime store (`<userData>/runtime.v4.sqlite`).
  * Owns provider accounts, routes, runtime policy, atomic budget reservations (`DispatchLedger`),
  * and crash-safe unclaimed receipts so cross-WAL-DB two-phase commit is never assumed.
  */
+export type FundingProof = {
+  scope: ProviderAccountScope; tier: Exclude<FundingTier,"tier3_unverified">;
+  proofId: string; expiresAt: number; ceilingMicrosUsd: number;
+};
+// Only an independent main-process verifier may produce evidence. Never deserialize one from IPC.
+export type VerifyFunding = (scope: ProviderAccountScope, now: number) => FundingProof | null;
 export class RuntimeStore {
+  verifiedFunding(account: StoredProviderAccount, now: number) {
+    const proof = this.verifyFunding?.(account.scope, now);
+    if (!proof || !proof.proofId.trim() || !Number.isSafeInteger(proof.expiresAt) || proof.expiresAt <= now ||
+        proof.tier !== account.fundingTier || !validMoney(proof.ceilingMicrosUsd) ||
+        canonicalJson(proof.scope) !== canonicalJson(account.scope) ||
+        (proof.tier === "tier2_isolated_grant" && proof.ceilingMicrosUsd < account.grantCeilingMicrosUsd)) return null;
+    return proof;
+  }
+  settingsEpoch = 0;
   private readonly db: DatabaseSync;
   readonly ledger: DispatchLedger;
-
-  constructor(readonly path: string) {
+  constructor(readonly path: string, private readonly verifyFunding?: VerifyFunding) {
     mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(`
@@ -57,7 +68,6 @@ export class RuntimeStore {
       ) STRICT;
       INSERT OR IGNORE INTO runtime_settings (singleton, grant_only_mode, autonomy_tier, pause_new_dispatches)
       VALUES (1, 1, 'collaborative', 0);
-
       CREATE TABLE IF NOT EXISTS provider_accounts (
         account_id TEXT PRIMARY KEY NOT NULL,
         provider TEXT NOT NULL CHECK(provider IN ('google', 'openai', 'volcengine')),
@@ -74,14 +84,12 @@ export class RuntimeStore {
         cooldown_until_ms INTEGER NOT NULL DEFAULT 0,
         last_rate_limit_reason TEXT
       ) STRICT;
-
       CREATE TABLE IF NOT EXISTS provider_routes (
         task TEXT PRIMARY KEY NOT NULL,
         account_id TEXT NOT NULL,
         credential_revision TEXT NOT NULL,
         model_id TEXT NOT NULL
       ) STRICT;
-
       CREATE TABLE IF NOT EXISTS unclaimed_receipts (
         receipt_id TEXT PRIMARY KEY NOT NULL,
         request_id TEXT UNIQUE NOT NULL,
@@ -99,11 +107,9 @@ export class RuntimeStore {
     `);
     this.ledger = new DispatchLedger(this.db);
   }
-
   close(): void {
     this.db.close();
   }
-
   getPolicy(): RuntimePolicySettings {
     const row = this.db.prepare("SELECT grant_only_mode, autonomy_tier, pause_new_dispatches FROM runtime_settings WHERE singleton = 1")
       .get() as { grant_only_mode: number; autonomy_tier: AutonomyTier; pause_new_dispatches: number };
@@ -113,8 +119,8 @@ export class RuntimeStore {
       pauseNewDispatches: row.pause_new_dispatches === 1,
     };
   }
-
   setPolicy(patch: Partial<RuntimePolicySettings>): RuntimePolicySettings {
+    this.settingsEpoch++;
     const current = this.getPolicy();
     const next: RuntimePolicySettings = {
       grantOnlyMode: patch.grantOnlyMode ?? current.grantOnlyMode,
@@ -128,17 +134,14 @@ export class RuntimeStore {
       .run(next.grantOnlyMode ? 1 : 0, next.autonomyTier, next.pauseNewDispatches ? 1 : 0);
     return next;
   }
-
   listAccounts(): StoredProviderAccount[] {
     const rows = this.db.prepare("SELECT * FROM provider_accounts ORDER BY rowid").all() as Record<string, unknown>[];
     return rows.map((row) => this.mapAccount(row));
   }
-
   findAccount(accountId: string): StoredProviderAccount | undefined {
     const row = this.db.prepare("SELECT * FROM provider_accounts WHERE account_id = ?").get(accountId) as Record<string, unknown> | undefined;
     return row ? this.mapAccount(row) : undefined;
   }
-
   private mapAccount(row: Record<string, unknown>): StoredProviderAccount {
     return {
       scope: {
@@ -159,8 +162,8 @@ export class RuntimeStore {
       ...(row.last_rate_limit_reason ? { lastRateLimitReason: String(row.last_rate_limit_reason) } : {}),
     };
   }
-
   saveAccount(account: Omit<StoredProviderAccount, "cooldownUntilMs"> & { cooldownUntilMs?: number }): void {
+    this.settingsEpoch++;
     this.db.prepare(`
       INSERT OR REPLACE INTO provider_accounts
         (account_id, provider, label, credential_revision, billing_scope, remote_project_id, base_url,
@@ -183,8 +186,8 @@ export class RuntimeStore {
       account.lastRateLimitReason ?? null,
     );
   }
-
   updateAccountModels(account: ProviderAccountScope, models: readonly ProviderModelListing[], checkedAt: number): void {
+    this.settingsEpoch++;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const current = this.findAccount(account.accountId);
@@ -199,13 +202,13 @@ export class RuntimeStore {
       throw error;
     }
   }
-
   setAccountFundingPolicy(
     accountId: string,
     fundingTier: FundingTier,
     grantCeilingMicrosUsd: number,
     billingScope?: string,
   ): StoredProviderAccount {
+    this.settingsEpoch++;
     if (!["tier1_zero_paid", "tier2_isolated_grant", "tier3_unverified"].includes(fundingTier)) {
       throw new Error("资金证明等级无效。");
     }
@@ -225,8 +228,8 @@ export class RuntimeStore {
       .run(fundingTier, normalizedCeiling, nextScope, accountId);
     return this.findAccount(accountId)!;
   }
-
   removeAccount(accountId: string): void {
+    this.settingsEpoch++;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare("DELETE FROM provider_accounts WHERE account_id = ?").run(accountId);
@@ -237,7 +240,6 @@ export class RuntimeStore {
       throw error;
     }
   }
-
   listRoutes(): StoredProviderRoute[] {
     const rows = this.db.prepare("SELECT task, account_id, credential_revision, model_id FROM provider_routes ORDER BY rowid").all() as Record<string, unknown>[];
     return rows.map((row) => ({
@@ -247,16 +249,15 @@ export class RuntimeStore {
       modelId: String(row.model_id),
     }));
   }
-
   setRoute(route: StoredProviderRoute): void {
+    this.settingsEpoch++;
     this.db.prepare("INSERT OR REPLACE INTO provider_routes (task, account_id, credential_revision, model_id) VALUES (?, ?, ?, ?)")
       .run(route.task, route.accountId, route.credentialRevision, route.modelId);
   }
-
   clearRoute(task: RuntimeTask): void {
+    this.settingsEpoch++;
     this.db.prepare("DELETE FROM provider_routes WHERE task = ?").run(task);
   }
-
   classifyAndRecordRateLimit(
     accountId: string,
     retryAfterHeader: string | null | undefined,
@@ -283,7 +284,6 @@ export class RuntimeStore {
       .run(cooldownUntilMs, summary, accountId);
     return { kind, retryAfterMs, cooldownUntilMs, summary };
   }
-
   /**
    * Evaluates the R3 3-Tier Grant-Only Guardrail and returns valid Approval + CreditEvidence
    * only when the account + route + funding policy provably prevents unauthorized paid charges.
@@ -309,15 +309,18 @@ export class RuntimeStore {
     if (isRetiredModelListing({ id: request.scope.model }, now)) {
       throw new Error(`模型 ${request.scope.model} 已停用或列入退役名单，禁止派发。`);
     }
-
+    const evidence = this.verifiedFunding(account, now);
+    if (account.fundingTier !== "tier3_unverified" && (!evidence || account.scope.billingScope !== request.scope.billingScope ||
+        account.scope.remoteProjectId !== request.scope.remoteProjectId || account.scope.provider !== request.scope.provider))
+      throw new Error("缺独立、有效且与本账户和结算项目一致的资金证明。自填等级不授权发送。");
     if (account.fundingTier === "tier1_zero_paid") {
-      const expiresAt = now + 10 * 60 * 1000;
+      const expiresAt = Math.min(evidence!.expiresAt, now + 10 * 60 * 1000);
       return {
         approval: { requestId: request.id, maxMicrosUsd: 0, expiresAt },
         credit: {
           requestId: request.id,
           billingScope: request.scope.billingScope,
-          proofId: `tier1-zero-paid:${account.scope.accountId}:${request.id}`,
+          proofId: evidence!.proofId + ":" + request.id,
           availableMicrosUsd: 0,
           boundMicrosUsd: 0,
           expiresAt,
@@ -326,7 +329,6 @@ export class RuntimeStore {
         quote: null,
       };
     }
-
     const quote = quoteMaxCostCeiling(
       (request.scope.provider ?? account.scope.provider),
       request.scope.model,
@@ -337,7 +339,6 @@ export class RuntimeStore {
     if (!quote) {
       throw new Error(`模型 ${request.scope.model} 单价未知或无法计算最大费用上界（Max Cost Ceiling），禁止派发。`);
     }
-
     if (account.fundingTier === "tier2_isolated_grant") {
       const usage = this.ledger.scopeUsage(request.scope.billingScope);
       const availableAfterSettled = account.grantCeilingMicrosUsd - usage.settledMicrosUsd;
@@ -352,16 +353,15 @@ export class RuntimeStore {
         credit: {
           requestId: request.id,
           billingScope: request.scope.billingScope,
-          proofId: `tier2-isolated-grant:${account.scope.accountId}:${request.id}`,
+          proofId: evidence!.proofId + ":" + request.id,
           availableMicrosUsd: availableAfterSettled,
           boundMicrosUsd: quote.maxMicrosUsd,
-          expiresAt: quote.expiresAt,
+          expiresAt: Math.min(evidence!.expiresAt, quote.expiresAt),
           funding: "provider-enforced-credits-only",
         },
         quote,
       };
     }
-
     // tier3_unverified: Bound-card postpaid or unverified mixed pool.
     if (policy.grantOnlyMode) {
       throw new Error("赠金-only 护栏已开启：当前账户未登记物理零实付或无自动扣卡隔离赠金证明（Tier 3），禁止派发。");
@@ -371,19 +371,18 @@ export class RuntimeStore {
     }
     return {
       approval: { requestId: request.id, maxMicrosUsd: quote.maxMicrosUsd, expiresAt: quote.expiresAt },
-      credit: {
+      credit: markPaidApproval({
         requestId: request.id,
         billingScope: request.scope.billingScope,
         proofId: `tier3-single-override:${account.scope.accountId}:${request.id}`,
         availableMicrosUsd: quote.maxMicrosUsd,
         boundMicrosUsd: quote.maxMicrosUsd,
         expiresAt: quote.expiresAt,
-        funding: "provider-enforced-credits-only",
-      },
+        funding: "explicit-paid-once",
+      }),
       quote,
     };
   }
-
   /**
    * Atomically stages a completed remote payload in `runtime.v4.sqlite` and marks `provider_dispatch`
    * terminal in ONE single-DB WAL transaction before projecting into `project.v4.sqlite`.
@@ -451,19 +450,16 @@ export class RuntimeStore {
       throw error;
     }
   }
-
   listUnclaimedReceipts(projectId: string): UnclaimedReceipt[] {
     const rows = this.db.prepare(
       "SELECT * FROM unclaimed_receipts WHERE project_id = ? AND claimed_at IS NULL ORDER BY created_at ASC, rowid ASC",
     ).all(projectId) as Record<string, unknown>[];
     return rows.map((row) => this.mapReceipt(row));
   }
-
   markReceiptClaimed(receiptId: string, now = Date.now()): void {
     this.db.prepare("UPDATE unclaimed_receipts SET claimed_at = COALESCE(claimed_at, ?) WHERE receipt_id = ?")
       .run(now, receiptId);
   }
-
   private mapReceipt(row: Record<string, unknown>): UnclaimedReceipt {
     return {
       receiptId: String(row.receipt_id),

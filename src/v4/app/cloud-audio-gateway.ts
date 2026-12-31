@@ -25,7 +25,7 @@ import {
   type TranscriptionCapability,
 } from "../speech-align";
 import { ticksToSeconds } from "../timeline";
-import { resolveActiveCapability, type CloudGatewayContext } from "./cloud-gateway";
+import { resolveActiveCapability, routeSeal, guardedTransport, type CloudGatewayContext } from "./cloud-gateway";
 import type { Snapshot } from "./contracts";
 import type { StagedReceiptPayload } from "./receipt-ingestor";
 
@@ -43,9 +43,12 @@ export async function dispatchCloudCharacterVoice(
   const now = () => (ctx.now ?? Date.now)();
   const binding = prepareVoiceBinding(snapshot, selector);
   const { capability } = resolveActiveCapability(ctx, "voice");
+  const seal = routeSeal(ctx,"voice");
 
   const lockedProfile = snapshot.project.characterVoices?.find((p) => p.entityId === binding.speakerId);
-  const voice = options.voice?.trim() || lockedProfile?.voiceName?.trim() || capability.speechVoices?.[0] || "";
+  const voice = options.voice?.trim() || lockedProfile?.voiceName?.trim() || "";
+  if (!voice || (lockedProfile?.voiceName && lockedProfile.voiceName.trim() !== voice))
+    throw Error("请先为当前说话人明确绑定可用声线，禁止自动换声。");
   // prepareGoogleSpeechRequest rejects an unavailable choice before authorization.
   const style = options.style?.trim() || lockedProfile?.stylePrompt?.trim() || "自然清晰影视对白，准确还原角色情绪";
 
@@ -69,7 +72,7 @@ export async function dispatchCloudCharacterVoice(
     { now: now(), ...(options.singleRequestOverrideId ? { singleRequestOverrideId: options.singleRequestOverrideId } : {}) },
   );
 
-  const transport = ctx.transport ?? ((url, init) => fetch(url, { ...init, redirect: "error" }));
+  const transport = guardedTransport(ctx,"voice",seal,auth.credit.expiresAt);
   const result = await executeGoogleSpeech(prepared, {
     ledger: ctx.runtimeStore.ledger,
     approval: auth.approval,
@@ -149,7 +152,8 @@ export async function dispatchCloudSpeechAlignment(
 ): Promise<{ requestId: string; receiptId: string }> {
   const now = () => (ctx.now ?? Date.now)();
   const binding = prepareSpeechEvidenceBinding(snapshot, selector);
-  const { scope } = resolveActiveCapability(ctx, "speech-alignment");
+  const { scope, capability } = resolveActiveCapability(ctx, "speech-alignment");
+  const seal = routeSeal(ctx,"speech-alignment");
   if ((scope.provider ?? "google") !== "google" || scope.model !== TRANSCRIBE_MODEL) {
     throw new Error(`云端语音词级对齐路由须选择已验证模型 ${TRANSCRIBE_MODEL}。`);
   }
@@ -159,8 +163,8 @@ export async function dispatchCloudSpeechAlignment(
     task: "transcription",
     sourceUrl: "https://ai.google.dev/api",
     status: "verified",
-    checkedAt: now() - 1000,
-    expiresAt: now() + 30 * 60_000,
+    checkedAt: capability.checkedAt,
+    expiresAt: capability.expiresAt,
     wordTimestamps: true,
     diarization: true,
   };
@@ -187,7 +191,7 @@ export async function dispatchCloudSpeechAlignment(
     { now: now(), ...(options.singleRequestOverrideId ? { singleRequestOverrideId: options.singleRequestOverrideId } : {}) },
   );
 
-  const transport = ctx.transport ?? ((url, init) => fetch(url, { ...init, redirect: "error" }));
+  const transport = guardedTransport(ctx,"speech-alignment",seal,auth.credit.expiresAt);
   const result = await executeTranscription(prepared, {
     ledger: ctx.runtimeStore.ledger,
     approval: auth.approval,

@@ -20,7 +20,7 @@ const tasks: Record<ModelTask, string> = {
 };
 
 const tierLabels: Record<FundingTier, string> = {
-  tier1_zero_paid: "Tier 1 · 零付费技术隔离账户（已核验）",
+  tier1_zero_paid: "Tier 1 · 零付费技术隔离账户（待独立核验）",
   tier2_isolated_grant: "Tier 2 · 独立赠金账户（本地额度双保险）",
   tier3_unverified: "Tier 3 · 未验证付费风险（赠金模式下阻断）",
 };
@@ -36,6 +36,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
   const [label, setLabel] = useState("");
   const [remoteProjectId, setRemoteProjectId] = useState("");
   const [key, setKey] = useState("");
+  const [limits,setLimits] = useState<Record<string,string>>({});
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
 
@@ -67,6 +68,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
   return (
     <div className="settings-backdrop">
       <section className="panel provider-settings" role="dialog" aria-label="模型与账户设置" aria-modal="true">
+        <p>连接可选。Google、OpenAI、火山方舟分别使用本应用的 API 配置和账本。ChatGPT / Grok 会员授权未接通，不读取其他应用登录。Flow 等网页任务请在镜头候选中手工核单。</p>
         <div className="row between">
           <h2><Sliders size={15} strokeWidth={1.75} aria-hidden="true" /> 模型与账户</h2>
           <button onClick={close}><X size={15} strokeWidth={1.75} aria-hidden="true" /> 关闭设置</button>
@@ -77,7 +79,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
           <span>
             {grantOnly
               ? "远程模型授权与赠金-only 资金证据未核实；远程派发已关闭。发现模型仅查询官方列表，不产生生成任务，不代表模型可用或免费。"
-              : "当前已关闭赠金-only 强制门禁；仍受本机预算上限与单次最高成本预扣保护。"}
+              : "仅赠金模式已关闭。付费请求仍需逐笔核价授权，会员不代表 API 权限。"}
           </span>
         </p>
 
@@ -105,7 +107,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
         <div className="welcome-grid">
           <label className="field">
             服务商
-            <select aria-label="服务商" value={provider} onChange={(e) => setProvider(e.target.value as typeof provider)}>
+            <select aria-label="服务商" value={provider} disabled={busy} onChange={(e) => { setKey(""); setRemoteProjectId(""); setLabel(""); setStatus(""); setProvider(e.target.value as typeof provider); }}>
               <option value="google">Google Gemini</option>
               <option value="openai">OpenAI</option>
               <option value="volcengine">火山方舟 Seedance</option>
@@ -128,7 +130,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
               type="password"
               autoComplete="off"
               placeholder="输入服务商 API Key（仅加密存入系统密钥库）"
-              value={key}
+              key={provider} autoComplete="off" value={key}
               onChange={(e) => setKey(e.target.value)}
             />
           </label>
@@ -187,7 +189,12 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
                 {" · "}已用 <span className="num">${(accSpent / 1_000_000).toFixed(4)}</span>
               </p>
               <label className="field">
-                资金隔离等级
+                隔离赠金本机上限（美元，仅作限制）
+                <input type="number" min="0" step="0.01" value={limits[account.scope.accountId] ?? String((account.grantCeilingMicrosUsd ?? 0)/1e6)}
+                  onChange={e=>setLimits({...limits,[account.scope.accountId]:e.target.value})}/>
+              </label>
+              <label className="field">
+                资金隔离等级（仅登记，不证明免费或授权扣费）
                 <select
                   aria-label={`${account.label} 资金等级`}
                   value={account.fundingTier ?? "tier3_unverified"}
@@ -198,7 +205,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
                       kind: "setAccountFundingPolicy",
                       accountId: account.scope.accountId,
                       fundingTier: tier,
-                      grantCeilingMicrosUsd: tier === "tier2_isolated_grant" ? (account.grantCeilingMicrosUsd ?? 5_000_000) : 0,
+                      grantCeilingMicrosUsd: tier === "tier2_isolated_grant" ? Math.floor(Number(limits[account.scope.accountId] ?? (account.grantCeilingMicrosUsd ?? 0)/1e6)*1e6) : 0,
                     });
                   }}
                 >

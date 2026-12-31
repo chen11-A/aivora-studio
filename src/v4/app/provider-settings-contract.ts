@@ -24,6 +24,7 @@ export type AccountView = {
   label: string;
   models: readonly ProviderModelListing[];
   checkedAt?: number;
+  fundingVerifiedUntil?: number;
   baseUrl?: string;
   fundingTier?: FundingTier;
   grantCeilingMicrosUsd?: number;
@@ -50,6 +51,7 @@ export function routeDraftReason(accounts: readonly AccountView[], route: RouteV
   if (account.scope.credentialRevision !== route.credentialRevision) return "账户修订已变化";
   const listed = account.models.find(model => model.status === "listed-only" && model.id === route.modelId);
   if (!listed) return "当前目录中未列出原模型";
+  if (!account.checkedAt || account.checkedAt > now || account.checkedAt + 1800000 <= now) return "模型目录已过期，请刷新";
   if (isRetiredModelListing(listed, now)) return "原模型已停用或进入退役名单";
   return null;
 }
@@ -68,6 +70,8 @@ export function isRouteDispatchReady(
     return { ready: false, reason: account.lastRateLimitReason ?? "账户限流冷却中" };
   }
   const tier = account.fundingTier ?? "tier3_unverified";
+  if (tier !== "tier3_unverified" && !(account.fundingVerifiedUntil && account.fundingVerifiedUntil > now))
+    return { ready: false, reason: "缺独立有效资金证明，登记等级不代表免付费" };
   if (tier === "tier1_zero_paid") return { ready: true, reason: null };
   const quote = quoteMaxCostCeiling(account.scope.provider, route.modelId, route.task, {}, now);
   if (!quote) return { ready: false, reason: "模型单价未知，无法证明最大费用上界" };

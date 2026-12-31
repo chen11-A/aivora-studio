@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {isOperatorPromoEvidence} from "./operator-promo";
 import { canonicalJson } from "../core/json";
-import { validMoney, type FundingEvidence, type PreparedRequest } from "./contracts";
+import { isUntrustedPayment, validMoney, type FundingEvidence, type PreparedRequest } from "./contracts";
 
 export type DispatchState = "submitting" | "candidate" | "stale" | "uncertain";
 export interface DispatchRecord {
@@ -132,7 +132,7 @@ export class DispatchLedger {
    * had not yet left this process.
    */
   reserve(request: PreparedRequest, proof: FundingEvidence): void {
-    if ((proof.funding==="operator-verified-openai-promo-only"&&!isOperatorPromoEvidence(proof,request))||
+    if (isUntrustedPayment(proof) || (proof.funding==="operator-verified-openai-promo-only"&&!isOperatorPromoEvidence(proof,request))||
         (request.scope.operatorPromoOnly===true&&proof.funding!=="operator-verified-openai-promo-only")||
         proof.requestId !== request.id || proof.billingScope !== request.scope.billingScope ||
         !validMoney(proof.availableMicrosUsd) || !validMoney(proof.boundMicrosUsd)) throw new Error("预算保留凭据无效。");

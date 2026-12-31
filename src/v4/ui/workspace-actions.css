@@ -1,0 +1,7 @@
+.workspace-actions summary {cursor:pointer;padding:6px 10px;border-radius:6px;border:1px solid var(--border,#67748b);font-size:13px;}
+.workspace-actions[open]>section {position:fixed;right:16px;top:min(128px,22vh);z-index:99;background:var(--panel,#1a212e);max-height:70vh;max-width:min(92vw,420px);overflow:auto;display:grid;gap:14px;box-shadow:0 8px 36px #0008;padding:18px;}
+.workspace-actions label {display:flex;gap:8px;align-items:center;}
+.workspace-actions select {min-width:0;flex:1;}
+.timeline {overflow-x:auto}
+.timeline>.track-row {width:var(--track-width,100%)}
+.timeline>.timeline-scale {width:calc(var(--track-width,100%) - 68px)}

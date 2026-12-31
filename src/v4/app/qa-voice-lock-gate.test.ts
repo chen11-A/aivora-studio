@@ -1,3 +1,4 @@
+import {fixtureGrant} from "../providers/funding-test-fixture";
 import { it, expect, vi } from "vitest";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +16,7 @@ it.each([
     ["supported lock", "Aoede", undefined, true, "Aoede"],
 ] as const)("unavailable choice cannot silently post or reserve: %s", async (name, locked, explicit, permit, expected) => {
     const root = mkdtempSync(join(tmpdir(), "aivora-independent-voice-")), stagingRoot = join(root, "stage");
-    const rt = new RuntimeStore(join(root, "runtime.sqlite"));
+    const rt = new RuntimeStore(join(root, "runtime.sqlite"),fixtureGrant);
     const globalNet = vi.spyOn(globalThis, "fetch").mockImplementation(async () => { throw Error("unexpected network"); });
     const repo = createProject(join(root, "project"), { title: "voice-gate", scriptText: "甲：你好。", episodes: [{ id: "e", title: "E" }], timeline: { frameRate: { num: 24, den: 1 }, version: 1, width: 64, height: 64, audioMode: "native", tracks: [] } as TimelineDocument }, compileTimeline);
     try {

@@ -31,6 +31,7 @@ function blocked(props: Props, format: HandoffFormat): string | undefined {
     if (props.overlayStale) return "V2 叠加记录待重新绑定，无法导出交付包。";
     return undefined;
   }
+  if (plan.videoSpans.some(s=>s.lockedSource)) return "局部保声换画请改选多格式预烘焙包，以免接收端换用候选原声。";
   if (props.blockedSubtitles) {
     return "当前字幕或字幕时序需保留，不支持此可编辑交付。核对字幕后，可导出成片 MP4，或使用本页「多语言可移植交付（字幕与代表音轨分开）」，获取视频母版、各语种 SRT/ASS 和已有独立 WAV 音轨；这是文件交付，不是可编辑原剪辑工程。";
   }
@@ -91,7 +92,7 @@ export function HandoffPanel(props: Props) {
         </>
       ) : (
         <p className="hint">
-          全相对路径自包含媒体包：含叠化、变速、混音、V2 或字幕时自动执行本地确定性预烘焙并归档原始素材，绝不静默丢弃效果。商业剪辑客户端实机导入尚未在 CI 中测试。
+          叠化、变速、混音、保声换画、V2 或字幕将预烘焙为整片，原始素材另存。剪映草稿不再叠加已烧入的字幕。SRT 仅供校对。客户端重开、编辑与导出需另行核对。
         </p>
       )}
       {reason && (

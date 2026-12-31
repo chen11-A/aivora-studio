@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { exportMp4, probeMedia, renderPcm, renderIndependentStem, type MediaTools, type ResolveMedia } from "../media";
 import { checkAbort, fingerprint, flushFile, LOCAL_INPUT_OPTIONS, runMedia } from "../media/process";
 import { compileSubtitles, compileVoiceTracks, exportAss, exportSrt, parseAss, parseSrt } from "../subtitles";
-import { compileDialogueDucking, ticksPerFrame, type RenderPlan } from "../timeline";
+import { compileDialogueDucking, originalSpan, ticksPerFrame, type RenderPlan } from "../timeline";
 import type { OverlayPlan } from "../overlay/domain";
 import type {LanguagePictureReview} from "../production/language-picture";
 import {
@@ -134,7 +134,10 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
   try {
     await mkdir(filesRoot);
     const inventory = new Map(request.assets.map(asset => [asset.id, asset]));
-    const requestedIds = [...new Set(request.variants.flatMap(v => [...[...v.plan.videoSpans, ...v.plan.audioSpans, ...(v.overlay?.clips??[])].map(span => span.assetId),...(v.manualPictureReviews??[]).map(review=>review.original.assetId)]))];
+    const requestedIds = [...new Set(request.variants.flatMap(v => [
+      ...[...v.plan.videoSpans, ...v.plan.audioSpans, ...(v.overlay?.clips??[])].map(span => span.assetId),
+      ...v.plan.videoSpans.flatMap(s=>s.lockedSource?[s.lockedSource.assetId]:[]),
+      ...(v.manualPictureReviews??[]).map(review=>review.original.assetId)]))];
     const sources = new Map<string, SourceEvidence & { path:string; copy:string; kind:"video"|"audio"|"image"; durationTick:number }>();
     // Capture exact approved source bytes before any long rendering.
     for (const [index, assetId] of requestedIds.entries()) {
@@ -163,6 +166,8 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
       const manualPictureReviews:NonNullable<LanguageEvidence["manualPictureReviews"]>=[];
       for(const review of v.manualPictureReviews??[])manualPictureReviews.push(await verifyManualPicture(review,plan,local,tools,signal));
       const subtitle = compileSubtitles(v.subtitles, plan);
+      const lost=subtitle.issues.filter(i=>i.code==="missing-anchor"||i.code==="trimmed-cue");
+      if(lost.length)throw Error(`${v.language} 字幕源句缺失或被裁短，请复核 ${lost.map(i=>i.lineId).join("、")}`);
       const srt = exportSrt(subtitle), ass = exportAss(subtitle, { width: plan.width, height: plan.height });
       // Only claim selected voice placements when the actual finalized timeline contains them.
       const voices = compileVoiceTracks(v.subtitles, plan, [...sources.values()]);
@@ -219,8 +224,9 @@ export async function exportDeliveryBundle(requestValue: DeliveryBundleRequest, 
         independentTracks.push({ trackId, spans: plan.audioSpans.filter(s => s.trackId === trackId).map(({ trackId: _track, ...span }) => span),
           wav: await fileInfo(filesRoot, name, signal) });
       }
-      const nativeAudio = plan.videoSpans.flatMap(vs => vs.nativeAudio ? [{
+      const nativeAudio = plan.videoSpans.map(v=>originalSpan(v)).flatMap(vs => vs.nativeAudio ? [{
         clipId: vs.clipId, assetId: vs.assetId, sourceInTick: vs.sourceInTick, sourceOutTick: vs.sourceOutTick,
+        ...(vs.lockedSource?{lockedSource:vs.lockedSource}:{}),
         timelineStartTick: vs.timelineStartTick, timelineEndTick: vs.timelineEndTick, ...vs.nativeAudio,
       }] : []);
       const dialogueDucking = compileDialogueDucking(plan);

@@ -1,4 +1,6 @@
 import type { DirectorProposal, DirectorReferenceEvidence, FilmEntity, FilmOutline, FilmState } from "./types";
+import { approveMatches, checkDialogue } from "./dialogue";
+import { validateBeatAction, visitStory } from "./events";
 
 function text(value: unknown, label: string): asserts value is string {
   if (typeof value !== "string" || !value.trim() || value.includes("\0")) throw new Error(`${label}无效。`);
@@ -29,7 +31,7 @@ function refs(ids: string[] | undefined, entities: ReadonlyMap<string, FilmEntit
 
 /** Validate contextual source ranges and exact dialogue; range coverage is not proof
  * that all action prose was extracted, or that the story was conveyed. */
-export function validateFilmOutline(outline: FilmOutline, source: string): void {
+export function validateFilmOutline(outline: FilmOutline, source: string, archived = false): void {
   text(outline?.id, "剧本提纲 ID");
   text(outline.scriptRevision, "原文修订");
   const entities = byId(outline.entities, "资产身份");
@@ -51,13 +53,15 @@ export function validateFilmOutline(outline: FilmOutline, source: string): void 
   let lastStart = 0;
   let coveredEnd = 0;
   const state = new Map<string, string>();
+  const archivedLinear = archived && !outline.beats.some(b => b.recallAfter);
   for (const beat of outline.beats) {
     const order = sceneOrder.get(beat.sceneId);
     if (order === undefined || order < lastScene) throw new Error("剧情节拍场次顺序无效。");
-    if (order !== lastScene) state.clear();
+    if (order !== lastScene || beat.recallAfter) state.clear();
     lastScene = order;
     usedScenes.add(beat.sceneId);
     text(beat.text, "剧情节拍文字");
+    if (beat.separateShot !== undefined && typeof beat.separateShot !== "boolean") throw Error("独立成镜设置无效。");
     const { sourceStart, sourceEnd } = beat;
     if (!Number.isSafeInteger(sourceStart) || !Number.isSafeInteger(sourceEnd) ||
         sourceStart < lastStart || sourceEnd <= sourceStart || sourceEnd > source.length) {
@@ -71,7 +75,8 @@ export function validateFilmOutline(outline: FilmOutline, source: string): void 
     if (beat.kind === "dialogue") {
       text(beat.speakerId, "说话人");
       entityRef(entities, beat.speakerId, "character");
-      if (!source.slice(sourceStart, sourceEnd).includes(beat.text)) throw new Error("台词不在对应原文范围内。");
+      if (!source.slice(sourceStart, sourceEnd).includes(beat.text) && !approveMatches(outline, beat, source))
+        throw new Error("台词不在对应原文范围内，请逐句批准改编。");
     } else if (beat.kind !== "action" || beat.speakerId !== undefined) {
       throw new Error("剧情节拍类型或说话人无效。");
     }
@@ -80,7 +85,7 @@ export function validateFilmOutline(outline: FilmOutline, source: string): void 
     for (const [id, value] of Object.entries(beat.stateBefore ?? {})) {
       entityRef(entities, id);
       text(value, "入镜状态");
-      if (state.has(id) && state.get(id) !== value) throw new Error(`场次状态不连续：${id}`);
+      if (archivedLinear && state.has(id) && state.get(id) !== value) throw new Error(`场次状态不连续：${id}`);
       state.set(id, value);
     }
     for (const [id, value] of Object.entries(beat.stateAfter ?? {})) {
@@ -91,6 +96,12 @@ export function validateFilmOutline(outline: FilmOutline, source: string): void 
   }
   if (source.slice(coveredEnd).trim()) throw new Error("剧情节拍遗漏原文末尾。");
   if (usedScenes.size !== scenes.size) throw new Error("提纲场次没有剧情节拍。");
+  if (!archived) {
+    const first = checkDialogue(outline, source).values().next().value;
+    if (first) throw Error(first);
+    for (const beat of outline.beats) validateBeatAction(beat);
+    visitStory(outline);
+  }
 }
 
 /** Structural gate only. Speech performance and imagery require actual playback/observations. */
@@ -101,6 +112,9 @@ export function validateDirectorProposal(outline: FilmOutline, proposal: Directo
   }
   const entities = byId(outline.entities, "资产身份");
   byId(proposal.shots, "镜头");
+  for (const [id, frames] of Object.entries(proposal.guideFrames ?? {}))
+    if (!Number.isSafeInteger(frames) || frames <= 0 || !outline.beats.some(b => b.id === id && b.kind === "dialogue"))
+      throw Error("计划中的对白时长必须绑定当前完整句。");
   let cursor = 0;
   for (const shot of proposal.shots) {
     text(shot.title, "镜头名称");
@@ -119,6 +133,7 @@ export function validateDirectorProposal(outline: FilmOutline, proposal: Directo
       if (!beat || beat.id !== id || beat.sceneId !== shot.sceneId) {
         throw new Error("镜头节拍漏拍、重复、逆序或场次错配。");
       }
+      if (beat.separateShot && shot.beatIds.length !== 1) throw Error("作者指定独立成镜，禁止与前后节拍合并。");
       for (const reference of [
         ...(beat.speakerId ? [beat.speakerId] : []), ...(beat.characterIds ?? []),
         ...(beat.props ?? []), ...Object.keys(beat.stateBefore ?? {}), ...Object.keys(beat.stateAfter ?? {}),
@@ -238,6 +253,8 @@ export function currentOutline(film: FilmState): FilmOutline {
   if (!film.outline || film.outline.scriptRevision !== film.scriptRevision) {
     throw new Error("剧本提纲已失效，请先确认当前原文。");
   }
+  const source = film.scriptSources.find(s => s.id === film.scriptRevision);
+  if (source) validateFilmOutline(film.outline, source.text);
   return film.outline;
 }
 

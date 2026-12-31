@@ -1,3 +1,12 @@
+import { copyDialog, importDialog, replayUnclaimedReceipts } from "./project-dialogs";
+
+import { exportSeriesDialog } from "./series-main";
+import { instanceKey } from "../core/instance";
+import { bindRequest } from "./request-owner";
+let activeInstance: string | undefined;
+let sessionEpoch = 0;
+let switching = false;
+let pendingRequests = 0;
 import { OperatorMain } from "./operator-main";
 import { loadOperatorTrust, operatorLaunchEnabled, readSignedOperatorFile, assertProtectedOperatorRuntime } from "./operator-trust";
 import { SpeechAuditionPreviewSession } from "./speech-audition-preview";
@@ -35,12 +44,29 @@ const testProfile = process.env.AIVORA_V4_USER_DATA;
 const usingTestProfile = Boolean(testProfile && isAbsolute(testProfile));
 app.setPath("userData", usingTestProfile ? testProfile! : join(app.getPath("appData"), "com.aivora.studio", "v4"));
 const runtimeStore = new RuntimeStore(join(app.getPath("userData"), "runtime.v4.sqlite"));
+const ownerRoot = join(app.getPath("userData"), "request-instances-v1");
+function requireInstance() {
+  if (!activeDirectory || !activeInstance || instanceKey(activeDirectory) !== activeInstance)
+    throw Error("工程已移动或替换，请手动打开。");
+  return activeInstance;
+}
+function scopedRuntime() {
+  const epoch = sessionEpoch;
+  const instance = requireInstance();
+  const scoped = Object.create(runtimeStore) as RuntimeStore;
+  scoped.authorizeRequest = (...args) => {
+    if (epoch !== sessionEpoch || requireInstance() !== instance) throw Error("工程会话已失效。");
+    bindRequest(ownerRoot,args[0].id,instance);
+    return runtimeStore.authorizeRequest(...args);
+  };
+  return scoped;
+}
 const providers = new ProviderSettingsStore(runtimeStore);
 const cloudStagingRoot = join(app.getPath("userData"), "staged-media");
 let mainWindow: BrowserWindow | undefined;
 let worker: WorkerClient | undefined;
 let activeDirectory: string | undefined;
-let lastProject: LastProject | undefined;
+let lastProject: (LastProject & {instance:string}) | undefined;
 let activeProjectId: string | undefined;
 let activeRevision: number | undefined;
 const speechAudition = new SpeechAuditionPreviewSession({ send, cancel: (req) => (worker?.connected ? worker.request(req) : undefined), publish: (p) => publishPreview(p, "audio/wav"), revoke: revokePreview });
@@ -98,20 +124,9 @@ function getWorker(): WorkerClient {
 async function send(request: WorkerRequest): Promise<WorkerResponse> {
   const client = getWorker();
   if (!client.connected && activeDirectory && request.kind !== "open" && request.kind !== "new") {
-    await client.request({ kind: "open", directory: activeDirectory, expectedProjectId: activeProjectId });
+    requireInstance(); await client.request({ kind: "open", directory: activeDirectory, expectedProjectId: activeProjectId });
   }
   return client.request(request);
-}
-
-async function replayUnclaimedReceipts(response: Extract<WorkerResponse, { kind: "project" }>): Promise<Extract<WorkerResponse, { kind: "project" }>> {
-  const unclaimed = runtimeStore.listUnclaimedReceipts(response.snapshot.project.id);
-  if (!unclaimed.length) return response;
-  const ingested = await send({ kind: "ingestReceipts", projectId: response.snapshot.project.id, receipts: unclaimed });
-  if (ingested.kind === "receiptsIngested") {
-    for (const receiptId of ingested.claimedIds) runtimeStore.markReceiptClaimed(receiptId);
-    return { kind: "project", directory: ingested.directory, snapshot: ingested.snapshot };
-  }
-  return response;
 }
 
 const allowedOperatorDirs = new Set([
@@ -157,12 +172,12 @@ const operatorMain = new OperatorMain({
 async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (!request || typeof request !== "object") throw new Error("无效操作。");
   const win = mainWindow!;
-  if (["new", "open", "reopen", "close", "edit", "import", "importScript", "saveProviderAccount", "removeProviderAccount", "chooseProviderRoute", "clearProviderRoute", "configureMediaTools", "resetMediaTools"].includes(request.kind)) operatorMain.invalidate();
+  if (["new", "open", "reopen", "close", "edit", "import", "importScript", "saveProviderAccount", "removeProviderAccount", "chooseProviderRoute", "clearProviderRoute", "configureMediaTools", "resetMediaTools"].includes(request.kind)) { operatorMain.invalidate(); pendingBatchReview = undefined; }
   if (["new", "open", "reopen", "close"].includes(request.kind)) { speechAudition.release(); groupCuts.release(); groupSemantics.release(); }
   let response: WorkerResponse;
   if (isCloudDesktopRequest(request)) {
     response = await executeMainCloudRequest(request, {
-      runtimeStore, providers, stagingRoot: cloudStagingRoot, mediaTools, send,
+      runtimeStore: scopedRuntime(), providers, stagingRoot: cloudStagingRoot, mediaTools, send,
       getPendingBatch: () => pendingBatchReview, setPendingBatch: (r) => { pendingBatchReview = r; },
       setActiveController: (c) => { activeCloudController = c; },
     });
@@ -255,6 +270,8 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
         break;
       }
       case "reopen": {
+        if (activeDirectory) requireInstance();
+        if (!activeDirectory && lastProject && lastProject.instance !== instanceKey(lastProject.directory)) throw Error("最近工程已被替换，请手动打开。");
         const reference = activeDirectory && activeProjectId ? { directory: activeDirectory, projectId: activeProjectId } : lastProject ?? await readLastProject(lastProjectFile);
         if (!reference) throw new Error("尚无可以恢复的工程。");
         worker?.resetSupervisor();
@@ -292,10 +309,12 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       case "reference": response = await send({ ...request, outputPath: join(previewRoot, randomUUID()) }); break;
       case "animatic": case "preview": response = await send({ ...request, outputPath: join(previewRoot, `${randomUUID()}.mp4`) }); break;
       case "frame": response = await send({ ...request, outputPath: join(previewRoot, `${randomUUID()}.png`) }); break;
+      case "backupProject": case "restoreProject": return copyDialog(win,request,activeDirectory,activeProjectId,activeRevision,requireInstance);
+      case "exportSeries": return exportSeriesDialog(win,request,send);
       case "export": {
         const selected = await dialog.showSaveDialog(win, { title: "导出成片（不会覆盖已存在文件）", defaultPath: "成片.mp4", filters: [{ name: "MP4 视频", extensions: ["mp4"] }] });
         if (selected.canceled || !selected.filePath) return { kind: "cancelled" };
-        response = await send({ ...request, outputPath: selected.filePath }); break;
+        response = await send({ kind:"export",revision:request.revision,projectId:request.projectId,normalizeAudio:request.normalizeAudio,outputPath:selected.filePath }); break;
       }
       case "subtitleExport": {
         const selected = await dialog.showSaveDialog(win, { title: "导出当前语言字幕 SRT（不覆盖）", defaultPath: "字幕.srt", filters: [{ name: "字幕", extensions: ["srt"] }] });
@@ -319,11 +338,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
         response = await send({ ...request, outputPath: join(selected.filePaths[0], `${prefixes[request.kind]}-${randomUUID()}`) });
         break;
       }
-      case "importAssetBundle": {
-        const selected = await dialog.showOpenDialog(win, { title: "选择要导入的跨工程共享资产包目录", properties: ["openDirectory"] });
-        if (selected.canceled || !selected.filePaths[0]) return { kind: "cancelled" };
-        response = await send({ ...request, sourcePath: selected.filePaths[0] }); break;
-      }
+      case "importAssetBundle": response = await importDialog(win,request,previewRoot,send); break;
       case "referenceSheet": {
         const selected = await dialog.showSaveDialog(win, { title: "导出已选有效参考的接触表（不覆盖）", defaultPath: "参考接触表.png", filters: [{ name: "PNG", extensions: ["png"] }] });
         if (selected.canceled || !selected.filePath) return { kind: "cancelled" };
@@ -354,18 +369,34 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
     }
   }
   if (response.kind === "project") {
-    if (activeDirectory !== response.directory) { invalidatePreviews(); localComfyReview = undefined; pendingBatchReview = undefined; }
+
     if (activeProjectId !== response.snapshot.project.id || activeRevision !== response.snapshot.revision) { speechAudition.release(); groupCuts.release(); groupSemantics.release(); }
+    const nextInstance = instanceKey(response.directory);
+    if (!["new","open","reopen"].includes(request.kind) && activeInstance && activeInstance!==nextInstance)
+      throw Error("活动数据库已替换，请手动打开。");
+    if (activeInstance!==nextInstance) {
+      invalidatePreviews(); localComfyReview=undefined; pendingBatchReview=undefined;
+    }
     activeDirectory = response.directory;
     activeProjectId = response.snapshot.project.id;
-    response = await replayUnclaimedReceipts(response);
+    if (activeRevision !== response.snapshot.revision) pendingBatchReview = undefined;
+    activeInstance = nextInstance;
     activeRevision = response.snapshot.revision;
-    if (lastProject?.directory !== activeDirectory || lastProject.projectId !== activeProjectId) {
-      const next = { directory: activeDirectory, projectId: activeProjectId };
-      try { await persistLastProject(lastProjectFile, next); lastProject = next; } catch { lastProject = next; return { ...response, lastProjectWarning: "工程仍已保存，但最近项目记录未能写入；重新启动后请手动打开。" }; }
+    try { response = await replayUnclaimedReceipts(runtimeStore,ownerRoot,requireInstance,send,response); }
+    catch {
+      const fresh = await send({kind:"snapshot"});
+      if (fresh.kind !== "project" || fresh.directory !== activeDirectory || fresh.snapshot.project.id !== activeProjectId)
+        throw Error("回执恢复中断，请重新打开工程。");
+      activeRevision = fresh.snapshot.revision;
+      return {...fresh,instanceKey:activeInstance,lastProjectWarning:"回执未全部恢复，已重读工程。请先核对原单，不要重新提交。"};
+    }
+    activeRevision = response.snapshot.revision;
+    if (lastProject?.directory !== activeDirectory || lastProject.projectId !== activeProjectId || lastProject.instance !== activeInstance) {
+      const next = { directory: activeDirectory, projectId: activeProjectId, instance:activeInstance };
+      try { await persistLastProject(lastProjectFile, next); lastProject = next; } catch { lastProject = next; return { ...response, instanceKey:activeInstance, lastProjectWarning: "工程仍已保存，但最近项目记录未能写入；重新启动后请手动打开。" }; }
     }
   } else if (response.kind === "closed") {
-    activeDirectory = undefined; activeProjectId = undefined; activeRevision = undefined; localComfyReview = undefined; pendingBatchReview = undefined;
+    activeInstance = undefined; activeDirectory = undefined; activeProjectId = undefined; activeRevision = undefined; localComfyReview = undefined; pendingBatchReview = undefined;
     speechAudition.release(); groupCuts.release(); groupSemantics.release(); invalidatePreviews();
   } else if (response.kind === "continuityReference") {
     const { path, ...rest } = response; const cache = join(previewRoot, randomUUID() + ".png");
@@ -391,13 +422,14 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   } else if (response.kind === "frame" || response.kind === "preview") {
     const { path, ...rest } = response; return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4", response.kind === "preview") };
   } else if (response.kind === "receiptsIngested") {
-    return { kind: "project", directory: response.directory, snapshot: response.snapshot };
-  } else if (response.kind === "externalUnchanged" || response.kind === "observationSession") {
+    return { kind: "project", directory: response.directory, snapshot: response.snapshot, instanceKey:requireInstance() };
+  } else if (response.kind === "externalUnchanged" || response.kind === "observationSession" || response.kind==="seriesValidated") {
     throw new Error("内部状态响应不直接暴露到桌面前端。");
   }
   if (response.kind === "groupSemantic") throw Error("剧情匹配回执缺少当前预览会话。");
   if (response.kind === "groupCuts") throw Error("切点回执缺少当前预览会话。");
   if (response.kind === "speechAudition") throw Error("试听回执缺少当前预览会话。");
+  if (response.kind === "project") return {...response,instanceKey:activeInstance};
   return response;
 }
 
@@ -417,14 +449,18 @@ void app.whenReady().then(async () => {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
       throw new Error("不允许此窗口执行工程操作。");
     }
-    return dispatch(request);
+    const change = ["new","open","reopen","close"].includes(request.kind);
+    if (switching || (change && pendingRequests)) throw Error("工程操作尚未完成，请稍后切换。");
+    if (change) { switching = true; sessionEpoch++; }
+    pendingRequests++;
+    return dispatch(request).finally(() => { pendingRequests--; if (change) switching = false; });
   });
   await mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
   externalSyncTimer = setInterval(() => {
-    if (quitting || pollingExternal || !activeDirectory || !worker?.connected || !mainWindow || mainWindow.isDestroyed()) return;
-    pollingExternal = true;
+    if (switching || quitting || pollingExternal || !activeDirectory || !worker?.connected || !mainWindow || mainWindow.isDestroyed()) return;
+    const epoch = sessionEpoch; pollingExternal = true;
     void worker.request({ kind: "pollExternalChanges" }).then((res) => {
-      if (res.kind === "project" && !mainWindow?.isDestroyed()) mainWindow?.webContents.send("v4:external-update", { directory: res.directory, snapshot: res.snapshot });
+      if (epoch === sessionEpoch && res.kind === "project" && res.directory === activeDirectory && res.snapshot.project.id === activeProjectId && !mainWindow?.isDestroyed()) mainWindow?.webContents.send("v4:external-update", { directory: res.directory, snapshot: res.snapshot });
     }).catch(() => { /* ignore transient render lock */ }).finally(() => { pollingExternal = false; });
   }, 1500);
 });
@@ -443,3 +479,11 @@ app.on("before-quit", (event) => {
     (step, error) => console.error(`[AIVORA] 退出清理失败 (${step})`, error),
   );
 });
+
+
+
+
+
+
+
+

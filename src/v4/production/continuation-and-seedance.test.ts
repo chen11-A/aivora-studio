@@ -1,3 +1,4 @@
+import {fixtureGrant} from "../providers/funding-test-fixture";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -281,7 +282,7 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
     const refPath = join(root, "linwan.png");
     await makeColorPng(refPath, "0x446688");
 
-    const runtimeStore = new RuntimeStore(join(root, "runtime.v4.sqlite"));
+    const runtimeStore = new RuntimeStore(join(root, "runtime.v4.sqlite"),fixtureGrant);
     const providerSettings = new ProviderSettingsStore(runtimeStore, {
       secureStorageAvailable: () => true,
       encryptSecret: (p: string) => `enc:${p}`,
@@ -441,11 +442,12 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
     expect(after.film.revisionCards).toHaveLength(1);
     expect(after.production.takes).toHaveLength(3);
 
-    // Verify revision card is injected when compiling a retake continuation plan for the middle shot!
+    // A legacy card without current evidence stays local.
     const fullCap: ModelCapability = { ...textOnlyCap, seedance: { modes: ["text", "first-frame", "first-last", "references"], resolutions: ["720p"], maxDurationSec: 12 } };
     const retakePlan = await compileShotContinuationPlan(after, targetShots[1]!.id, fullCap, (id) => repo.resolveAssetPath(id), join(root, "stage2"), tools);
-    expect(retakePlan.prompt).toContain("翻书时手指停在夹层信封上");
-    expect(retakePlan.revisionCardIds).toEqual(["rev-card-mid"]);
+    expect(retakePlan.prompt).not.toContain("翻书时手指停在夹层信封上");
+    expect(retakePlan.prompt).not.toContain("书页夹层细节未突出");
+    expect(retakePlan.revisionCardIds).toEqual([]);
 
     repo.close();
     runtimeStore.close();

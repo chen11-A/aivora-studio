@@ -1,3 +1,4 @@
+import {fixtureGrant} from "./funding-test-fixture";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -58,7 +59,8 @@ describe("RuntimeStore single-DB WAL ledger, R3 3-tier grant-only guardrail, and
   it("enforces Tier 3 block under grant-only mode, Tier 2 deterministic max cost ceiling across projects, retired model rejection, and 429 Retry-After cooldown", async () => {
     const dir = await mkdtemp(join(tmpdir(), "aivora-v4-runtime-"));
     try {
-      const store = new RuntimeStore(join(dir, "runtime.v4.sqlite"));
+      let verified=false;
+      const store = new RuntimeStore(join(dir, "runtime.v4.sqlite"),(scope,ts)=>verified?fixtureGrant(scope,ts):null);
       const now = 1_800_000_000_000;
 
       // Retired / shutting-down models never receive a cost ceiling quote.
@@ -93,6 +95,8 @@ describe("RuntimeStore single-DB WAL ledger, R3 3-tier grant-only guardrail, and
 
       // Upgrade to Tier 2 isolated grant with $0.0200 ceiling (20,000 micros).
       store.setAccountFundingPolicy("acc-1", "tier2_isolated_grant", 20_000, "google:proj-grant");
+      expect(()=>store.authorizeRequest(reqProjectA,"director",{},{now})).toThrow(/独立/);
+      verified=true;
       const authA = store.authorizeRequest(reqProjectA, "director", { maxInputChars: 4000, maxOutputTokens: 2048 }, { now });
       expect(authA.quote).not.toBeNull();
       expect(authA.credit.boundMicrosUsd).toBeGreaterThan(0);

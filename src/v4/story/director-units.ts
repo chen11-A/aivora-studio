@@ -1,4 +1,5 @@
 import { canonicalJson } from "../core/json";
+import { stateDescriptions, visitStory } from "../film/events";
 import type { FilmBeat, FilmOutline } from "../film";
 import type { FrameRate } from "../timeline";
 import { compileDirectorRequest, directorScope, type DirectorRequest, type ReferenceEvidence } from "./director";
@@ -9,6 +10,7 @@ export const DIRECTOR_UNIT_BOUNDS:DirectorUnitBounds={maxBeats:32,maxInputBytes:
 export type DirectorUnitContext = {
   version:1; parentOutlineHash:string; parentPlanId:string; start:number; end:number;
   continuation?:{sceneId:string;previousBeat:FilmBeat;confirmedState:Record<string,string>};
+  inherited?: { beatId: string; facts: string[] }[];
 };
 export type DirectorUnit = { start:number;end:number;request:DirectorRequest;inputBytes:number;replySkeletonBytes:number };
 export type DirectorUnitPlan = { bounds:DirectorUnitBounds; planId:string; units:DirectorUnit[] };
@@ -37,8 +39,12 @@ export function compileDirectorUnits(outline:FilmOutline,selectedReferences:Refe
   throw Error("无效的本地导演分单元预算。");
  const outlineHash=directorScope(outline,selectedReferences).outlineHash;
  const base={scriptRevision:outline.scriptRevision,frameRate,maxOutputTokens:8192};
- // Map only confirmed accumulated state within the same actual scene; never
- // synthesize new state from a previous model's proposed shots or expansions.
+ const inherited = new Map<string,string[]>();
+ visitStory(outline, (beat,state) => {
+  if (!state.states.size && !state.known.size && !state.hands.size) return;
+  const facts = stateDescriptions(outline, state, new Set(beatEntities(beat)));
+  if (facts.length) inherited.set(beat.id, facts);
+ });
  let state:Record<string,string>=Object.create(null),lastScene:string|undefined,stateCursor=0;
  // The greedy planner visits starts in order. Advance confirmed state once,
  // rather than keeping a growing scene-state copy for every novel beat.
@@ -46,9 +52,10 @@ export function compileDirectorUnits(outline:FilmOutline,selectedReferences:Refe
   while(stateCursor<start){
    const beat=outline.beats[stateCursor++]!;
    if(lastScene!==beat.sceneId)state=Object.create(null);
+   if(beat.recallAfter){lastScene=undefined;continue;}
    lastScene=beat.sceneId;Object.assign(state,beat.stateBefore??{},beat.stateAfter??{});
   }
-  if(start>0&&lastScene===outline.beats[start]!.sceneId)
+  if(start>0&&!outline.beats[start]!.recallAfter&&lastScene===outline.beats[start]!.sceneId)
    return {sceneId:lastScene,previousBeat:outline.beats[start-1]!,confirmedState:{...state}};
  }
  function build(start:number,end:number,whole=false):DirectorUnit {
@@ -63,7 +70,9 @@ export function compileDirectorUnits(outline:FilmOutline,selectedReferences:Refe
    for(const entity of outline.entities)if(entity.kind!=="location"&&continuation&&Object.hasOwn(continuation.confirmedState,entity.id))used.add(entity.id);
    // Prior context is explicitly not a beat to shoot. Offered assets are
    // scoped to the unit's actual beats, confirmed scene, and confirmed state.
-   const unit:DirectorUnitContext={version:1,parentOutlineHash:outlineHash,parentPlanId:planId,start,end,...(continuation?{continuation}:{})};
+   const carry=beats.flatMap(b=>inherited.has(b.id)?[{beatId:b.id,facts:inherited.get(b.id)!}]:[]);
+   const unit:DirectorUnitContext={version:1,parentOutlineHash:outlineHash,parentPlanId:planId,start,end,
+    ...(carry.length?{inherited:carry}:{}),...(continuation?{continuation}:{})};
    request=compileDirectorRequest({...base,outline:{...outline,beats,scenes,entities:outline.entities.filter(entity=>used.has(entity.id))},
     selectedReferences:selectedReferences.filter(ref=>used.has(ref.entityId)),planId:planId+":unit:"+start+":"+end,unit});
   }

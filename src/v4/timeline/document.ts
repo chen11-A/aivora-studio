@@ -11,6 +11,7 @@ import {
   type FrameRate,
 } from "./time";
 
+import {originalSpan,type LockedSource} from "./window";
 export type AudioMode = "native" | "tracks" | "mixed";
 export type AudioRole = "dialogue" | "ambience" | "sfx" | "music";
 export type AudioParticipation = "native-mix" | "clean-ambient" | "replace" | "mute";
@@ -22,6 +23,7 @@ export interface VideoAudio {
 
 /** A clip ID identifies this placement; assetId identifies immutable source media. */
 export interface TimelineClip {
+  readonly lockedSource?: LockedSource;
   readonly id: string;
   readonly assetId: string;
   readonly sourceInTick: number;
@@ -93,6 +95,7 @@ export interface ActiveNativeAudio {
 }
 
 export interface VideoRenderSpan extends RenderSpan {
+  readonly lockedSource?: LockedSource;
   readonly shotId?: string;
   /** Original occurrence identity, preserved across split. */
   readonly originClipId?: string;
@@ -208,6 +211,11 @@ export function validateAudioOwnership(
   if (audioMode !== "native" && audioMode !== "tracks" && audioMode !== "mixed") throw new Error("音频模式不受支持");
   if (audioMode === "native" && audioSpans.length) throw new Error("独立音轨必须明确选择 tracks 或 mixed 音频模式");
   for (const video of videoSpans) {
+    if (video.lockedSource) {
+      originalSpan(video);
+      if (video.retime && (video.retime.kind !== "speed" || video.retime.num !== video.retime.den))
+        throw Error("保声区间不能变速或定格，请先撤销局部替换。");
+    }
     const native = video.nativeAudio;
     if (audioMode === "tracks" && native) throw new Error("tracks 模式画面原声必须静音");
     if (audioMode === "native" && (!native || native.participation !== "native-mix" || native.gain !== 1)) {
@@ -224,7 +232,7 @@ export function validateAudioOwnership(
     if (!audio.gain || audioMode !== "mixed") continue;
     for (const video of videoSpans) {
       if (!video.nativeAudio?.gain || !overlaps(audio, video)) continue;
-      if (audio.assetId === video.assetId) throw new Error("同一素材原声与独立音轨不可同时重复播放；请明确替换或静音原声");
+      if (audio.assetId === originalSpan(video).assetId) throw new Error("同一素材原声与独立音轨不可同时重复播放；请明确替换或静音原声");
       if (audio.role === "dialogue" && video.nativeAudio.participation === "native-mix") {
         throw new Error("独立对白与原生混音重叠；请明确替换、静音或确认无对白环境原声");
       }
@@ -290,6 +298,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
         const nativeAudio = nativeAudioFor(clip, audioMode);
         const videoSpan: VideoRenderSpan = Object.freeze({
           ...span,
+          ...(clip.lockedSource!==undefined ? {lockedSource:Object.freeze({...clip.lockedSource})} : {}),
           ...(clip.shotId !== undefined ? { shotId: clip.shotId } : {}),
           ...(clip.originClipId !== undefined ? { originClipId: clip.originClipId } : {}),
           ...(clip.takeId !== undefined ? { takeId: clip.takeId } : {}),
@@ -306,6 +315,7 @@ export function compileTimeline(document: TimelineDocument): RenderPlan {
     } else if (track.kind === "audio") {
       const spans = track.clips
         .map((clip: TimelineClip): AudioRenderSpan => {
+          if (clip.lockedSource!==undefined) throw Error("独立音轨不能冒用画面保声来源。");
           if (clip.audio !== undefined || clip.shotId !== undefined || clip.originClipId !== undefined || clip.takeId !== undefined || clip.retime !== undefined || clip.transitionIn !== undefined) throw new Error("音轨片段不能设置画面专用属性");
           const span = requireClipSpan(clip, track.id, clipIds);
           const pan = validateAudioPan(clip.pan);

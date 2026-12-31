@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../core/json";
+import {originalSpan} from "../timeline";
 import { compileDialogueDucking, DUCK_GAIN_DB, DUCK_ATTACK_SAMPLES, DUCK_RELEASE_SAMPLES, frameToTick, validateAudioOwnership, validateTransitions, validateVideoTiming, type RenderPlan } from "../timeline";
 import { compileOverlay, type OverlayPlan } from "../overlay/domain";
 import type { SubtitleDocument } from "../subtitles";
@@ -26,7 +27,9 @@ const format = z.object({ width: positive, height: positive, frameRate: z.object
 const span = z.object({ clipId: id, assetId: id, sourceInTick: integer, sourceOutTick: positive,
   timelineStartTick: integer, timelineEndTick: positive, gain: z.number().finite().min(0).max(2) }).strict();
 const audioSpan = span.extend({ pan: z.number().finite().min(-1).max(1).optional(), role: z.enum(["dialogue", "ambience", "sfx", "music"]).optional() }).strict();
-const nativeSpan = span.extend({ participation: z.enum(["native-mix", "clean-ambient"]) }).strict();
+const nativeSpan = span.extend({ participation: z.enum(["native-mix", "clean-ambient"]),
+  lockedSource:z.object({assetId:id,takeId:id,sha256:sha,sourceInTick:integer,sourceOutTick:positive,
+    pictureInTick:integer,originalStartTick:integer,firstSample:integer}).strict().optional() }).strict();
 const manualPictureEvidence=languagePictureReviewSchema.extend({originalDecodedSha256:sha,candidateDecodedSha256:sha}).strict();
 const variant = z.object({
   language, planDigest: sha, subtitleDigest: sha, pictureId: id, pictureBasisDigest: sha, decodedPictureSha256: sha,
@@ -113,6 +116,8 @@ export function validateRequest(request: DeliveryBundleRequest): void {
     for (const span of [...v.plan.videoSpans, ...v.plan.audioSpans]) {
       if (!assets.has(span.assetId)) throw new Error("交付时间线引用未核实素材。");
     }
+    for(const s of v.plan.videoSpans)if(s.lockedSource&&assets.get(s.lockedSource.assetId)!==s.lockedSource.sha256)
+      throw Error("交付保声来源未核实。");
   }
 }
 
@@ -178,7 +183,9 @@ function validateBakedAudio(v:LanguageEvidence,p:PictureEvidence,sources:Map<str
   const native=new Map(v.nativeAudio.map(s=>[s.clipId,s]));
   if(native.size!==v.nativeAudio.length)throw new Error("原声音频依据重复。");
   for(const s of v.nativeAudio){
-    const cut=cuts.find(c=>c.clipId===s.clipId);
+    const picture=cuts.find(c=>c.clipId===s.clipId);
+    const cut=picture&&originalSpan({...picture,lockedSource:s.lockedSource});
+    if(s.lockedSource)sourceBound(sources,s.assetId,s.sourceOutTick,"video",s.lockedSource.sha256);
     if(!cut||cut.assetId!==s.assetId||cut.sourceInTick!==s.sourceInTick||cut.sourceOutTick!==s.sourceOutTick||
        cut.timelineStartTick!==s.timelineStartTick||cut.timelineEndTick!==s.timelineEndTick)throw new Error("原声依据与烘焙主画面不一致。");
   }
@@ -195,7 +202,7 @@ function validateBakedAudio(v:LanguageEvidence,p:PictureEvidence,sources:Map<str
       end=span.timelineEndTick;return {...span,trackId:track.trackId};
     });
   });
-  const videoSpans=cuts.map(cut=>{const s=native.get(cut.clipId); return {...cut,...(s?{nativeAudio:{participation:s.participation,gain:s.gain}}:{})};});
+  const videoSpans=cuts.map(cut=>{const s=native.get(cut.clipId); return {...cut,...(s?.lockedSource?{lockedSource:s.lockedSource}:{}),...(s?{nativeAudio:{participation:s.participation,gain:s.gain}}:{})};});
   for(const span of videoSpans)validateVideoTiming(span,p.format.frameRate);
   validateAudioOwnership({audioMode:v.audioMode,videoSpans,audioSpans});
   if (v.dialogueDucking && digest(v.dialogueDucking) !== digest(compileDialogueDucking({ dialogueDucking:true, audioSpans, totalAudioSamples48k:v.samples48k }))) {

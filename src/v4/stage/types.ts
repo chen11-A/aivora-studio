@@ -79,16 +79,18 @@ export interface StageBinding {
 export interface StageState {
   worlds: SceneStage[];
   bindings: StageBinding[];
+  studio?: import("./studio").StudioState;
 }
 
 export type StageCommand =
+  | import("./studio").StudioCommand
   | { type: "setSceneStage"; stage: SceneStage; bindings?: StageBinding[]; planReviewed?: true }
   | { type: "setStageBinding"; binding: StageBinding };
 
 export interface SceneSample {
   sceneId: string;
   performanceTick: number;
-  objects: (Omit<StageObject, "keyframes"> & Omit<PoseKeyframe, "tick">)[];
+  objects: (Omit<StageObject, "keyframes"> & Omit<PoseKeyframe, "tick"> & { color?: string })[];
   camera: Omit<StageCamera, "keyframes"> & Omit<CameraKeyframe, "tick">;
   landmarks: StageLandmark[];
 }

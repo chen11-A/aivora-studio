@@ -23,6 +23,12 @@ export function ShotGroupPanel({
   const [autoDetected, setAutoDetected] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [detectNote, setDetectNote] = useState("");
+  const [boundaries,setBoundaries]=useState<Record<string,{start:number;end:number;detected:number[]}>>({});
+  function provenance(id:string,side:"start"|"end",value:string){
+    const basis=boundaries[id],frame=Number(value);
+    if(value===""||!basis||frame!==basis[side])return "人工";
+    return frame===0||frame===maxFrame?"素材边界":basis.detected.includes(frame)?"检测":"等分推算，需核对";
+  }
 
   const asset = snapshot.assets.find((item) => item.id === assetId && item.kind === "video");
   const frameTick = frameToTick(1, snapshot.timeline.frameRate);
@@ -79,6 +85,8 @@ export function ShotGroupPanel({
           next[seg.shotId] = { start: String(seg.startFrame), end: String(seg.endFrame) };
         }
         setRanges(next);
+        setBoundaries(Object.fromEntries(res.detection.suggestedSegments.map(s=>[s.shotId,
+          {start:s.startFrame,end:s.endFrame,detected:res.detection.cutFrames}])));
         setAutoDetected(true);
         setDetectNote(`FFmpeg 检测到 ${res.detection.cutFrames.length} 处硬切点（预填 ${Object.keys(next).length} 镜），请人工复核后勾选确认。`);
       }
@@ -104,6 +112,7 @@ export function ShotGroupPanel({
           onChange={(e) => {
             setAssetId(e.target.value);
             setRanges({});
+            setBoundaries({});
             setAutoDetected(false);
             setDetectNote("");
           }}
@@ -185,6 +194,7 @@ export function ShotGroupPanel({
                     </label>
                     {range.start !== "" && range.end !== "" && (
                       <small className="tabular">
+                        入点 · {provenance(shot.id,"start",range.start)}　出点 · {provenance(shot.id,"end",range.end)}　
                         {ticksToSeconds(Number(range.start) * frameTick).toFixed(3)}–{ticksToSeconds(Number(range.end) * frameTick).toFixed(3)}s
                       </small>
                     )}

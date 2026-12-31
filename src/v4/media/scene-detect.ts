@@ -133,7 +133,7 @@ export async function detectVideoSceneCuts(
   let activeCuts: number[];
   if (chosen.length >= neededCuts) {
     const topByScore = [...scoredCuts]
-      .filter((c) => chosen.includes(c.frame))
+      .filter((c,i) => chosen.includes(c.frame)&&scoredCuts.findIndex(x=>x.frame===c.frame)===i)
       .slice(0, neededCuts)
       .map((c) => c.frame)
       .sort((a, b) => a - b);

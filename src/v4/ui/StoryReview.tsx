@@ -1,4 +1,5 @@
 import {useState} from "react";
+import {labelFor} from "../film/dialogue";
 import type {DesktopResponse,Snapshot} from "../app/contracts";
 import type {ExtraDesktopResponse,ExtraDesktopRequest} from "../app/extra-contracts";
 import type {OutlinePreparedReview,OutlineProgress} from "../production/outline-session";
@@ -47,7 +48,7 @@ export function StoryReview({snapshot,busy,onProject}:{snapshot:Snapshot;busy:bo
 function CandidateReview({candidate,source,busy,confirm}:{candidate:NonNullable<OutlineProgress["candidate"]>;source:string;busy:boolean;confirm(values:{beatId:string;speakerId:string}[]):void}){
  const [speakers,setSpeakers]=useState<Record<string,string>>({});
  const {outline,speakerReviews,proposedExpansions,actionTextReview}=candidate.value;
- const entity=(id:string)=>outline.entities.find(item=>item.id===id)?.name??id;
+ const entity=(id:string)=>{const e=outline.entities.find(item=>item.id===id);return e?labelFor(e):id;};
  return <section data-testid="outline-candidate"><strong>完整模型纲要候选 · 待人工确认</strong>
   <p>{outline.scenes.length} 场 · {outline.beats.length} 个节拍 · {outline.entities.length} 个身份。结构与原文引文已核查，不代表剧情理解正确或实际完成拍摄。</p>
   <details><summary>核对场次、身份和完整节拍</summary>
@@ -80,7 +81,7 @@ export function DirectorRequestPreview({snapshot,busy,onProject}:{snapshot:Snaps
   }catch(e){if(request.kind==="dispatchDirectorCandidate")setResult(undefined);setError(e instanceof Error?e.message:String(e));}
   finally{setRunning(false);}
  }
- return <details className="panel story-review"><summary>导演模型结构化请求</summary>
+ return <details id="director-unit-review" className="panel story-review"><summary>导演模型结构化请求</summary>
   <button disabled={running||busy||snapshot.film.outline?.scriptRevision!==snapshot.film.scriptRevision} onClick={()=>void invoke({kind:"previewDirectorRequest",...identity})}>编译当前导演请求</button>
   {current?.progress&&<section><p data-testid="director-unit-progress">已核实 {current.progress.completed}/{current.progress.total} 个导演单元；草稿不代表已采用计划。</p>
    <p className="hint">按真实场次和原子节拍划分；当前是本地输入/回复大小规划，不是供应商实际 token 上限。每份请求单独核对权限及赠金。</p>

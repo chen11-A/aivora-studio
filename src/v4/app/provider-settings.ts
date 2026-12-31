@@ -175,10 +175,12 @@ export class ProviderSettingsStore {
     const policy = store.getPolicy();
     const accounts: AccountView[] = store.listAccounts().map((acc) => {
       const usage = store.ledger.scopeUsage(acc.scope.billingScope);
+      const proof = store.verifiedFunding(acc, Date.now());
       return {
         scope: acc.scope,
         label: acc.label,
         models: acc.models,
+        ...(proof ? { fundingVerifiedUntil: proof.expiresAt } : {}),
         ...(acc.checkedAt !== undefined ? { checkedAt: acc.checkedAt } : {}),
         ...(acc.baseUrl ? { baseUrl: acc.baseUrl } : {}),
         fundingTier: acc.fundingTier,
@@ -233,12 +235,16 @@ export class ProviderSettingsStore {
     return this.enqueue(() => this.executeMutating(request));
   }
 
+  private readonly discoveries = new Map<string, symbol>();
   private async discoverOutsideLock(accountId: string): Promise<ProviderSettingsView> {
+    const ticket = Symbol();
+    this.discoveries.set(accountId, ticket);
     const snapshot = await this.enqueue(async () => {
       if (!this.isSecure()) throw new Error("系统密钥库不可用，未访问服务。");
       if (this.runtime) {
         const acc = this.runtime.findAccount(accountId);
         if (!acc) throw new Error("模型账户不存在。");
+        this.runtime.updateAccountModels(acc.scope, [], 0);
         return { scope: acc.scope, keyCipher: acc.keyCipher, baseUrl: acc.baseUrl };
       }
       const state = await this.loadJson();
@@ -259,6 +265,7 @@ export class ProviderSettingsStore {
     });
 
     return this.enqueue(async () => {
+      if (this.discoveries.get(accountId) !== ticket) throw Error("目录刷新已被后续请求取代。");
       if (this.runtime) {
         this.runtime.updateAccountModels(snapshot.scope, result.models, result.checkedAt);
         return this.buildRuntimeView();

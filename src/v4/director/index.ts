@@ -117,7 +117,7 @@ function entityIds(beat: FilmBeat): string[] {
  * A scene location changes only on the author-defined scene boundary.
  */
 function groupKey(beat: FilmBeat): string {
-  return JSON.stringify([beat.sceneId, beat.kind, beat.speakerId ?? null,
+  return JSON.stringify([beat.sceneId, beat.kind, beat.speakerId ?? null, beat.recallAfter ?? null,
     [...new Set(entityIds(beat))].sort()]);
 }
 
@@ -150,7 +150,8 @@ export function proposeDirector(outline: FilmOutline, options: DirectorOptions):
   for (const beat of outline.beats) {
     const frames = estimateFrames(beat, options.frameRate, options);
     const last = groups.at(-1);
-    if (last && groupKey(last.beats[0]!) === groupKey(beat) && last.frames + frames <= limit) {
+    if (last && !beat.separateShot && !last.beats[0]!.separateShot &&
+        groupKey(last.beats[0]!) === groupKey(beat) && last.frames + frames <= limit) {
       last.beats.push(beat);
       last.frames += frames;
     } else {
@@ -209,21 +210,28 @@ export function alignProposalToMeasuredAudio(
 ): DirectorProposal {
   const period = ticksPerFrame(frameRate);
   const byBeat = new Map(outline.beats.map((b) => [b.id, b]));
-  const measuredMap = new Map(measurements.map((m) => [`${m.shotId}::${m.beatId}`, m.durationTick]));
+  const measuredMap = new Map<string, number>();
+  for (const m of measurements) {
+    if (!Number.isSafeInteger(m.durationTick) || m.durationTick <= 0 || measuredMap.has(m.beatId) ||
+      !proposal.shots.some(s => s.id === m.shotId && s.lines.some(l => l.beatId === m.beatId))) throw Error("临时录音必须唯一绑定本稿的一句对白。");
+    measuredMap.set(m.beatId, m.durationTick);
+  }
+  const guideFrames: Record<string, number> = Object.assign(Object.create(null), proposal.guideFrames);
   const shots = proposal.shots.map((shot) => {
     let requiredFrames = 0;
     let touched = false;
     for (const beatId of shot.beatIds) {
       const beat = byBeat.get(beatId)!;
       const estFrames = estimateFrames(beat, frameRate, {});
-      const measuredTick = measuredMap.get(`${shot.id}::${beatId}`);
+      const measuredTick = measuredMap.get(beatId);
       if (measuredTick !== undefined && measuredTick > 0) {
         touched = true;
         // Add 4 frames (~0.13s @ 30fps) of sample-alignment & natural breath margin so speech never clips.
         const measuredFrames = Math.ceil(measuredTick / period) + 4;
-        requiredFrames += Math.max(estFrames, measuredFrames);
+        guideFrames[beatId] = Math.max(estFrames, measuredFrames);
+        requiredFrames += guideFrames[beatId]!;
       } else {
-        requiredFrames += estFrames;
+        requiredFrames += Math.max(estFrames, guideFrames[beatId] ?? 0);
       }
     }
     const nextTick = touched ? Math.max(shot.durationTick, frameToTick(requiredFrames, frameRate)) : shot.durationTick;
@@ -232,6 +240,7 @@ export function alignProposalToMeasuredAudio(
   const nextProposal: DirectorProposal = {
     ...proposal,
     id: newProposalId,
+    guideFrames,
     shots,
   };
   validateDirectorProposal(outline, nextProposal);
@@ -260,7 +269,8 @@ export function compileAnimatic(
     if (!Number.isSafeInteger(shotFrames) || shotFrames <= 0) throw new RangeError("镜头时长必须对齐整帧");
     const shotEnd = frame + shotFrames;
     const members = shot.beatIds.map((id) => byId.get(id)!);
-    const timing = members.map((beat) => estimateFrames(beat, frameRate, options));
+    const timing = members.map((beat) => Math.max(estimateFrames(beat, frameRate, options),
+      Object.hasOwn(proposal.guideFrames ?? {}, beat.id) ? proposal.guideFrames![beat.id]! : 0));
     if (timing.reduce((sum, n) => sum + n, 0) > shotFrames) {
       throw new RangeError(`镜头 ${shot.id} 的时长不足以容纳计划节拍，请延长镜头或核对朗读时长`);
     }

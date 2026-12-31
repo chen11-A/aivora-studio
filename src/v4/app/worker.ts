@@ -1,3 +1,4 @@
+import { heldReviewShots } from "../film/feedback";
 import { OperatorWorkerAuthority, runOperatorRequest, type OperatorWorkerRequest } from "./operator-worker";
 import { LocalPreviewJobs, isLocalPreviewRequest } from "./local-preview-jobs";
 import { randomUUID } from "node:crypto";
@@ -159,7 +160,7 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
         return projectResponse();
       }
       case "open": {
-        const next = openProject(request.directory, validateTimeline);
+        const next = openProject(request.directory, validateTimeline, request.expectedProjectId);
         if (request.expectedProjectId && next.snapshot().project.id !== request.expectedProjectId) {
           next.close();
           throw new Error("最近工程目录的实际工程身份已改变，请手动确认打开。");
@@ -266,12 +267,24 @@ async function mutation(request: WorkerRequest): Promise<WorkerResponse> {
 async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview" | "export" | "handoff" }>): Promise<WorkerResponse> {
   await queue.catch(() => {});
   assertWritableDiskSpace(request.outputPath, request.kind === "frame" ? 4 * 1024 * 1024 : 32 * 1024 * 1024);
-  const snapshot = snapshotAt(request.projectId, request.revision);
+  let snapshot = snapshotAt(request.projectId, request.revision);
+  if(request.kind==="export" && request.episodeId && request.episodeId!==snapshot.production.activeEpisodeId) {
+    const {episodeTimelines}=snapshot.production;
+    const record=episodeTimelines.find(e=>e.episodeId===request.episodeId);
+    if(!record)throw Error("目标分集尚无时间线。");
+    snapshot={...snapshot,timeline:record.timeline,production:{...snapshot.production,activeEpisodeId:request.episodeId,
+      episodeTimelines:episodeTimelines.filter(e=>e!==record)}};
+  }
+  if (request.kind === "export" || request.kind === "handoff") {
+    const held = heldReviewShots(snapshot);
+    if (held.length) throw new Error("当前使用的镜头仍有未解决的退回意见，请先复核再交付：" + held.join("、"));
+  }
   const { plan, options, assetIds, subtitleNotes } = prepareProductionComposition(snapshot, {
     speechEvidence: hasWordHighlights(snapshot) ? current().listSpeechEvidence() : undefined,
     subtitleFontPath: process.env.AIVORA_V4_SUBTITLE_FONT,
     validateAppliedVoice: request.kind !== "frame",
-    normalizeAudio: (request.kind === "preview" || request.kind === "export") && request.normalizeAudio,
+    delivery:request.kind==="export"||request.kind==="handoff",
+    normalizeAudio: request.kind !== "frame" && request.normalizeAudio,
   });
   if (activeRender) {
     if (activeRender.kind === "frame") activeRender.controller.abort();
@@ -299,6 +312,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     }
     const issues = await target.verifyAssets();
     if (issues.some((issue) => paths.has(issue.assetId))) throw new Error("工程素材校验发现问题，请检查原始素材是否完整。");
+    if(request.kind==="export"&&request.validateOnly)return {kind:"seriesValidated"};
     if (request.kind === "handoff") {
       const receipt = await exportHandoff({
         format: request.format === undefined ? "otio" : request.format,

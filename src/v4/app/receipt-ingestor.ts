@@ -41,8 +41,15 @@ export async function ingestProjectReceipts(
   receipts: readonly UnclaimedReceipt[],
   tools: MediaTools,
 ): Promise<string[]> {
+  const seenRequests = new Map<string,string>();
+  for (const item of receipts) {
+    const previous = seenRequests.get(item.requestId);
+    if (previous && previous !== item.receiptId) throw Error("同一请求出现不同回执，需人工核对。");
+    seenRequests.set(item.requestId,item.receiptId);
+  }
   const claimedIds: string[] = [];
   for (const receipt of receipts) {
+    if (claimedIds.includes(receipt.receiptId)) continue;
     const initial = repo.snapshot();
     if (receipt.projectId !== initial.project.id) continue;
     const payload = JSON.parse(receipt.payloadJson) as StagedReceiptPayload;
@@ -262,3 +269,4 @@ export async function ingestProjectReceipts(
   }
   return claimedIds;
 }
+

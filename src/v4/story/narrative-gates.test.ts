@@ -1,3 +1,4 @@
+import {fixtureGrant} from "../providers/funding-test-fixture";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -197,7 +198,7 @@ describe("R3 F01–F04 Narrative Gates, Variants, Cloud Gateway & Disk Safety", 
 
   it("F02/F03 Cloud Gateway: executes protocol-fake AI Director & Image under Tier 2 Grant Ceiling and blocks Tier 3", async () => {
     const root = await makeTempDir("aivora-cloud-");
-    const runtimeStore = new RuntimeStore(join(root, "runtime.v4.sqlite"));
+    const runtimeStore = new RuntimeStore(join(root, "runtime.v4.sqlite"),fixtureGrant);
     const providerSettings = new ProviderSettingsStore(runtimeStore, {
       secureStorageAvailable: () => true,
       encryptSecret: (plain: string) => `enc:${plain}`,

@@ -1,3 +1,4 @@
+import {fixtureGrant} from "../providers/funding-test-fixture";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -125,7 +126,7 @@ describe("R3 Step 4: Character Voice TTS, Local Forced Alignment Degradation, VL
     expect(extracted.durationTick).toBe(secondsToTicks(1));
 
     // 4. Character-bound Google TTS locks `CharacterVoiceProfile` ("Aoede") under Tier 2 Grant-Only reservation!
-    const runtimeStore = new RuntimeStore(join(root, "runtime.v4.sqlite"));
+    const runtimeStore = new RuntimeStore(join(root, "runtime.v4.sqlite"),fixtureGrant);
     const providerSettings = new ProviderSettingsStore(runtimeStore, {
       secureStorageAvailable: () => true,
       encryptSecret: (p: string) => `enc:${p}`,
@@ -236,7 +237,7 @@ describe("R3 Step 4: Character Voice TTS, Local Forced Alignment Degradation, VL
     await runMedia(tools.ffmpegPath, ["-hide_banner", "-y", "-f", "lavfi", "-i", "color=c=0x1d4ed8:s=320x180:r=30:d=1", "-c:v", "libx264", "-preset", "ultrafast", clipA]);
     await runMedia(tools.ffmpegPath, ["-hide_banner", "-y", "-f", "lavfi", "-i", "color=c=0x15803d:s=320x180:r=30:d=1", "-c:v", "libx264", "-preset", "ultrafast", clipB]);
 
-    const runtimeStore = new RuntimeStore(join(root, "runtime.v4.sqlite"));
+    const runtimeStore = new RuntimeStore(join(root, "runtime.v4.sqlite"),fixtureGrant);
     const providerSettings = new ProviderSettingsStore(runtimeStore, {
       secureStorageAvailable: () => true,
       encryptSecret: (p: string) => `enc:${p}`,

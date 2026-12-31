@@ -3,7 +3,10 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectAsset, ProjectSnapshot } from "../core";
 import { currentDirectorProposal, type DirectorShot } from "../film";
-import { selectShotReferenceCandidates } from "../film/shot-references";
+import { shotStudio } from "../stage/studio";
+import { eventPrompt } from "../film/events";
+import { activeRevisionCards } from "../film/feedback";
+import { continuityBasis, displayEndpoint } from "../app/continuity-basis";
 import type { MediaTools, ResolveMedia } from "../media";
 import { publishNew, runMedia } from "../media/process";
 import { readOmniReference, type ModelCapability, type OmniMode, type OmniReference } from "../providers";
@@ -30,6 +33,8 @@ export interface ContinuationPlan {
   readonly referenceCandidateIds: string[];
   readonly references: OmniReference[];
   readonly dependsOnShotId?: string;
+  readonly studioBasis?: string;
+  readonly selectedReferenceIds?: string[];
   readonly revisionCardIds: string[];
 }
 
@@ -88,8 +93,8 @@ export async function extractExactFrameReference(
   tools: MediaTools,
   signal?: AbortSignal,
 ): Promise<OmniReference> {
-  const frameTick = frameToTick(1, frameRate);
-  const clampedTick = Math.max(0, Math.floor(atTick / frameTick) * frameTick);
+  if (frameToTick(1, frameRate) <= 0) throw Error("帧率无效。");
+  const clampedTick = Math.max(0, atTick);
   const timestampSec = Math.max(0, ticksToSeconds(clampedTick));
   await publishNew(outputPath, ".png", signal, async (tempPath) => {
     await runMedia(tools.ffmpegPath, [
@@ -114,6 +119,12 @@ export async function extractExactFrameReference(
   return readOmniReference(outputPath, "image/png", sha256Hex(bytes), tools, signal);
 }
 
+async function verifiedPath(point:{assetId:string;sha256:string}, resolve:ResolveMedia) {
+  const path=await resolve(point.assetId);
+  if (sha256Hex(await readFile(path))!==point.sha256) throw Error("端点视频已变化。");
+  return path;
+}
+
 function findAdoptedTake(
   snapshot: ProjectSnapshot<TimelineDocument>,
   shotId: string,
@@ -136,8 +147,9 @@ function buildShotNarrativePrompt(
   const beats = shot.beatIds
     .map((id) => outline.beats.find((b) => b.id === id))
     .filter((b): b is NonNullable<typeof b> => Boolean(b));
-  const style = snapshot.project.intent?.visualStyle?.trim();
-  const cards = (snapshot.film.revisionCards ?? []).filter((c) => c.shotId === shot.id);
+  const { visualStyle: style, motion } = shotStudio(snapshot, shot);
+  const camera = motion ?? shot.cameraIntent;
+  const cards = activeRevisionCards(snapshot, shot.id);
 
   const beatLines = beats.map((b) => {
     if (b.kind === "dialogue") {
@@ -150,11 +162,11 @@ function buildShotNarrativePrompt(
   const parts = [
     style ? `视觉风格：${style}。` : "",
     `场次：${scene?.title ?? shot.sceneId}${loc ? `（地点：${loc.name}）` : ""}。`,
-    `镜头类型：${shot.category ?? shot.title}${shot.cameraIntent ? `，机位运动：${shot.cameraIntent}` : ""}。`,
-    continuityNote,
+    `镜头类型：${shot.category ?? shot.title}${camera ? `，机位运动：${camera}` : ""}。`,
+    continuityNote, eventPrompt(outline, shot),
     `必演叙事节拍：\n${beatLines.join("\n")}`,
     cards.length
-      ? `导演修订要求（必须修正）：\n${cards.map((c) => `- [${c.category}] ${c.issueSummary} → ${c.actionInstruction}`).join("\n")}`
+      ? `导演修订要求（必须修正）：\n${cards.map((c) => `- ${c.actionInstruction}`).join("\n")}`
       : "",
   ].filter(Boolean);
 
@@ -180,7 +192,7 @@ function clampProviderDuration(rawSeconds: number, capability: ModelCapability, 
 
 /**
  * Compiles an R3 F06 continuity-aware generation plan for a director shot:
- * - `same-camera`: extracts exact tail frame (`sourceOutTick - frameTick`) from upstream adopted take as `first-frame`.
+ * - `same-camera`: extracts the mapped final displayed frame from upstream adopted take as `first-frame`.
  * - `camera-switch`: carries adopted character/location/prop references (`references`) with fresh camera angle, WITHOUT locking upstream tail frame.
  * - `cross-scene`: resets spatial continuity to the new scene's adopted references.
  */
@@ -202,7 +214,7 @@ export async function compileShotContinuationPlan(
   const shot = proposal.shots[idx]!;
   const prevShot = idx > 0 ? proposal.shots[idx - 1] : undefined;
 
-  const continuityMode: ContinuationPlan["continuityMode"] = shot.continuityMode ?? (
+  const continuityMode: ContinuationPlan["continuityMode"] = shotStudio(snapshot, shot).continuityMode ?? shot.continuityMode ?? (
     !prevShot || prevShot.sceneId !== shot.sceneId
       ? "cross-scene"
       : shot.category === "reaction" || prevShot.category !== shot.category
@@ -213,29 +225,27 @@ export async function compileShotContinuationPlan(
   const aspectRatio: "16:9" | "9:16" =
     snapshot.project.intent?.aspectRatio ?? (snapshot.timeline.height > snapshot.timeline.width ? "9:16" : "16:9");
   const modes = supportedModes(capability);
-  const selectedCandidates = selectShotReferenceCandidates(snapshot.film, shot);
-  const frameTick = frameToTick(1, snapshot.timeline.frameRate);
+  const studio = shotStudio(snapshot, shot);
+  if (studio.issues.length) throw Error(studio.issues.join("；"));
+  const selectedCandidates = studio.references;
+  const selected = { studioBasis: studio.basis, selectedReferenceIds: selectedCandidates.map(c => c.id) };
+
 
   await mkdir(stagingDir, { recursive: true });
 
   // 1. Same-camera relay: prefer exact upstream last frame as `first-frame`.
   if (continuityMode === "same-camera" && prevShot && prevShot.sceneId === shot.sceneId) {
-    const upstreamAdopted = findAdoptedTake(snapshot, prevShot.id);
-    const upstreamSource = options.overrideUpstreamVideoPath ?? (
-      upstreamAdopted
-        ? {
-            path: await resolveMedia(upstreamAdopted.asset.id),
-            durationTick: upstreamAdopted.take.sourceOutTick,
-          }
-        : undefined
-    );
-    if (upstreamSource && modes.includes("first-frame")) {
-      const tailTick = Math.max(0, upstreamSource.durationTick - frameTick);
+    if (options.overrideUpstreamVideoPath) throw Error("新回片尚未采用和复核，禁止作为下一镜的依据。");
+    const basis = continuityBasis(snapshot, shot.id);
+    if (basis.previous.shotId !== prevShot.id || !modes.includes("first-frame")) throw Error("缺真实同机位承接依据或首帧槽。");
+    const path = await resolveMedia(basis.previous.assetId);
+    if (sha256Hex(await readFile(path)) !== basis.previous.sha256) throw Error("上游采用视频内容已变化。");
+    {
       const tailPng = join(stagingDir, `relay-${prevShot.id}-to-${shot.id}.png`);
       const tailRef = await extractExactFrameReference(
-        upstreamSource.path,
-        tailTick,
-        snapshot.timeline.frameRate,
+        path,
+        basis.sourceTick,
+        basis.frameRate,
         tailPng,
         tools,
         signal,
@@ -253,7 +263,7 @@ export async function compileShotContinuationPlan(
         prompt,
         durationSeconds,
         aspectRatio,
-        referenceCandidateIds: selectedCandidates.map((c) => c.id),
+        ...selected, referenceCandidateIds: [],
         references: [tailRef],
         dependsOnShotId: prevShot.id,
         revisionCardIds,
@@ -265,9 +275,10 @@ export async function compileShotContinuationPlan(
   const maxRefImages = (capability.scope.provider ?? "google") === "volcengine" ? 4 : 6;
   const entityRefs: OmniReference[] = [];
   const usedCandidateIds: string[] = [];
-  for (const cand of selectedCandidates.slice(0, maxRefImages)) {
+  if (selectedCandidates.length > maxRefImages) throw Error("已选参考超出模型槽位，请明确精简后再确认。");
+  for (const cand of selectedCandidates) {
     const asset = snapshot.assets.find((a) => a.id === cand.assetId && a.kind === "image");
-    if (!asset) continue;
+    if (!asset) throw Error("已选参考素材缺失，请补图。");
     const path = await resolveMedia(asset.id);
     entityRefs.push(await readOmniReference(path, "image/auto", asset.sha256, tools, signal));
     usedCandidateIds.push(cand.id);
@@ -283,6 +294,7 @@ export async function compileShotContinuationPlan(
   }
 
   const finalRefs = mode === "text" ? [] : mode === "first-frame" ? entityRefs.slice(0, 1) : entityRefs;
+  if (finalRefs.length !== selectedCandidates.length) throw Error("无法发送所有选定参考，已阻止降级。");
   const continuityNote = continuityMode === "camera-switch"
     ? "连戏模式：同场切机位（正反打/景别切换），保持同一场景空间、角色服装道具与视线轴线一致，不锁定上一镜头尾帧构图。"
     : "连戏模式：跨场空间建立，按新场次环境与当前镜头变体参考建立画面。";
@@ -296,7 +308,7 @@ export async function compileShotContinuationPlan(
     prompt,
     durationSeconds,
     aspectRatio,
-    referenceCandidateIds: mode === "text" ? [] : usedCandidateIds.slice(0, finalRefs.length),
+    ...selected, referenceCandidateIds: mode === "text" ? [] : usedCandidateIds.slice(0, finalRefs.length),
     references: finalRefs,
     ...(continuityMode === "same-camera" && prevShot && prevShot.sceneId === shot.sceneId ? { dependsOnShotId: prevShot.id } : {}),
     revisionCardIds,
@@ -334,7 +346,10 @@ export async function compilePartialReshootPlan(
   const frameTick = frameToTick(1, snapshot.timeline.frameRate);
   const aspectRatio: "16:9" | "9:16" =
     snapshot.project.intent?.aspectRatio ?? (snapshot.timeline.height > snapshot.timeline.width ? "9:16" : "16:9");
-  const selectedCandidates = selectShotReferenceCandidates(snapshot.film, shot);
+  const studio = shotStudio(snapshot, shot);
+  if (studio.issues.length) throw Error(studio.issues.join("；"));
+  const selectedCandidates = studio.references;
+  const selected = { studioBasis: studio.basis, selectedReferenceIds: selectedCandidates.map(c => c.id) };
   await mkdir(stagingDir, { recursive: true });
 
   if (input.reshootMode === "seam-bridge") {
@@ -349,17 +364,20 @@ export async function compilePartialReshootPlan(
     if (!leftAdopted || !rightAdopted) {
       throw new Error("首尾帧接缝桥接需要相邻前后镜头均已有已采用视频片段，才能提取真实末帧与首帧。");
     }
+    if (!idx || rightShotId !== proposal.shots[idx + 1]?.id) throw Error("请核实桥接前后镜。");
+    const left = displayEndpoint(snapshot,leftShotId,"last");
+    const right = displayEndpoint(snapshot,rightAdopted.take.shotId,"first");
     const leftTail = await extractExactFrameReference(
-      await resolveMedia(leftAdopted.asset.id),
-      Math.max(0, leftAdopted.take.sourceOutTick - frameTick),
+      await verifiedPath(left,resolveMedia),
+      left.sourceTick,
       snapshot.timeline.frameRate,
       join(stagingDir, `seam-first-${shot.id}.png`),
       tools,
       signal,
     );
     const rightHead = await extractExactFrameReference(
-      await resolveMedia(rightAdopted.asset.id),
-      rightAdopted.take.sourceInTick,
+      await verifiedPath(right,resolveMedia),
+      right.sourceTick,
       snapshot.timeline.frameRate,
       join(stagingDir, `seam-last-${shot.id}.png`),
       tools,
@@ -377,7 +395,7 @@ export async function compilePartialReshootPlan(
       prompt,
       durationSeconds: clampProviderDuration(ticksToSeconds(shot.durationTick), capability, "first-last"),
       aspectRatio,
-      referenceCandidateIds: selectedCandidates.map((c) => c.id),
+      ...selected, referenceCandidateIds: [],
       references: [leftTail, rightHead],
       revisionCardIds,
     };
@@ -391,12 +409,14 @@ export async function compilePartialReshootPlan(
   if (!currentAdopted) {
     throw new Error("后半段续拍需要先为当前镜头选定基础候选片段。");
   }
-  const totalFrames = Math.max(2, Math.floor((currentAdopted.take.sourceOutTick - currentAdopted.take.sourceInTick) / frameTick));
-  const splitFrame = Math.max(1, Math.min(totalFrames - 1, input.splitAtFrame ?? Math.floor(totalFrames / 2)));
-  const anchorTick = currentAdopted.take.sourceInTick + splitFrame * frameTick;
+  const splitFrame = input.splitAtFrame;
+  if (splitFrame === undefined || !Number.isSafeInteger(splitFrame) || splitFrame < 1) throw Error("请选择镜内续拍起始帧。");
+  const anchor = displayEndpoint(snapshot,shot.id,splitFrame);
+  const totalFrames = anchor.outputFrames;
+  if (splitFrame >= totalFrames) throw Error("续拍起始帧越界。");
   const anchorRef = await extractExactFrameReference(
-    await resolveMedia(currentAdopted.asset.id),
-    anchorTick,
+    await verifiedPath(anchor,resolveMedia),
+    anchor.sourceTick,
     snapshot.timeline.frameRate,
     join(stagingDir, `tail-anchor-${shot.id}-${splitFrame}.png`),
     tools,
@@ -415,7 +435,7 @@ export async function compilePartialReshootPlan(
     prompt,
     durationSeconds: clampProviderDuration(remainingSec, capability, "first-frame"),
     aspectRatio,
-    referenceCandidateIds: selectedCandidates.map((c) => c.id),
+    ...selected, referenceCandidateIds: [],
     references: [anchorRef],
     revisionCardIds,
   };

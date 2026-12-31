@@ -2,6 +2,7 @@ import type { ProjectEpisode, ProjectScene } from "../core/types";
 import { canonicalJson, detached } from "../core/json";
 import { reviewActionText, validateFilmOutline, type ActionTextReview, type FilmBeat, type FilmEntity, type FilmOutline } from "../film";
 import { byId } from "../film/validation";
+import { sourceTurns } from "../film/dialogue";
 import type { JobInput } from "../providers/contracts";
 import { assertApproved, storyDigest, sourceHash, validBoundary, type ApprovedSegmentation, type SegmentationScope, type SourceChunk } from "./source";
 import { outlineResponseSchema, transportSchema, type Expansion, type SourceQuote } from "./schema";
@@ -88,11 +89,9 @@ function exactQuote(data: OutlineRequestData, evidence: SourceQuote): string {
 
 function explicitSpeech(quote: string, entities: Map<string, FilmEntity>) {
   const characters = [...entities.values()].filter((entity) => entity.kind === "character");
-  return quote.split(/\r?\n/u).flatMap((line) => {
-    const label = /^\s*(?:[-*]\s*)?([^：:\n]+)[：:]\s*(.+?)\s*$/u.exec(line);
-    const name = label?.[1]?.trim();
+  return sourceTurns(quote).flatMap(({ name, text }) => {
     const matches = characters.filter((entity) => entity.name === name);
-    return matches.length === 1 ? [{ speakerId: matches[0]!.id, text: label![2]!.trim().replace(/^[“"「『]|[”"」』]$/gu, "") }] : [];
+    return matches.length === 1 ? [{ speakerId: matches[0]!.id, text }] : [];
   });
 }
 

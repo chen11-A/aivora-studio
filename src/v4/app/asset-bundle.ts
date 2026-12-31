@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { CrossProjectAssetProvenance, ProjectAsset, ProjectRepository } from "../core";
 import type { AssetCandidate, FilmEntity, FilmVariant } from "../film";
@@ -54,7 +54,9 @@ export async function exportEntityAssetBundle(
   );
   if (!candidates.length) throw new Error("该资产尚无已绑定参考图，无法导出共享资产包。");
 
-  await mkdir(join(outputDir, "files"), { recursive: true });
+  await mkdir(outputDir, { recursive: true });
+  if (!(await lstat(outputDir)).isDirectory()) throw Error("共享目录不可为链接。");
+  await mkdir(join(outputDir, "files"));
   const variantKeys = new Map(variants.map((v, idx) => [v.id, `variant-${idx + 1}`]));
   const adoptedIds = new Set(snapshot.film.adoptions.map((a) => a.candidateId));
   const references: SharedAssetBundleManifest["references"] = [];
@@ -68,7 +70,7 @@ export async function exportEntityAssetBundle(
     if (actualSha !== asset.sha256) throw new Error("源参考图片字节摘要不匹配，已中止导出。");
     const ext = extname(asset.relativePath) || ".png";
     const fileName = `ref-${index + 1}-${asset.sha256.slice(0, 12)}${ext}`;
-    await copyFile(sourcePath, join(outputDir, "files", fileName));
+    await writeFile(join(outputDir, "files", fileName), bytes, {flag:"wx"});
     references.push({
       fileName,
       originalName: asset.name,
@@ -108,6 +110,8 @@ export async function importEntityAssetBundle(
   bundleDir: string,
   tools: MediaTools,
 ): Promise<{ entityId: string; importedReferences: number }> {
+  if (!(await lstat(bundleDir)).isDirectory() || !(await lstat(join(bundleDir,"files"))).isDirectory()
+      || !(await lstat(join(bundleDir,"manifest.json"))).isFile()) throw Error("共享包路径无效或为链接。");
   const manifest = JSON.parse(await readFile(join(bundleDir, "manifest.json"), "utf8")) as SharedAssetBundleManifest;
   if (manifest.schema !== "aivora-shared-asset-bundle-v1") {
     throw new Error("不支持的共享资产包格式。");
@@ -118,6 +122,29 @@ export async function importEntityAssetBundle(
     throw new Error("请先在目标工程确认当前故事节拍，再导入跨工程共享资产包。");
   }
 
+  if (!manifest.references.length || new Set(manifest.references.map(r=>r.fileName.toLowerCase())).size !== manifest.references.length)
+    throw Error("共享包缺少引用或存在同名文件。");
+  const matches = outline.entities.filter(e=>e.kind===manifest.entity.kind && e.name===manifest.entity.name);
+  if (matches.length>1) throw Error("同名实体不唯一，请先区分目标。");
+  const prepared = new Map<SharedAssetBundleManifest["references"][number],Awaited<ReturnType<typeof importMedia>>>();
+  for (const ref of manifest.references) {
+    if (ref.variantExportKey && !manifest.variants.some(v=>v.exportKey===ref.variantExportKey)) throw Error("共享包版本引用缺失。");
+    const filePath = join(bundleDir, "files", ref.fileName);
+    if (!/^ref-[1-9][0-9]*-[0-9a-f]{12}[.][a-z0-9]+$/i.test(ref.fileName)) throw Error("共享包文件名无效。");
+    const stat = await lstat(filePath);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size !== ref.byteLength) throw Error("共享文件类型或长度无效。");
+    const bytes = await readFile(filePath);
+    if (createHash("sha256").update(bytes).digest("hex") !== ref.sha256) {
+      throw new Error(`共享资产文件 ${ref.fileName} 摘要校验失败。`);
+    }
+    const imported = await importMedia(filePath, repo.projectDir, tools);
+    if (imported.kind !== "image" || imported.sha256 !== ref.sha256) {
+      throw new Error("导入共享参考图摘要不符。");
+    }
+
+    prepared.set(ref,imported);
+  }
+  return repo.commitAssetBundle(snap.revision, () => {
   let targetEntity = outline.entities.find((e) => e.kind === manifest.entity.kind && e.name === manifest.entity.name);
   if (!targetEntity) {
     targetEntity = { id: randomUUID(), kind: manifest.entity.kind, name: manifest.entity.name };
@@ -168,15 +195,7 @@ export async function importEntityAssetBundle(
 
   let count = 0;
   for (const ref of manifest.references) {
-    const filePath = join(bundleDir, "files", ref.fileName);
-    const bytes = await readFile(filePath);
-    if (createHash("sha256").update(bytes).digest("hex") !== ref.sha256) {
-      throw new Error(`共享资产文件 ${ref.fileName} 摘要校验失败。`);
-    }
-    const imported = await importMedia(filePath, repo.projectDir, tools);
-    if (imported.kind !== "image" || imported.sha256 !== ref.sha256) {
-      throw new Error("导入共享参考图摘要不符。");
-    }
+    const imported = prepared.get(ref)!;
     const existingSameHash = snap.assets.find((a) => a.sha256 === imported.sha256 && a.kind === "image");
     const asset: ProjectAsset = existingSameHash ?? {
       id: randomUUID(),
@@ -221,4 +240,6 @@ export async function importEntityAssetBundle(
   }
 
   return { entityId: targetEntity.id, importedReferences: count };
+  });
 }
+

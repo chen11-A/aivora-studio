@@ -20,6 +20,8 @@ export interface FilmBeat {
   sceneId: string;
   kind: "action" | "dialogue";
   text: string;
+  /** Manual production boundary. Keep this entire beat in its own shot. */
+  separateShot?: boolean;
   /** UTF-16 offsets, half-open in the exact archived source. */
   sourceStart: number;
   sourceEnd: number;
@@ -31,7 +33,27 @@ export interface FilmBeat {
   cause?: string;
   consequence?: string;
   mustShowAction?: string;
+  actionSource?: "derived" | "author";
+  /** The author's action is valid only for this exact beat text. */
+  actionForText?: string;
+  lineApproval?: {
+    scriptRevision: string; sourceStart: number; sourceEnd: number; original: string;
+    speakerId: string; text: string; beatId: string;
+  };
+  /** An earlier source event may seed a separate memory, never the reverse. */
+  recallAfter?: string;
+  handoff?: {
+    propId: string;
+    before: Grip | null;
+    after: Grip | null;
+    event: "hold" | "take" | "leave" | "change-hand" | "transfer";
+  };
+  knowledge?: {
+    characterId: string; fact: string; channel: "saw" | "heard" | "believes" | "retract";
+  };
+  reveal?: { show?: string; withhold?: string };
 }
+export type Grip = { holderId: string; hand: "left" | "right" | "both" };
 
 export interface FilmOutline {
   id: string;
@@ -90,6 +112,8 @@ export interface DirectorProposal {
   scriptRevision: string;
   outlineId: string;
   shots: DirectorShot[];
+  /** Audio allocations are editing evidence only. They never change the spoken text. */
+  guideFrames?: Record<string, number>;
   /** Optional planned guidance only; old/manual plans have no structured review. */
   review?: DirectorPlanReview;
 }
@@ -130,7 +154,53 @@ export interface DirectorRevisionCard {
   issueSummary: string;
   actionInstruction: string;
   createdAt: string;
+  evidence?: FindingLink;
+  scope?: "performance" | "camera" | "sound" | "lettering" | "review";
+  disposition?: "repair" | "reject";
+  /** Written by the project mutation, never trusted from the editor. */
+  context?: string;
+  revoked?: boolean;
+  techniqueId?: string;
+  attempt?: number;
+  protections?: string;
 }
+
+export interface FindingLink {
+  findingIndex: number;
+  recordId: string;
+  evidenceDigest: string;
+  basis: import("../observations/contracts").ObservationBasis;
+  frameIds: string[];
+  targetIndex: number;
+}
+
+export interface StudySegment {
+  id: string; assetId: string; sha256: string; startTick: number; endTick: number;
+  localOnly: true; rightsNote: string;
+  marks: { tick: number; track: "action"|"camera"|"dialogue"|"sound"|"inference"|"manual-cut"; text: string }[];
+  revoked?: boolean;
+}
+export interface DirectorTechnique {
+  id: string; stage: "video"; version: number; title: string;
+  applies: string; exclude: string; example: string; counterexample: string;
+  evidence?: FindingLink; studyId?: string; context?: string; projectId?: string;
+  digest?: string;
+  revoked?: boolean;
+}
+export interface DirectorPreference {
+  id: string; evidence: FindingLink;
+  reason: "compared" | "only" | "budget" | "unseen";
+  attribute: "action" | "pause" | "camera" | "lettering";
+  watchedOrder: string[]; note: string; context?: string; revoked?: boolean;
+}
+export type DirectorDecision =
+  | { kind: "withdraw"; target: "revision" | "technique" | "study" | "preference"; id: string }
+  | { kind: "study"; segment: StudySegment }
+  | { kind: "technique"; technique: DirectorTechnique }
+  | { kind: "applyTechnique"; techniqueId: string; shotId: string; cardId: string;
+      reviewedAgainst: string; instruction: string; createdAt: string }
+  | { kind: "preference"; preference: DirectorPreference }
+  | { kind: "compact"; proposalId: string; id: string };
 
 export interface FilmState {
   scriptRevision: string;
@@ -143,9 +213,13 @@ export interface FilmState {
   candidates: AssetCandidate[];
   adoptions: AssetAdoption[];
   revisionCards?: DirectorRevisionCard[];
+  techniques?: DirectorTechnique[];
+  studies?: StudySegment[];
+  preferences?: DirectorPreference[];
 }
 
 export type FilmCommand =
+  | { type: "directorDecision"; decision: DirectorDecision }
   | { type: "addFilmVariant"; variant: FilmVariant }
   | { type: "setFilmOutline"; outline: FilmOutline }
   | { type: "addDirectorProposal"; proposal: DirectorProposal }

@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
 import { currentDirectorProposal } from "../film";
 import { ticksToSeconds } from "../timeline";
+import { displayEndpoint } from "../app/continuity-basis";
 
 interface Props {
   readonly snapshot: Snapshot;
@@ -19,6 +20,7 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
   const shots = (proposal ? proposal.shots : snapshot.shots).filter((s) => scenes.some((sc) => sc.id === s.sceneId));
   const videoClips = snapshot.timeline.tracks.find((t) => t.kind === "video")?.clips ?? [];
   const [reshootModes, setReshootModes] = useState<Record<string, "full" | "seam-bridge" | "tail-extend">>({});
+  const [splits,setSplits]=useState<Record<string,string>>({});
 
   if (!shots.length) {
     return (
@@ -77,6 +79,17 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
                 const adoptedClip = videoClips.find((c) => (c.shotId ?? c.id) === shot.id);
                 const revisionCards = (snapshot.film.revisionCards ?? []).filter((c) => c.shotId === shot.id);
                 const mode = reshootModes[shot.id] ?? "full";
+                const key=JSON.stringify([snapshot.project.id,snapshot.revision,shot.id,selectedTakeId]);
+                const splitAtFrame=Number(splits[key]||NaN);
+                let tailError="",frameCount=0;
+                if(mode==="tail-extend"){
+                  try{
+                    frameCount=displayEndpoint(snapshot,shot.id,"last").outputFrames;
+                    if(!Number.isSafeInteger(splitAtFrame)||splitAtFrame<1||splitAtFrame>=frameCount)
+                      throw Error("请在现有剪辑内指定保留帧数，至少保留一帧并留出一帧重拍。");
+                    displayEndpoint(snapshot,shot.id,splitAtFrame);
+                  }catch(error){tailError=error instanceof Error?error.message:String(error);}
+                }
 
                 return (
                   <article className="canvas-node" key={shot.id}>
@@ -145,7 +158,10 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
                             </small>
                             <button
                               disabled={busy || locked || !isCurrent || isPicked}
-                              onClick={() => edit({ type: "adoptShotTake", takeId: take.id }, "采用画布候选")}
+                              onClick={() => {
+                                if(adoptedClip&&!window.confirm("将换用整条候选，可能改变剪点和声音。只换部分画面并保留原声请到剪辑页。仍采用整条？"))return;
+                                edit({ type: "adoptShotTake", takeId: take.id }, "采用画布候选");
+                              }}
                             >
                               {isPicked ? "当前采用" : "切换采用"}
                             </button>
@@ -166,14 +182,20 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
                           <option value="seam-bridge">接缝首尾桥接重拍</option>
                           <option value="tail-extend">尾帧顺接延展重拍</option>
                         </select>
+                        {mode==="tail-extend"&&<label className="field">从镜内第几帧开始重拍（零起）
+                          <input type="number" min={1} max={frameCount-1} step={1} disabled={busy||locked}
+                            value={splits[key]??""} onChange={e=>setSplits({...splits,[key]:e.target.value})}/>
+                          <small>{tailError||`前 ${splitAtFrame} 帧不改，待换 ${frameCount-splitAtFrame} 帧。回片只进候选，须在剪辑页核对源窗并保声试剪。`}</small>
+                        </label>}
                         <button
-                          disabled={busy || locked || (mode === "seam-bridge" && !next)}
+                          disabled={busy || locked || !!tailError || (mode === "seam-bridge" && !next)}
                           onClick={() => void act({
                             kind: "cloudVideo",
                             projectId: snapshot.project.id,
                             revision: snapshot.revision,
                             shotId: shot.id,
                             ...(mode === "full" ? {} : { reshootMode: mode }),
+                            ...(mode==="tail-extend"?{splitAtFrame}:{}),
                             ...(mode === "seam-bridge" && next ? { nextShotId: next.id } : {}),
                           }, mode === "full" ? "云端生成镜头视频" : "云端局部重拍")}
                         >

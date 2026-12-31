@@ -13,7 +13,13 @@ type Vec = [number, number, number];
 
 const STAGE_PALETTE = ["#e09f3e", "#5ec299", "#94a3b8"] as const;
 
-export function ThreePreview({ sample }: { sample: Sample }) {
+export function fitCamera(width: number, height: number, aspect: number) {
+  const w = Math.min(width, height * aspect);
+  return { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(w / aspect)) };
+}
+
+type PreviewProps = { sample: Sample; aspect: number };
+export function ThreePreview({ sample, aspect }: PreviewProps) {
   const host = useRef<HTMLDivElement>(null);
   const [fallback, setFallback] = useState(false);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -28,7 +34,8 @@ export function ThreePreview({ sample }: { sample: Sample }) {
       setFallback(true);
       return;
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(1);
+    renderer.domElement.style.objectFit = "contain";
     renderer.domElement.setAttribute("aria-label", "3D 实际代理画面");
     renderer.domElement.dataset.renderer = "webgl";
     target.append(renderer.domElement);
@@ -70,7 +77,7 @@ export function ThreePreview({ sample }: { sample: Sample }) {
 
     sample.landmarks.forEach((item) => mesh(new THREE.BoxGeometry(...item.size), "#4b5563", item.position));
     sample.objects.forEach((item, index) => {
-      const color = STAGE_PALETTE[index % STAGE_PALETTE.length]!;
+      const color = item.color ?? STAGE_PALETTE[index % STAGE_PALETTE.length]!;
       const [x, y, z] = item.size;
       const geom =
         item.shape === "capsule"
@@ -94,8 +101,9 @@ export function ThreePreview({ sample }: { sample: Sample }) {
       const width = target.clientWidth;
       const height = target.clientHeight;
       if (!width || !height) return;
-      renderer.setSize(width, height, false);
-      camera.aspect = width / height;
+      const fitted = fitCamera(width, height, aspect);
+      renderer.setSize(fitted.width, fitted.height, false);
+      camera.aspect = aspect;
       camera.updateProjectionMatrix();
       renderer.render(scene, camera);
       renderer.domElement.dataset.rendered = "true";
@@ -115,12 +123,13 @@ export function ThreePreview({ sample }: { sample: Sample }) {
         }
       });
     };
-  }, [sample]);
+  }, [sample, aspect]);
 
-  return <div className="stage-canvas" ref={host}>{fallback && <ProjectedStage sample={sample} />}</div>;
+  return <div className="stage-canvas" data-aspect={aspect} style={{ background: "#080b10" }} ref={host}>
+    {fallback && <ProjectedStage sample={sample} aspect={aspect} />}</div>;
 }
 
-function ProjectedStage({ sample }: { sample: Sample }) {
+function ProjectedStage({ sample, aspect }: PreviewProps) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
@@ -128,14 +137,14 @@ function ProjectedStage({ sample }: { sample: Sample }) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const draw = () => {
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
+      if (!canvas.clientWidth || !canvas.clientHeight) return;
+      const { width: w, height: h } = fitCamera(canvas.clientWidth, canvas.clientHeight, aspect);
       if (!w || !h) return;
       canvas.width = w;
       canvas.height = h;
       ctx.fillStyle = "#12161e";
       ctx.fillRect(0, 0, w, h);
-      const camera = new THREE.PerspectiveCamera(sample.camera.fov, w / h, 0.05, 300);
+      const camera = new THREE.PerspectiveCamera(sample.camera.fov, aspect, 0.05, 300);
       camera.position.set(...sample.camera.position);
       camera.lookAt(...sample.camera.target);
       camera.updateMatrixWorld();
@@ -180,7 +189,7 @@ function ProjectedStage({ sample }: { sample: Sample }) {
       };
       sample.landmarks.forEach((item) => shape(item.size, item.position, [0, 0, 0], "#6b7280", "box"));
       sample.objects.forEach((item, index) => {
-        shape(item.size, item.position, item.rotation, STAGE_PALETTE[index % STAGE_PALETTE.length]!, item.shape);
+        shape(item.size, item.position, item.rotation, item.color ?? STAGE_PALETTE[index % STAGE_PALETTE.length]!, item.shape);
         if (item.shape === "capsule") {
           const a = new THREE.Vector3(...item.position);
           const b = new THREE.Vector3(0, 0, Math.max(item.size[0], item.size[2]) * 1.7).applyEuler(new THREE.Euler(...item.rotation)).add(a);
@@ -197,9 +206,9 @@ function ProjectedStage({ sample }: { sample: Sample }) {
     resize.observe(canvas);
     draw();
     return () => resize.disconnect();
-  }, [sample]);
+  }, [sample, aspect]);
 
-  return <canvas ref={ref} aria-label="3D 实际代理画面" data-renderer="canvas-perspective" />;
+  return <canvas ref={ref} style={{objectFit:"contain"}} aria-label="3D 实际代理画面" data-renderer="canvas-perspective" />;
 }
 
 export function StageView({
@@ -234,7 +243,7 @@ export function StageView({
               </small>
               {item.sample ? (
                 <div className="stage-view">
-                  <ThreePreview sample={item.sample} />
+                  <ThreePreview aspect={plan.width / plan.height} sample={item.sample} />
                 </div>
               ) : (
                 <p className="hint">该源时刻没有有效舞台关联；不伪造姿态。</p>
@@ -345,7 +354,7 @@ export function StageView({
       data-clip-id={sample.clipId}
       data-camera-x={sample.camera.position[0]}
     >
-      <ThreePreview sample={sample} />
+      <ThreePreview aspect={plan.width / plan.height} sample={sample} />
       <div className="stage-overlay">
         3D 本地代理 · 机位：{sample.camera.name} · FOV {sample.camera.fov}°{oldPlan ? " · 历史调度" : ""}
         <br />

@@ -54,6 +54,7 @@ import type { SubtitleRenderOptions } from "./subtitle-render";
 import type { LoudnessMeasurement, LoudnessReport, LoudnessTarget } from "./loudness";
 export type { SubtitleRenderOptions, LoudnessReport, LoudnessTarget, LoudnessMeasurement };
 export interface MediaRenderOptions {
+  dialogueWindows?: readonly import("./dialogue-coverage").DialogueWindow[];
   overlay?: OverlayPlan;
   subtitles?: SubtitleRenderOptions;
   loudness?: LoudnessTarget;

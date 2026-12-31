@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { decide } from "../director/decisions";
+import { bindCard } from "../film/feedback";
 import type { AssetCandidate, DirectorProposal, FilmCommand, FilmOutline, FilmState, FilmVariant, ScriptSource } from "../film/types";
 import { byId, currentOutline, plannedReferencesCurrent, validateDirectorProposal, validateFilmOutline } from "../film/validation";
 import { canonicalJson, detached } from "./json";
@@ -63,7 +65,8 @@ export function validateFilmState<T>(content: ProjectContent<T>): void {
   }
   const outlines = film.outline ? [...film.previousOutlines, film.outline] : film.previousOutlines;
   for (const outline of byId(outlines, "剧本提纲").values()) {
-    validateFilmOutline(outline, sourceFor(film, outline.scriptRevision).text);
+    // Old archives remain readable. Authoring and dispatch use strict current-outline validation.
+    validateFilmOutline(outline, sourceFor(film, outline.scriptRevision).text, true);
     for (const scene of outline.scenes) {
       if (!content.scenes.some((stored) => stored.id === scene.id && stored.episodeId === scene.episodeId)) {
         throw new Error("剧本提纲引用不存在的工程场次。");
@@ -229,6 +232,8 @@ export function applyFilmCommand<T>(content: ProjectContent<T>, command: FilmCom
       else film.adoptions[position] = adoption;
       return true;
     }
+    case "directorDecision":
+      return decide(content, command.decision, digest);
     case "addDirectorRevisionCard": {
       const card = command.card;
       if (!card || typeof card.id !== "string" || !card.id.trim() || card.templateVersion !== "v1" ||
@@ -236,7 +241,7 @@ export function applyFilmCommand<T>(content: ProjectContent<T>, command: FilmCom
         throw new Error("导演修订卡格式无效。");
       }
       film.revisionCards ??= [];
-      return immutableAppend(film.revisionCards, card);
+      return immutableAppend(film.revisionCards, bindCard(content, card));
     }
   }
 }

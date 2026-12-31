@@ -14,6 +14,13 @@ export type BatchReview = {
   canDispatch: boolean;
   estimatedCeilingMicrosUsd?: number;
   reason?: string;
+  expiresAt?: number;
+  routeLabel?: string;
+  paid?: boolean;
+  nonce?: string;
+  sampleDigest?: string;
+  samples?: string[];
+  entries?: Array<{ shotId:string; prompt:string; seconds:number; mode:string; inputs:string[]; inputCost:number; ceiling:number; hash:string }>;
 };
 const digest = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
 
@@ -25,9 +32,11 @@ export function prepareBatchReview<T>(snapshot: ProjectSnapshot<T>, shotIds: rea
   const ids = new Set(shotIds);
   if (!ids.size || ids.size !== shotIds.length) throw new Error("请选择有效、无重复的镜头。");
   const references = currentAssetCandidates(snapshot.film);
+  const locked = new Set(snapshot.production.takeSelections.filter(s=>s.locked).map(s=>s.shotId));
+  const episodes = new Map(snapshot.scenes.map(s=>[s.id,s.episodeId]));
   const jobs = proposal.shots.filter(shot => ids.has(shot.id)).map(shot => {
-    if (snapshot.production.takeSelections.some(item => item.shotId === shot.id && item.locked)) throw new Error("批次包含已锁定镜头。");
-    if (snapshot.scenes.find(scene => scene.id === shot.sceneId)?.episodeId !== snapshot.production.activeEpisodeId) throw new Error("批次包含其他分集镜头。");
+    if (locked.has(shot.id)) throw new Error("批次包含已锁定镜头。");
+    if (episodes.get(shot.sceneId) !== snapshot.production.activeEpisodeId) throw new Error("批次包含其他分集镜头。");
     const planned = plannedReferenceIds(proposal, shot.id);
     if (planned?.some(id => !references.some(candidate => candidate.id === id))) {
       throw Error("计划选中的参考版本已变化，请重新审查；不会自动替换参考。");

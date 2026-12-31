@@ -1,6 +1,6 @@
 import { compileAnimatic } from "../director";
 import { plannedReferenceIds } from "../film";
-import { selectShotReferenceCandidates } from "../film/shot-references";
+import { shotStudio } from "../stage/studio";
 import { audioSampleAtOrAfterTick } from "../timeline";
 import type { AnimaticGuideVoice, AnimaticInput, AnimaticVoiceSelection } from "../animatic";
 import type { Snapshot } from "./contracts";
@@ -23,7 +23,7 @@ export function buildAnimaticInput(snapshot:Snapshot,selections:readonly Animati
       ?snapshot.assets.find(asset=>asset.id===archived.assetId&&asset.kind==="image"&&asset.sha256===archived.sha256)
       :planned!==undefined
         ?undefined
-        :selectShotReferenceCandidates(snapshot.film,shot)
+        :shotStudio(snapshot, shot).references
           .map(candidate=>snapshot.assets.find(item=>item.id===candidate.assetId&&item.kind==="image"))
           .find(asset=>asset!==undefined);
     if(planned?.length&&!reference)throw Error("计划静帧参考的原始素材摘要不可用，未切换其他参考。");

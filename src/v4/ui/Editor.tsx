@@ -6,6 +6,7 @@ import { overlayTimelineBasis } from "../overlay/domain";
 import { compileSubtitles } from "../subtitles";
 import { mapVideoFrame, ticksToSeconds, type RenderPlan, type TimelineDocument } from "../timeline";
 import { ClipInspectorAside } from "./ClipInspectorAside";
+import { EditorWindow } from "./EditorWindow";
 import { EditorTimelineAndDrawers } from "./EditorTimeline";
 import { playbackFrame, playbackStartSeconds } from "./playback-clock";
 import { StageView } from "./StageView";
@@ -375,6 +376,8 @@ export function Editor(props: Props) {
         />
       </div>
 
+      {mapping&&<EditorWindow key={JSON.stringify([snapshot.project.id,snapshot.revision,mapping.span.clipId])}
+        snapshot={snapshot} frame={frame} span={mapping.span} disabled={props.busy||!!props.rendering||playing} edit={props.edit}/>}
       <EditorTimelineAndDrawers
         snapshot={snapshot}
         plan={plan}

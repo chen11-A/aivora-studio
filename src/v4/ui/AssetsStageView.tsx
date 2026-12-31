@@ -4,6 +4,7 @@ import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
 import { emptySceneRemovalIssue } from "../core/scene-removal";
 import { ticksToSeconds } from "../timeline";
 import { FilmAssets } from "./FilmAssets";
+import { StageArtPanel } from "./StageArtPanel";
 import { ReferenceQCPanel } from "./ReferenceQCPanel";
 import { VfrPanel } from "./VfrPanel";
 
@@ -45,6 +46,7 @@ export function AssetsStageView({
           void act({ kind: "normalizeVfr", projectId: snapshot.project.id, revision: snapshot.revision, ticket, acceptedMaxGapTick }, "生成 CFR 工作副本")
         }
       />
+      <StageArtPanel snapshot={snapshot} busy={busy || rendering} edit={edit} />
       <ReferenceQCPanel snapshot={snapshot} busy={busy || rendering} />
       <FilmAssets
         snapshot={snapshot}

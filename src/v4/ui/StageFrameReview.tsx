@@ -1,0 +1,160 @@
+import { useRef, useState } from "react";
+import type { RevisionEdit, Snapshot } from "../app/contracts";
+import type { DirectorShot } from "../film";
+import { contactReport, emptyObservation, markerNames, phases, validateObservation, type Mark, type Observation } from "../stage/contact";
+import type { CutState } from "../stage/cut-state";
+import { findReview } from "../stage/studio";
+import { ticksToSeconds } from "../timeline";
+import { acceptsRender } from "./render-identity";
+
+type Props = {
+  snapshot: Snapshot;
+  shot: DirectorShot;
+  cut: CutState;
+  busy: boolean;
+  edit(command: RevisionEdit, description: string): void;
+};
+const markerKeys = Object.keys(markerNames) as Mark[];
+export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
+  const prior = findReview(snapshot, shot);
+  const active = prior?.basis === cut.basis ? prior : undefined;
+  const observations = active?.observations ?? [];
+  const last = cut.lastFrame!;
+  const first = cut.firstFrame!;
+  const [frame, setFrame] = useState(last);
+  const [record, setRecord] = useState<Observation>();
+  const [image, setImage] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [marker, setMarker] = useState<Mark>("spineTop");
+  const ticket = useRef(0);
+  const actual = cut.at(frame);
+  const result = contactReport(observations.filter(o => cut.at(o.frame)?.source.clipId === cut.end?.source.clipId), last);
+  const select = (n: number) => {
+    ticket.current++;
+    setRecord(undefined);
+    setLoading(false);
+    setImage(undefined);
+    setError("");
+    setFrame(Math.min(last, Math.max(first, Math.floor(n))));
+  };
+  const inspect = async () => {
+    const current = ++ticket.current;
+    setLoading(true);
+    setImage(undefined);
+    setRecord(undefined);
+    setError("");
+    try {
+      const result = await window.aivoraV4.request({kind:"frame", projectId:snapshot.project.id, revision:snapshot.revision, frame});
+      if (ticket.current !== current) return;
+      if (result.kind !== "frame" || !acceptsRender(snapshot, result) || result.frame !== frame)
+        throw Error("当前镜头或修订已变化，请重新取帧");
+      setImage(result.url);
+      setRecord(observations.find(o => o.frame === frame) ?? emptyObservation(frame));
+      setMarker("spineTop");
+    } catch (e) {
+      if (ticket.current === current) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (ticket.current === current) setLoading(false);
+    }
+  };
+  function reading(label: string, key: "length" | "angle" | "crossing", max: number) {
+    if (!record) return null;
+    return <label className="field">{label}<input type="number" min={0} max={max} step="any" placeholder="未知"
+      value={record[key] ?? ""} onChange={e => setRecord({...record, [key]:e.target.value === "" ? null : Number(e.target.value)})}/></label>;
+  }
+  const safeA = record?.marks.safeA, safeB = record?.marks.safeB;
+  const canObserve = actual && !actual.combined && !actual.source.stale && actual.source.takeId && actual.source.sha256;
+  return <div className="stack-8">
+    {prior && !active && <p className="hint">旧观察已失效。再次记录将以当前裁窗重建，不继承旧标点。历史可用工程撤销恢复。</p>}
+    {observations.length > 0 && <div className="row wrap">
+      {observations.map(o => <button key={o.frame} onClick={() => select(o.frame)}>第 {o.frame} 帧 · 第 {o.attempt} 次 · {phases[o.phase]}</button>)}
+    </div>}
+    {observations.some(o => ["grip","pull","held"].includes(o.phase)) && <p className="hint">
+      {result.displacement !== null && result.drift !== null &&
+        <>纸角相对书页位移 {result.displacement.toFixed(3)} 页宽 · 夹点相对纸角偏移 {result.drift.toFixed(3)} 页宽高单位 · </>}
+      {result.exposed !== null && <>估算外露 {(100*result.exposed).toFixed(1)}% · </>}
+      {result.reason || "所标采样符合半张范围。请回看未采样帧、实际遮挡和接缝。"}
+    </p>}
+    <div className="row wrap">
+      <button onClick={() => select(first)}>首个可见帧</button>
+      <button disabled={frame <= first} onClick={() => select(frame-1)}>上一帧</button>
+      <label className="field">主时间线帧<input data-testid="stage-frame" type="number" min={first} max={last} value={frame} onChange={e => select(Number(e.target.value))}/></label>
+      <button disabled={frame >= last} onClick={() => select(frame+1)}>下一帧</button>
+      <button onClick={() => select(last)}>末个可见帧</button>
+      <button data-testid="stage-inspect" onClick={() => void inspect()} disabled={loading || busy || !actual}>调取本地画面</button>
+    </div>
+    {actual && <small>主帧 {frame} · 源时刻 {ticksToSeconds(actual.sourceTick).toFixed(5)} 秒 · {actual.source.takeId}
+      {actual.handle && " · 叠化预滚"}{!canObserve && " · 来源混合或失效，仅可查看"}</small>}
+    {error && <p role="alert">{error}</p>}
+    {image && record && <div className="stack-8">
+      <div style={{position:"relative", maxWidth:"100%", width:snapshot.timeline.width, margin:"auto"}}>
+        <img src={image} alt={"当前剪辑主帧 " + frame} style={{display:"block", width:"100%", height:"auto"}}
+          onError={() => { setImage(undefined); setError("本地画面读取失败，请重新取帧。"); }}/>
+        <svg data-testid="stage-marks" aria-label="实帧压边、书脊与夹点标记"
+          style={{position:"absolute", inset:0, width:"100%", height:"100%", cursor:"crosshair"}}
+          viewBox={"0 0 "+snapshot.timeline.width+" "+snapshot.timeline.height}
+          onClick={e => {
+            if (!canObserve) return;
+            const b = e.currentTarget.getBoundingClientRect();
+            if (!(b.width && b.height)) return;
+            setRecord({...record, marks:{...record.marks, [marker]:[(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height]}});
+            setMarker(markerKeys[markerKeys.indexOf(marker)+1] ?? marker);
+          }}>
+          {safeA && safeB && <rect x={safeA[0]*snapshot.timeline.width} y={safeA[1]*snapshot.timeline.height}
+            width={Math.max(0,safeB[0]-safeA[0])*snapshot.timeline.width} height={Math.max(0,safeB[1]-safeA[1])*snapshot.timeline.height}
+            fill="#6accff22" stroke="#6accff" strokeWidth={2}/>}
+          {markerKeys.map((key,i) => {
+            const pt = record.marks[key];
+            if (!pt) return null;
+            const scale = Math.max(.5,snapshot.timeline.width/720);
+            return <g key={key} transform={"translate("+pt[0]*snapshot.timeline.width+" "+pt[1]*snapshot.timeline.height+") scale("+scale+")"}>
+              <circle r={4} stroke="#111" fill={i < 4 ? "#61eaff" : "#ffee66"}/>
+              <text x={5} y={-5} fontSize={15} stroke="#111" strokeWidth={3} paintOrder="stroke" fill="white">{i+1}</text>
+            </g>;
+          })}
+        </svg>
+      </div>
+      <p className="hint">只写看见的事实，不借用计划目标。选择标记后在画面点按。书脊和压边四角按纸页自身上下标，随后点纸角、夹点。可另标本帧保护矩形，仅作核对依据。</p>
+      <div className="row wrap">
+        {markerKeys.map((key,i) => <button key={key} aria-pressed={marker === key} onClick={() => setMarker(key)}>
+          {i+1} {markerNames[key]} {record.marks[key] ? "✓" : ""}
+        </button>)}
+        <button onClick={() => {setRecord({...record,marks:{}}); setMarker("spineTop");}}>清空本帧标记</button>
+      </div>
+      <div className="welcome-grid">
+        <label className="field">实际阶段<select data-testid="stage-phase" value={record.phase}
+          onChange={e => setRecord({...record,phase:e.target.value as Observation["phase"]})}>
+          {Object.entries(phases).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
+        </select></label>
+        <label className="field">遮挡情况<select value={record.visibility} onChange={e => setRecord({...record,visibility:e.target.value as Observation["visibility"]})}>
+          <option value="unknown">未知</option><option value="clear">可清楚辨认</option><option value="finger">手指遮挡</option>
+          <option value="sheet">压页遮挡</option><option value="reflection">反光</option>
+        </select></label>
+        <label className="field">实物与部位标识<input data-testid="stage-observed-anchor" placeholder="据实填写，无法确认则留空" value={record.anchor}
+          maxLength={300} onChange={e => setRecord({...record,anchor:e.target.value})}/></label>
+        <label className="field">第几次尝试<input type="number" min={1} value={record.attempt} onChange={e => setRecord({...record,attempt:Number(e.target.value)})}/></label>
+        {reading("纸张全长（相当于几页宽）","length",10)}
+        <label className="field">观察笔记<input value={record.note} placeholder="同一压边、抬纸、书页字迹、票号或露字时点" maxLength={500} onChange={e=>setRecord({...record,note:e.target.value})}/></label>
+      </div>
+      <details><summary>过门与铃声</summary>
+        <div className="welcome-grid">
+          <label className="field">门轴（由场外看）<select value={record.hinge} onChange={e=>setRecord({...record,hinge:e.target.value as Observation["hinge"]})}>
+            <option value="unknown">未知</option><option value="left">左铰链</option><option value="right">右铰链</option>
+          </select></label>
+          {reading("实见门角（度）","angle",150)}
+          {reading("实见进门阶段（%）","crossing",100)}
+          <label className="field">另行实听铃声<select value={record.bell} onChange={e=>setRecord({...record,bell:e.target.value as Observation["bell"]})}>
+            <option value="unknown">未听</option><option value="hit">起铃</option><option value="tail">余音</option><option value="none">无</option>
+          </select></label>
+        </div>
+      </details>
+      <p className="hint">纸张全长须有可信尺度依据，否则留空。平面估算仅用于人工复核，不能处理弯折或推断藏在页下的部分。保护框不自动修改画面。</p>
+      <button data-testid="stage-observe" disabled={busy || !canObserve} onClick={() => {
+        try { validateObservation(record); }
+        catch (e) { setError(e instanceof Error ? e.message : String(e)); return; }
+        edit({type:"editStudio",change:{kind:"observe",shotId:shot.id,basis:cut.basis,observation:record}}, "保存裁后实帧观察");
+      }}>记录本帧观察</button>
+    </div>}
+  </div>;
+}

@@ -1,11 +1,11 @@
 import type { ProjectScene } from "../core/types";
+import { dialogueTurns } from "../film/dialogue";
 import { estimateBeatSeconds } from "../director";
 import { validateFilmOutline, type DirectorProposal, type FilmBeat, type FilmEntity, type FilmOutline } from "../film";
 
 type IdGen = () => string;
 
 const SCENE_HEADING_RE = /^(?:第[零一二三四五六七八九十百千万0-9]+[章节场幕]|场次\s*[^：:]*|【场景】|\[场景\])[：:\s]*(.+)$/u;
-const SCREENPLAY_LINE_RE = /^([^：:\s“"「『（）()]{1,12})[：:]\s*(\S.*)$/u;
 const QUOTE_PAIR_RE = /[“「『]([^”」』]+)[”」』]/gu;
 const PREFIX_SPEAKER_RE = /([\p{Script=Han}]{2,6}?)(?:轻声|平静|沉声|冷声|低声|缓缓|忽然|微微笑|叹气|转身|抬头|皱眉)?(?:说道|道|说|问|答道|回答|叹道|喝道|开口)[：:，,\s]*$/u;
 const SUFFIX_SPEAKER_RE = /^[，,\s]*([\p{Script=Han}]{2,6}?)(?:轻声|平静|沉声|冷声|低声|缓缓|微微笑|叹气)?(?:说道|道|说|问|答道|回答|叹道|喝道)/u;
@@ -83,7 +83,7 @@ function splitSpanIntoClauses(source: string, start: number, end: number, maxSec
   return refined;
 }
 
-function extractCausalTags(text: string): Pick<FilmBeat, "cause" | "consequence" | "mustShowAction"> {
+function extractCausalTags(text: string): Pick<FilmBeat, "cause" | "consequence" | "mustShowAction" | "actionSource" | "actionForText"> {
   let cause: string | undefined;
   let consequence: string | undefined;
   const causeMatch = /(?:为(?:了)?|因(?:为)?|由于|奉命)([^，。！？；]{2,28})/u.exec(text);
@@ -94,6 +94,7 @@ function extractCausalTags(text: string): Pick<FilmBeat, "cause" | "consequence"
     ...(cause ? { cause } : {}),
     ...(consequence ? { consequence } : {}),
     mustShowAction: text.trim(),
+    actionSource: "derived", actionForText: text.trim(),
   };
 }
 
@@ -169,8 +170,9 @@ export function prepareProseOutline(
   for (const block of lineBlocks) {
     const line = source.slice(block.start, block.end).trim();
     if (SCENE_HEADING_RE.test(line)) continue;
-    const sp = SCREENPLAY_LINE_RE.exec(line);
-    if (sp && isValidCharacterName(sp[1]!)) ensureEntity("character", sp[1]!);
+    for (const turn of dialogueTurns(line)) {
+      if (!SPEECH_VERB_SUFFIX_RE.test(turn.name)) ensureEntity("character", turn.name);
+    }
     for (const q of line.matchAll(QUOTE_PAIR_RE)) {
       const before = line.slice(Math.max(0, q.index! - 18), q.index!);
       const after = line.slice(q.index! + q[0].length, q.index! + q[0].length + 18);
@@ -200,6 +202,7 @@ export function prepareProseOutline(
         sourceStart: block.start,
         sourceEnd: block.end,
         mustShowAction: `建立空间：${headingTitle}`,
+        actionSource: "derived", actionForText: trimmed,
       });
       continue;
     }
@@ -214,22 +217,14 @@ export function prepareProseOutline(
     const scene = currentScene!;
 
     // Case A: Explicit screenplay line `角色：台词`
-    const screenplay = SCREENPLAY_LINE_RE.exec(trimmed);
-    if (screenplay && isValidCharacterName(screenplay[1]!)) {
-      const speaker = ensureEntity("character", screenplay[1]!);
-      lastSpeakerId = speaker.id;
-      const spoken = screenplay[2]!.trim().replace(/^[“"「『]|[”"」』]$/gu, "") || screenplay[2]!.trim();
-      const beat: FilmBeat = {
-        id: id(),
-        sceneId: scene.id,
-        kind: "dialogue",
-        text: spoken,
-        sourceStart: block.start,
-        sourceEnd: block.end,
-        speakerId: speaker.id,
-        characterIds: [speaker.id],
-      };
-      beats.push(beat);
+    const screenplay = dialogueTurns(raw, block.start);
+    if (screenplay.length && screenplay.every(turn => !SPEECH_VERB_SUFFIX_RE.test(turn.name))) {
+      for (const turn of screenplay) {
+        const speaker = ensureEntity("character", turn.name);
+        lastSpeakerId = speaker.id;
+        beats.push({ id: id(), sceneId: scene.id, kind: "dialogue", text: turn.text,
+          sourceStart: turn.start, sourceEnd: turn.end, speakerId: speaker.id, characterIds: [speaker.id] });
+      }
       continue;
     }
 
@@ -266,7 +261,7 @@ export function prepareProseOutline(
           ...extractCausalTags(before),
         });
         const beatId = id();
-        const resolvedSpeakerId = speaker?.id ?? lastSpeakerId;
+        const resolvedSpeakerId = speaker?.id;
         if (!speaker) ambiguousBeatIds.push(beatId);
         if (speaker) lastSpeakerId = speaker.id;
         beats.push({
@@ -317,7 +312,7 @@ export function prepareProseOutline(
           ? ensureEntity("character", pm[1]!)
           : sm && isValidCharacterName(sm[1]!)
             ? ensureEntity("character", sm[1]!)
-            : entities.filter((e) => e.kind === "character" && segText.includes(e.name))[0];
+            : undefined;
         if (speaker) {
           lastSpeakerId = speaker.id;
           beats.push({

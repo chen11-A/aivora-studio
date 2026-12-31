@@ -21,7 +21,7 @@ import {
   type ProviderScope,
   type Target,
 } from "../providers";
-import { resolveActiveCapability, type CloudGatewayContext } from "./cloud-gateway";
+import { resolveActiveCapability, routeSeal, guardedTransport, type CloudGatewayContext } from "./cloud-gateway";
 import type { Snapshot } from "./contracts";
 import type { StagedReceiptPayload } from "./receipt-ingestor";
 
@@ -103,6 +103,7 @@ export async function dispatchCloudVisionObservation(
   }
 
   const { scope, capability } = resolveActiveCapability(ctx, "vision");
+  const seal = routeSeal(ctx,"vision");
   if (scope.provider !== "openai") {
     throw new Error("当前已验证的 VLM 画面观察适配器为 OpenAI Vision（Responses API）。");
   }
@@ -151,7 +152,7 @@ export async function dispatchCloudVisionObservation(
     { now: now(), ...(options.singleRequestOverrideId ? { singleRequestOverrideId: options.singleRequestOverrideId } : {}) },
   );
 
-  const transport = ctx.transport ?? ((url, init) => fetch(url, { ...init, redirect: "error" }));
+  const transport = guardedTransport(ctx,"vision",seal,auth.credit.expiresAt);
   const result = await executeOpenAiText<z.infer<typeof visionOutputSchema>>(
     prepared,
     {

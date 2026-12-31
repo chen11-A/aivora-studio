@@ -1,3 +1,4 @@
+import {heldReviewShots} from "../film/feedback";
 import { randomUUID } from "node:crypto";
 import { realpathSync, lstatSync, statSync, existsSync } from "node:fs";
 import { mkdtemp, copyFile, link, rm } from "node:fs/promises";
@@ -41,7 +42,8 @@ export class LocalExports {
   async prepare(snapshot: ProjectSnapshot<TimelineDocument>, normalizeAudio = false) {
     verifyScope(this.scope);
     if (this.jobs.size >= 100) throw new Error("当前会话导出记录已满，请重启。");
-    const { plan, options, assetIds,subtitleNotes } = prepareProductionComposition(snapshot, { subtitleFontPath: process.env.AIVORA_V4_SUBTITLE_FONT, validateAppliedVoice: true, normalizeAudio,speechEvidence:hasWordHighlights(snapshot)?this.repo.listSpeechEvidence():undefined });
+    if(heldReviewShots(snapshot).length)throw Error("当前选版含未解决的退回意见。");
+    const { plan, options, assetIds,subtitleNotes } = prepareProductionComposition(snapshot, { delivery:true, subtitleFontPath: process.env.AIVORA_V4_SUBTITLE_FONT, validateAppliedVoice: true, normalizeAudio,speechEvidence:hasWordHighlights(snapshot)?this.repo.listSpeechEvidence():undefined });
     const font = options.subtitles ? await this.prepareFont(options.subtitles.fontPath) : undefined;
     const assets = assetIds.map(id => {
       const asset = snapshot.assets.find(item => item.id === id);

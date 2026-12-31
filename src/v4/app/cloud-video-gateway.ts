@@ -1,3 +1,5 @@
+import { planHash } from "./cloud-review";
+import { shotStudio } from "../stage/studio";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -28,13 +30,14 @@ import {
   type VideoCandidate,
 } from "../providers";
 import { ticksToSeconds } from "../timeline";
-import { resolveActiveCapability, type CloudGatewayContext } from "./cloud-gateway";
+import { resolveActiveCapability, routeSeal, guardedTransport, type CloudGatewayContext } from "./cloud-gateway";
 import type { Snapshot } from "./contracts";
 import type { StagedReceiptPayload } from "./receipt-ingestor";
 
 const sha256Hex = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
 
 export interface CloudVideoGatewayOptions {
+  readonly review?: BatchReview;
   readonly resolution?: "360p" | "480p" | "720p" | "1080p";
   readonly reshootMode?: PartialReshootMode;
   readonly splitAtFrame?: number;
@@ -91,6 +94,7 @@ export function inspectBatchDispatchEligibility(
     return { ...review, funding: "unverified", canDispatch: false, reason: "账户未完成赠金隔离验证（Tier 3 默认禁止派发）。" };
   }
 
+  if (!ctx.runtimeStore.verifiedFunding(account,now)) return {...review,canDispatch:false,reason:"未取得独立资金证明"};
   const proposal = currentDirectorProposal(snapshot.film);
   const res = account.scope.provider === "volcengine" ? "720p" : "720p";
   let totalCeiling = 0;
@@ -157,12 +161,13 @@ export async function dispatchCloudShotVideo(
 ): Promise<DispatchedVideoOutcome> {
   const now = () => (ctx.now ?? Date.now)();
   const { scope, capability } = resolveActiveCapability(ctx, "video");
+  const seal = routeSeal(ctx,"video");
   const account = ctx.runtimeStore.findAccount(scope.accountId);
   const proposal = currentDirectorProposal(snapshot.film);
   const outline = snapshot.film.outline;
   if (!proposal || !outline) throw new Error("请先采用当前剧本的导演方案。");
 
-  const planStagingDir = join(ctx.stagingRoot, "continuation-frames");
+  const planStagingDir = join(ctx.stagingRoot, "continuation-frames", randomUUID());
   const plan: ContinuationPlan = options.reshootMode
     ? await compilePartialReshootPlan(
         snapshot,
@@ -190,6 +195,9 @@ export async function dispatchCloudShotVideo(
         options.signal,
       );
 
+  const reviewed = options.review?.entries?.find(e=>e.shotId===shotId);
+  if (options.review && (!reviewed || reviewed.hash!==planHash(plan,seal) || now()>=(options.review.expiresAt??0)))
+    throw Error("批准已过期，或参考内容、模型、资金、镜头已变化。");
   const isVolc = scope.provider === "volcengine";
   const resolution = options.resolution ?? (isVolc ? "720p" : "720p");
   const attemptId = randomUUID();
@@ -232,10 +240,11 @@ export async function dispatchCloudShotVideo(
       resolution: isVolc && resolution === "360p" ? "480p" : resolution,
       referenceImageCount: plan.references.length,
     },
-    { now: now(), ...(options.singleRequestOverrideId ? { singleRequestOverrideId: options.singleRequestOverrideId } : {}) },
+    { now: now(), ...(options.review?.paid ? {singleRequestOverrideId:prepared.id} : options.singleRequestOverrideId ? { singleRequestOverrideId: options.singleRequestOverrideId } : {}) },
   );
 
-  const transport = ctx.transport ?? ((url, init) => fetch(url, { ...init, redirect: "error" }));
+  if (reviewed && auth.quote && auth.quote.maxMicrosUsd !== reviewed.ceiling) throw Error("报价已变化。");
+  const transport = guardedTransport(ctx,"video",seal,Math.min(auth.credit.expiresAt,options.review?.expiresAt??Infinity));
   let capturedCandidate: { responseId: string; candidate: VideoCandidate } | undefined;
 
   const sharedDeps = {
@@ -275,7 +284,7 @@ export async function dispatchCloudShotVideo(
       : await resumeOmniVideo(prepared.id, sharedDeps);
   }
 
-  if ((jobResult.kind !== "candidate" && jobResult.kind !== "stale") || !capturedCandidate) {
+  if ((jobResult.kind !== "candidate") || !capturedCandidate) {
     const errMsg = "message" in jobResult ? jobResult.message : "视频任务超时仍未完成，任务 ID 已保存在全局账本中。";
     return {
       shotId,
@@ -302,7 +311,7 @@ export async function dispatchCloudShotVideo(
       scriptRevision: snapshot.film.scriptRevision,
       outlineId: outline.id,
       proposalId: proposal.id,
-      referenceCandidateIds: plan.referenceCandidateIds,
+      referenceCandidateIds: plan.selectedReferenceIds ?? plan.referenceCandidateIds,
     },
   };
   const receipt = ctx.runtimeStore.stageCompletedReceipt({
@@ -311,7 +320,9 @@ export async function dispatchCloudShotVideo(
     projectId: snapshot.project.id,
     task: "video",
     targetId: shotId,
-    basis: { shotId, proposalId: proposal.id, mode: plan.mode, continuityMode: plan.continuityMode },
+    basis: { shotId, proposalId: proposal.id, mode: plan.mode, continuityMode: plan.continuityMode,
+      selected:plan.selectedReferenceIds ?? [], sent:plan.references.map(r=>r.sha256), receipt:capturedCandidate.responseId,
+      adherence:"unverified", requestHash:sha256Hex(prepared.body) },
     payload,
     mediaPath: stagedPath,
     mediaSha256: capturedCandidate.candidate.digest,
@@ -354,7 +365,7 @@ export async function dispatchCloudVideoBatch(
     if (idx <= 0) continue;
     const shot = proposal.shots[idx]!;
     const prev = proposal.shots[idx - 1]!;
-    const mode = shot.continuityMode ?? (prev.sceneId !== shot.sceneId ? "cross-scene" : shot.category === "reaction" || prev.category !== shot.category ? "camera-switch" : "same-camera");
+    const mode = shotStudio(snapshot,shot).continuityMode ?? shot.continuityMode ?? (prev.sceneId !== shot.sceneId ? "cross-scene" : shot.category === "reaction" || prev.category !== shot.category ? "camera-switch" : "same-camera");
     if (mode === "same-camera" && prev.sceneId === shot.sceneId && batchSet.has(prev.id)) {
       depOf.set(shot.id, prev.id);
     }
@@ -365,7 +376,7 @@ export async function dispatchCloudVideoBatch(
   const remaining = new Set(shotIds);
   const outcomes: DispatchedVideoOutcome[] = [];
 
-  await new Promise<void>((resolve, reject) => {
+  await new Promise<void>((resolve) => {
     const pump = () => {
       if (remaining.size === 0 && running.size === 0) {
         resolve();
@@ -378,13 +389,14 @@ export async function dispatchCloudVideoBatch(
         remaining.delete(id);
         running.add(id);
         const upstream = dep ? completed.get(dep) : undefined;
-        const upstreamOverride = upstream?.status === "succeeded" && upstream.stagedVideoPath && upstream.durationTick
-          ? { path: upstream.stagedVideoPath, durationTick: upstream.durationTick }
-          : undefined;
-        void dispatchCloudShotVideo(ctx, snapshot, resolveMedia, tools, id, {
-          ...options,
-          ...(upstreamOverride ? { overrideUpstreamVideoPath: upstreamOverride } : {}),
-        }).then(
+        if (options.signal?.aborted || upstream) {
+          const blocked:DispatchedVideoOutcome = {shotId:id,requestId:"",status:"failed",
+            error:upstream?.status==="succeeded"?"新回片未采用及复核，禁止自动承接。":"上游失败或已取消，未派发。"};
+          completed.set(id,blocked);outcomes.push(blocked);running.delete(id);
+          queueMicrotask(pump);
+          continue;
+        }
+        void dispatchCloudShotVideo(ctx, snapshot, resolveMedia, tools, id, options).then(
           (outcome) => {
             running.delete(id);
             completed.set(id, outcome);
@@ -393,7 +405,8 @@ export async function dispatchCloudVideoBatch(
           },
           (err) => {
             running.delete(id);
-            reject(err);
+            const failure:DispatchedVideoOutcome={shotId:id,requestId:"",status:"failed",error:err instanceof Error?err.message:"未完成"};
+            completed.set(id,failure); outcomes.push(failure); pump();
           },
         );
       }

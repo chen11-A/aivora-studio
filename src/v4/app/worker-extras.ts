@@ -1,3 +1,4 @@
+import {heldReviewShots} from "../film/feedback";
 import {languagePictureBasis,languagePictureReviewSchema} from "../production/language-picture";
 import {prepareFixedWindowAdoption} from "../production/guided-adoption";
 import {currentDirectorProposal} from "../film";
@@ -50,16 +51,23 @@ export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequ
  ].includes(request.kind);
 }
 function observationBasis(snapshot:Snapshot,selection:ObservationSelection):ObservationBasis{
- const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{sourceInTick:number;sourceOutTick:number;assetId:string}):ObservationTarget=>{
+ const takeTarget=(takeId:string,role:ObservationTarget["role"],placement?:{id:string;sourceInTick:number;sourceOutTick:number;assetId:string},keyTicks?:number[]):ObservationTarget=>{
   const take=snapshot.production.takes.find(item=>item.id===takeId);
   const asset=snapshot.assets.find(item=>item.id===take?.assetId&&item.kind==="video");
   if(!take||!asset||(placement&&placement.assetId!==asset.id))throw new Error("观察对象不是当前工程内有效的视频候选。");
   return {takeId:take.id,shotId:take.shotId,assetId:asset.id,sha256:asset.sha256,byteLength:asset.byteLength,
    role,sourceInTick:placement?.sourceInTick??take.sourceInTick,sourceOutTick:placement?.sourceOutTick??take.sourceOutTick,
+   ...(placement?{clipId:placement.id}:{}),...(keyTicks?.length?{keyTicks}:{}),
    referenceDigest:createHash("sha256").update(JSON.stringify(take.referenceCandidateIds)).digest("hex")};
  };
  const clips=snapshot.timeline.tracks.find(track=>track.kind==="video")?.clips??[];
- const placement=(takeId:string)=>clips.find(item=>item.takeId===takeId);
+ const placement=(takeId:string,clipId?:string)=>{
+  const placed=clips.filter(item=>item.takeId===takeId);
+  if(!clipId&&placed.length>1)throw Error("此候选在剪辑中有多处放置，请指定观察哪一段。");
+  const clip=clipId?placed.find(item=>item.id===clipId):placed[0];
+  if(clipId&&!clip)throw Error("观察放置已改变，请重新选择。");
+  return clip;
+ };
  let targets:ObservationTarget[];
  if(selection.purpose==="seam"){
   const left=clips.findIndex(item=>item.id===selection.previousClipId),next=clips[left+1];
@@ -70,10 +78,10 @@ function observationBasis(snapshot:Snapshot,selection:ObservationSelection):Obse
   const alternate=snapshot.production.takes.find(item=>item.id===selection.alternateTakeId);
   const adopted=snapshot.production.takeSelections.find(item=>item.shotId===alternate?.shotId)?.takeId;
   if(!alternate||!adopted||adopted===alternate.id)throw new Error("请选择与已采用版本不同的候选。");
-  targets=[takeTarget(adopted,"adopted",placement(adopted)),takeTarget(alternate.id,"alternate")];
+  targets=[takeTarget(adopted,"adopted",placement(adopted,selection.clipId),selection.keyTicks),takeTarget(alternate.id,"alternate")];
  }else{
   const adopted=snapshot.production.takeSelections.some(item=>item.takeId===selection.takeId);
-  targets=[takeTarget(selection.takeId,adopted?"adopted":"alternate",adopted?placement(selection.takeId):undefined)];
+  targets=[takeTarget(selection.takeId,adopted?"adopted":"alternate",placement(selection.takeId,selection.clipId),selection.keyTicks)];
  }
  return {...identity(snapshot),purpose:selection.purpose,targets};
 }
@@ -132,10 +140,12 @@ export class WorkerExtras{
         const changed=prepareFixedWindowAdoption(timeline,subtitles,prior,take,lines,snapshot.assets,true);
         timeline=changed.timeline;subtitles=changed.document!;
       }
+      if(heldReviewShots({...snapshot,timeline}).length)throw Error("该语种选版含尚未解决的退回意见，请先复核。");
       const plan=compileTimeline(timeline);
       return {language,plan,subtitles,...(currentOverlay?{overlay:compileOverlay(currentOverlay.document,plan)}:{}),...(manualPictureReviews.length?{manualPictureReviews}:{})};
     });
     const selected=new Set(variants.flatMap(variant=>[...variant.plan.videoSpans,...variant.plan.audioSpans,...(variant.overlay?.clips??[])].map(span=>span.assetId)));
+    for(const v of variants)for(const s of v.plan.videoSpans)if(s.lockedSource)selected.add(s.lockedSource.assetId);
     for(const review of reviews)selected.add(review.original.assetId);
     const issues=await repo.verifyAssets();
     if(issues.some(issue=>selected.has(issue.assetId)))throw new Error("交付所用实际素材已改变。");

@@ -116,10 +116,15 @@ export async function submitComfyJob(job:PreparedComfyJob,deps:ComfyJobDependenc
   const receipt=deps.ledger.reserve(job);
   try{
     for(const {binding,bytes} of sources){
+      requireCurrent(job,deps);
       const name=await upload(job,binding,bytes,deps);
       g[binding.nodeId]!.inputs[binding.role==="control-video"?"file":"image"]=name;
     }
     g[job.outputNodeId]!.inputs.filename_prefix=`aivora-${job.id.slice(0,24)}`;
+    for (const {binding,bytes} of sources) {
+      const current=await readBinding(job,binding,deps,g);
+      if(!current.equals(bytes)) throw Error("上传后引用已变化，未提交工作流。");
+    }
     requireCurrent(job,deps);
     if(!deps.ledger.submit(job.id))throw new Error("Worker 请求不再处于可提交状态。");
     const response=promptResponse.safeParse(await localJson(job.instance,deps,"/prompt","POST",jsonBody({prompt:g,prompt_id:receipt.planned_id})));

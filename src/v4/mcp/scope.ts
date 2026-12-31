@@ -50,7 +50,7 @@ function validateTimeline(timeline: TimelineDocument, assets: readonly ProjectAs
 }
 
 export function openScopedProject(scope: ProjectScope) {
-  const repo = openProject<TimelineDocument>(scope.projectPath, validateTimeline);
+  const repo = openProject<TimelineDocument>(scope.projectPath, validateTimeline, scope.projectId, !scope.allowEdits && !scope.localCancel && !scope.localRecovery);
   try {
     if (repo.snapshot().project.id !== scope.projectId) throw new Error("工程 ID 不匹配。");
     return repo;
@@ -60,3 +60,5 @@ export function openScopedProject(scope: ProjectScope) {
   }
 }
 export { validateTimeline as validateMcpTimeline };
+
+

@@ -262,6 +262,7 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
     case "adoptDirectorProposal":
     case "addAssetCandidate":
     case "adoptAssetCandidate":
+    case "directorDecision":
     case "addDirectorRevisionCard":
       inverse = { type: "restoreFilm", bundle: filmBundle(content) };
       if (!applyFilmCommand(content, mutation)) return { content, inverse: null };
@@ -314,6 +315,7 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
       };
       break;
     }
+    case "editStudio":
     case "setSceneStage":
     case "setStageBinding":
       inverse = { type: "restoreStage", stage: detached(content.stage) };

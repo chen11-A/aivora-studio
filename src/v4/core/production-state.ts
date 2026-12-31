@@ -1,5 +1,5 @@
 import { currentAssetCandidates, currentDirectorProposal } from "../film";
-import { compileTimeline,type TimelineDocument } from "../timeline";
+import { assertWindowSourceAllowed,validateRegisteredWindows,compileTimeline,type TimelineDocument } from "../timeline";
 import { stageGuideBasis } from "../stage-export";
 import { assertPlannedStageRangeCurrent } from "../stage/planning";
 import { prepareGuidedAdoption,prepareFixedWindowAdoption } from "../production/guided-adoption";
@@ -162,6 +162,8 @@ function videoPlacements<T>(timeline: T): Placement[] {
   return Array.isArray(candidate?.tracks) ? candidate.tracks.filter((track) => track.kind === "video").flatMap((track) => track.clips) : [];
 }
 function validateEpisodeTimeline<T>(content: ProjectContent<T>, episodeId: string | undefined, timeline: T): void {
+  const doc=timeline as unknown as TimelineDocument;
+  if(doc?.version===1 && Array.isArray(doc.tracks))validateRegisteredWindows(doc,content.production.takes,content.assets);
   if (!episodeId) return;
   for (const clip of videoPlacements(timeline)) {
     // Manual media placements may have no director shot. Explicit shot association must not cross episodes.
@@ -396,6 +398,7 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
       }
       const selection = p.takeSelections.find((entry) => entry.shotId === take.shotId);
       if (selection?.locked && selection.takeId !== take.id) throw new Error("镜头已锁定。");
+      if(command.windowEdit!==undefined && command.fixedWindow!==true)throw Error("局部换画必须锁定原窗口。");
       if(command.fixedWindow!==undefined&&command.fixedWindow!==true)throw Error("固定窗口采用必须明确确认。");
       if(command.fixedWindow&&take.stageGuide)throw Error("控制回片保留其已验证的专用采用合同。");
       if(take.stageGuide||command.fixedWindow){
@@ -409,7 +412,8 @@ export function applyProductionCommand<T>(content: ProjectContent<T>, command: P
           if(!prior||prior.id===take.id||prior.shotId!==take.shotId||prior.staleReason||prior.scriptRevision!==take.scriptRevision||
             prior.outlineId!==take.outlineId||prior.proposalId!==take.proposalId)throw Error("固定窗口需要同一当前镜头已采用的真实候选。");
           if(p.episodeOverlays?.some(item=>item.episodeId===p.activeEpisodeId&&item.document.clips.length))throw Error("当前分集有绑定主画面的叠加轨，请先明确处理叠加依据，不自动改写。");
-          prepared=prepareFixedWindowAdoption(timeline,record?.document,prior,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);
+          if(command.windowEdit)assertWindowSourceAllowed(content.film.revisionCards,take,content.assets,p.takes);
+          prepared=prepareFixedWindowAdoption(timeline,record?.document,prior,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true,command.windowEdit);
         }else prepared=prepareGuidedAdoption(timeline,record?.document,take,shot.lines,content.assets,command.subtitleReanchorReviewed===true);
         if(command.timeline!==undefined&&canonicalJson(command.timeline)!==canonicalJson(prepared.timeline))throw Error("固定窗口或控制回片不能附带其它剪辑修改。");
         content.timeline=detached(prepared.timeline) as unknown as T;

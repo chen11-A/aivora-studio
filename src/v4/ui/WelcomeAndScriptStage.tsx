@@ -55,6 +55,8 @@ export function WelcomeView({
           <button className="primary" disabled={busy || !title.trim()} onClick={() => void act({ kind: "new", title, fixture: false, size, aspectRatio }, "创建工程")}>
             <Clapperboard size={15} strokeWidth={1.75} aria-hidden="true" />创建空工程
           </button>
+        </div>
+        <div className="row" aria-label="独立练习"><span className="hint">独立练习 · 不会修改已有工程</span>
           <button disabled={busy || !title.trim()} onClick={() => void act({ kind: "new", title, fixture: true, size, aspectRatio }, "创建示范工程")}>
             创建两场四镜示范
           </button>

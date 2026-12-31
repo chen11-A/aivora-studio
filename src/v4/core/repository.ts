@@ -1,3 +1,5 @@
+import {verifyDirectorEvidence} from "../film/feedback";
+import { instanceKey } from "./instance";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -19,59 +21,12 @@ import type { TranscriptionResult } from "../speech-align/adapter";
 import type { ObservationBasis, ObservationManifest, ObservationRecord, ObservationResponse } from "../observations/contracts";
 import type { AssetVerificationIssue, ProjectAsset, ProjectCommandRequest, ProjectContent, ProjectInput, ProjectSnapshot, TimelineValidator } from "./types";
 
-export const PROJECT_DB_FILENAME = "project.v4.sqlite";
-const SCHEMA_VERSION = 1 as const;
-const APPLICATION_ID = 0x41493430; // "AI40", separate from old project files.
-
-interface StateRow { revision: number; cursor: number; content: string; has_redo: number; }
-interface HistoryRow { forward_json: string; inverse_json: string; }
-
-function configureDatabase(database: DatabaseSync): void {
-  database.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-}
-
-function transaction<T>(database: DatabaseSync, body: () => T): T {
-  // No async callbacks or remote/file-hash work inside this single SQLite transaction.
-  database.exec("BEGIN IMMEDIATE;");
-  try {
-    const result = body();
-    database.exec("COMMIT;");
-    return result;
-  } catch (error) {
-    try { database.exec("ROLLBACK;"); } catch { /* keep original failure */ }
-    throw error;
-  }
-}
-
-function assertRevision(revision: number): void {
-  if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("基准修订号无效。");
-}
-
-export class ProjectConflictError extends Error {
-  constructor(readonly expectedRevision: number, readonly actualRevision: number) {
-    super(`工程版本已变化（请求 ${expectedRevision}，当前 ${actualRevision}），请刷新后再操作。`);
-    this.name = "ProjectConflictError";
-  }
-}
-
-function fingerprint(value: unknown): string {
-  return createHash("sha256").update(canonicalJson(value)).digest("hex");
-}
-
-function readState(database: DatabaseSync): StateRow {
-  const row = database.prepare("SELECT revision,cursor,content,EXISTS(SELECT 1 FROM history WHERE position > state.cursor) AS has_redo FROM state WHERE singleton = 1").get() as unknown as StateRow | undefined;
-  if (!row || !Number.isSafeInteger(row.revision) || !Number.isSafeInteger(row.cursor) || row.revision < 0 || row.cursor < 0 || typeof row.content !== "string") {
-    throw new Error("工程状态不存在或已损坏。");
-  }
-  return row;
-}
-
-function snapshotFrom<T>(row: StateRow): ProjectSnapshot<T> {
-  const content = JSON.parse(row.content) as ProjectContent<T>;
-  content.production.episodeOverlays ??= [];
-  return { ...content, schemaVersion: SCHEMA_VERSION, revision: row.revision, canUndo: row.cursor > 0, canRedo: row.has_redo === 1 };
-}
-
+import {
+  PROJECT_DB_FILENAME, SCHEMA_VERSION, APPLICATION_ID, type StateRow, type HistoryRow,
+  configureDatabase, bundleTransactions, transaction, assertRevision, ProjectConflictError,
+  fingerprint, readState, snapshotFrom,
+} from "./repository-state";
+export { PROJECT_DB_FILENAME, ProjectConflictError, inspectProjectIdentity } from "./repository-state";
 /**
  * Sole v4 project writer. Use createProject/openProject; do not expose this handle to Renderer.
  * The active content, reversible command history, and operation receipt commit together.
@@ -81,7 +36,27 @@ export class ProjectRepository<Timeline> {
     readonly projectDir: string,
     private readonly database: DatabaseSync,
     private readonly validateTimeline?: TimelineValidator<Timeline>,
+    readonly instance = instanceKey(projectDir),
   ) {}
+
+  private assertInstance(): void {
+    if (instanceKey(this.projectDir) !== this.instance) throw Error("工程数据库已替换，停止当前会话。");
+  }
+
+  commitAssetBundle<T extends {entityId:string; importedReferences:number}>(revision:number, apply:()=>T): T {
+    this.assertInstance();
+    if (bundleTransactions.has(this.database)) throw Error("禁止嵌套导入。");
+    return transaction(this.database, () => {
+      const current = readState(this.database);
+      if (current.revision !== revision) throw new ProjectConflictError(revision,current.revision);
+      bundleTransactions.add(this.database);
+      try {
+        const result = apply();
+        this.assertInstance();
+        return result;
+      } finally { bundleTransactions.delete(this.database); }
+    });
+  }
 
   dataVersion(): number {
     const row = this.database.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined;
@@ -97,6 +72,7 @@ export class ProjectRepository<Timeline> {
   }
 
   snapshot(): ProjectSnapshot<Timeline> {
+    this.assertInstance();
     return snapshotFrom<Timeline>(readState(this.database));
   }
 
@@ -107,12 +83,13 @@ export class ProjectRepository<Timeline> {
     // Only public mutation kinds are accepted at the command boundary. Inverse commands are private.
     if (!["renameProject", "setProjectIntent", "setCharacterVoice", "reorderProjectShots", "editScript", "addEpisode", "addScene", "removeEmptyScene", "addShot", "addAsset", "addAssets", "addImportedAssetCandidate", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate", "addDirectorRevisionCard",
-      "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
+      "editStudio", "directorDecision", "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
       "addShotTake", "registerShotGroup", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
     const { operationId, expectedRevision, command } = request;
     return this.perform(operationId, expectedRevision, { kind: "execute", expectedRevision, command }, (row) => {
       const content = JSON.parse(row.content) as ProjectContent<Timeline>;
+      if(command.type==="directorDecision"||command.type==="addDirectorRevisionCard") verifyDirectorEvidence(command,this.listObservations(),row.revision);
       if (command.type === "queueShotJobs" || command.type === "markShotJobRunning" || command.type === "finishShotJob") {
         if (!applyJobCommand(content, command)) return row.revision;
         validateContent(content, this.validateTimeline);
@@ -320,6 +297,7 @@ export class ProjectRepository<Timeline> {
   ): ProjectSnapshot<Timeline> {
     assertText(operationId, "操作 ID");
     assertRevision(expectedRevision);
+    this.assertInstance();
     const digest = fingerprint(input);
     return transaction(this.database, () => {
       const row = readState(this.database);
@@ -444,11 +422,14 @@ export function createProject<Timeline>(
 export function openProject<Timeline>(
   projectDir: string,
   validateTimeline?: TimelineValidator<Timeline>,
+  expectedProjectId?: string,
+  readOnly = false,
 ): ProjectRepository<Timeline> {
   const root = realpathSync(projectDir);
   const path = join(root, PROJECT_DB_FILENAME);
   if (!lstatSync(path).isFile()) throw new Error("v4 工程文件无效或指向链接。");
-  const database = new DatabaseSync(path);
+  const openedInstance = instanceKey(root);
+  const database = new DatabaseSync(path,{readOnly});
   try {
     const application = database.prepare("PRAGMA application_id;").get();
     const version = database.prepare("PRAGMA user_version;").get();
@@ -456,7 +437,10 @@ export function openProject<Timeline>(
       throw new Error("不是受支持的 v4 工程，不执行旧版本迁移。");
     }
     const state = readState(database);
+    if (expectedProjectId !== undefined && snapshotFrom<Timeline>(state).project.id !== expectedProjectId) throw Error("工程 ID 不匹配。");
     validateContent(JSON.parse(state.content) as ProjectContent<Timeline>, validateTimeline);
+    if (openedInstance !== instanceKey(root)) throw Error("打开期间工程被替换。");
+    if (readOnly) return new ProjectRepository(root,database,validateTimeline,openedInstance);
     // SQLite recovers committed WAL state on open. Missing media remains visible for diagnosis.
     configureDatabase(database);
     // Additive evidence table for already valid greenfield v4 projects only; no v3 migration.
@@ -465,7 +449,7 @@ export function openProject<Timeline>(
     database.exec(generatedVoiceSchema);
     database.exec(directorDraftSchema);
     database.exec(continuityReceiptSchema);
-    return new ProjectRepository(root, database, validateTimeline);
+    return new ProjectRepository(root, database, validateTimeline, openedInstance);
   } catch (error) {
     database.close();
     throw error;
@@ -478,3 +462,7 @@ export function requireAsset(assets: readonly ProjectAsset[], assetId: string): 
   if (!asset) throw new Error(`时间线引用不存在的素材：${assetId}`);
   return asset;
 }
+
+
+
+

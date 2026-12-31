@@ -195,16 +195,16 @@ export function buildJianyingDraft(
       })),
     },
   ];
-  if (plan.audioSpans.length > 0) {
+  for (const trackId of new Set(plan.audioSpans.map(span=>span.trackId))) {
     tracks.push({
-      id: "track-audio-main",
+      id: trackId,
       type: "audio",
-      segments: plan.audioSpans.map((span, idx) => ({
+      segments: plan.audioSpans.flatMap((span, idx) => span.trackId!==trackId?[]:[{
         id: `seg_a_${idx + 1}`,
         material_id: `mat_a_${span.assetId}`,
         source_timerange: { start: toUs(span.sourceInTick), duration: toUs(span.sourceOutTick - span.sourceInTick) },
         target_timerange: { start: toUs(span.timelineStartTick), duration: toUs(span.timelineEndTick - span.timelineStartTick) },
-      })),
+      }]),
     });
   }
   if (cues.length > 0) {
@@ -213,6 +213,8 @@ export function buildJianyingDraft(
       type: "text",
       segments: cues.map((cue, idx) => ({
         id: `seg_t_${idx + 1}`,
+        source_line_id:cue.lineId,
+        source_beat_id:cue.beatId,
         material_id: `mat_t_${idx + 1}`,
         target_timerange: { start: toUs(cue.startTick), duration: toUs(cue.endTick - cue.startTick) },
       })),

@@ -55,11 +55,38 @@ const directorJsonSchema: Record<string, unknown> = {
 };
 
 export interface CloudGatewayContext {
+  readonly assertCurrent?: () => Promise<void>;
   readonly runtimeStore: RuntimeStore;
   readonly providerSettings: ProviderSettingsStore;
   readonly stagingRoot: string;
   readonly transport?: (url: string, init: RequestInit) => Promise<Response>;
   readonly now?: () => number;
+}
+
+export function routeSeal(ctx: CloudGatewayContext, task: RuntimeTask) {
+  const {scope, capability} = resolveActiveCapability(ctx,task);
+  const store = ctx.runtimeStore;
+  const account = store.findAccount(scope.accountId)!;
+  const now = (ctx.now ?? Date.now)();
+  if (account.cooldownUntilMs > now || store.getPolicy().pauseNewDispatches) throw Error("已暂停或限流，禁止新请求。");
+  return sha256Hex(canonicalJson([scope, capability.checkedAt, account.models, account.fundingTier,
+    account.grantCeilingMicrosUsd, store.verifiedFunding(account,now) ?? null, store.getPolicy(), store.settingsEpoch]));
+}
+
+export function guardedTransport(ctx:CloudGatewayContext, task:RuntimeTask, seal:string, expires:number) {
+  const send = ctx.transport ?? ((url:string, init:RequestInit) => fetch(url,{...init,redirect:"error"}));
+  let submitted = false;
+  return async (url:string, init:RequestInit) => {
+    if ((init.method ?? "GET").toUpperCase() !== "POST") return send(url,init);
+    await ctx.assertCurrent?.();
+    if (submitted || (ctx.now ?? Date.now)() >= expires || routeSeal(ctx,task) !== seal)
+      throw Error("账户、路由、目录、资金或批准已失效，未提交。");
+    submitted = true;
+    const scope = resolveActiveCapability(ctx,task).scope;
+    const response = await send(url,init);
+    if (response.status === 429) ctx.runtimeStore.classifyAndRecordRateLimit(scope.accountId,response.headers.get("retry-after"),"");
+    return response;
+  };
 }
 
 export function resolveActiveCapability(
@@ -79,6 +106,8 @@ export function resolveActiveCapability(
   if (!listing) {
     throw new Error(`账户模型目录中未发现已选模型 ${route.modelId}，请先刷新模型目录。`);
   }
+  if (!account.checkedAt || account.checkedAt > now || account.checkedAt + 1800000 <= now ||
+      listing.status !== "listed-only") throw Error("请刷新当前账户的有效模型目录。");
   const provider = account.scope.provider;
   const scope: ProviderScope = {
     provider,
@@ -101,8 +130,8 @@ export function resolveActiveCapability(
       : provider === "volcengine"
         ? "https://www.volcengine.com/docs/82379"
         : "https://platform.openai.com/docs/api-reference",
-    checkedAt: account.checkedAt ?? now - 1000,
-    expiresAt: now + 30 * 60 * 1000,
+    checkedAt: account.checkedAt,
+    expiresAt: account.checkedAt + 30 * 60 * 1000,
     status: "verified",
     ...(task === "image" && provider === "google" ? { imageModalities: ["IMAGE"] as const } : {}),
     ...(task === "video" && provider === "google"
@@ -132,6 +161,7 @@ export async function dispatchCloudDirectorProposal(
   const outline = currentOutline(snapshot.film);
   const frameRate = snapshot.timeline.frameRate;
   const { scope, capability } = resolveActiveCapability(ctx, "director");
+  const seal = routeSeal(ctx,"director");
   const period = ticksPerFrame(frameRate);
   const target: Target = {
     projectId: snapshot.project.id,
@@ -204,7 +234,7 @@ export async function dispatchCloudDirectorProposal(
     return proposal;
   };
 
-  const transport = ctx.transport ?? ((url, init) => fetch(url, { ...init, redirect: "error" }));
+  const transport = guardedTransport(ctx,"director",seal,auth.credit.expiresAt);
   const deps = {
     ledger: ctx.runtimeStore.ledger,
     approval: auth.approval,
@@ -274,6 +304,7 @@ export async function dispatchCloudReferenceImage(
   if (input.variantId && !variant) throw new Error("所选变体不属于当前提纲。");
 
   const { scope, capability } = resolveActiveCapability(ctx, "image");
+  const seal = routeSeal(ctx,"image");
   const relevantBeats = outline.beats.filter(
     (b) => b.speakerId === entity.id || b.characterIds?.includes(entity.id) || b.props?.includes(entity.id) ||
       outline.scenes.some((s) => s.id === b.sceneId && s.locationId === entity.id),
@@ -302,7 +333,7 @@ export async function dispatchCloudReferenceImage(
     { now, ...(input.singleRequestOverrideId ? { singleRequestOverrideId: input.singleRequestOverrideId } : {}) },
   );
 
-  const transport = ctx.transport ?? ((url, init) => fetch(url, { ...init, redirect: "error" }));
+  const transport = guardedTransport(ctx,"image",seal,auth.credit.expiresAt);
   const deps = {
     ledger: ctx.runtimeStore.ledger,
     approval: auth.approval,

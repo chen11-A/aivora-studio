@@ -1,5 +1,6 @@
 import type { FilmBeat, FilmEntity, FilmOutline } from "../film";
 import type { ProjectScene } from "../core";
+import { dialogueTurns } from "../film/dialogue";
 
 type Id = () => string;
 // Explicit line-oriented preparation, not AI inference. The original UTF-16
@@ -24,19 +25,18 @@ export function prepareOutline(source: string, scriptRevision: string, episodeId
       // Keep the heading range represented in the outline, not dropped.
     }
     const current = scene ?? addScene("场次 1");
-    const dialogue = heading ? undefined : /^([^：:\s]{1,16})[：:]\s*(\S.*)$/u.exec(line);
-    let beat: FilmBeat = { id: id(), sceneId: current.id, kind: "action", text: line,
-      sourceStart: match.index!, sourceEnd: match.index! + raw.length };
-    if (dialogue) {
-      const name = dialogue[1]!;
+    const turns = heading ? [] : dialogueTurns(raw, match.index!);
+    if (!turns.length) beats.push({ id: id(), sceneId: current.id, kind: "action", text: line,
+      sourceStart: match.index!, sourceEnd: match.index! + raw.length });
+    for (const { name, text, start, end } of turns) {
       let entity = entities.find(item => item.kind === "character" && item.name === name);
       if (!entity) {
         entity = { id: id(), kind: "character", name };
         entities.push(entity);
       }
-      beat = { ...beat, kind: "dialogue", text: dialogue[2]!, speakerId: entity.id };
+      beats.push({ id: id(), sceneId: current.id, kind: "dialogue", text, sourceStart: start, sourceEnd: end,
+        speakerId: entity.id, characterIds: [entity.id] });
     }
-    beats.push(beat);
   }
   return { id: id(), scriptRevision, entities, beats, scenes };
 }

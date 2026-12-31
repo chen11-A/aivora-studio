@@ -1,3 +1,4 @@
+import { applyStudioChange, validateStudio } from "../stage/studio";
 import { validateSceneStage, validateStageBinding } from "../stage";
 import { assertCurrentStagePlan, plannedStageBinding, stagePlanningContext } from "../stage/planning";
 import type { TimelineDocument } from "../timeline";
@@ -10,6 +11,7 @@ export function initialStage(): StageState { return { worlds: [], bindings: [] }
 export function validateStageState<T>(content: ProjectContent<T>): void {
   const state = content.stage;
   if (!state || !Array.isArray(state.worlds) || !Array.isArray(state.bindings)) throw new Error("舞台状态无效。");
+  validateStudio(state.studio);
   const scenes = new Set<string>();
   const outlines = [...content.film.previousOutlines, ...(content.film.outline ? [content.film.outline] : [])];
   for (const world of state.worlds) {
@@ -63,7 +65,9 @@ export function applyStageCommand<T>(content: ProjectContent<T>, command: StageC
   const state = content.stage;
   const before = canonicalJson(state);
   const input=content as unknown as ProjectContent<TimelineDocument>;
-  if (command.type === "setSceneStage") {
+  if (command.type === "editStudio") {
+    applyStudioChange(content, command.change);
+  } else if (command.type === "setSceneStage") {
     const world = command.stage;
     validateSceneStage(world);
     const index = state.worlds.findIndex((item) => item.sceneId === world.sceneId);

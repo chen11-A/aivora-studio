@@ -21,6 +21,15 @@ it("shows listed-only OpenAI vision preference and preserves visible incompatibl
  vi.stubGlobal("React",React);Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
  try{
   await act(async()=>{root.render(React.createElement(ProviderSettings,{close:()=>{},canConfigureMedia:true}));});
+  const key=()=>container.querySelector<HTMLInputElement>('input[aria-label="API 密钥"]')!;
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(key(),"fixture-secret");
+    key().dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  expect(key().value).toBe("fixture-secret");
+  const provider=container.querySelector<HTMLSelectElement>('select[aria-label="服务商"]')!;
+  await act(async()=>{provider.value="openai";provider.dispatchEvent(new Event("change",{bubbles:true}));});
+  expect(key().value).toBe("");
   const select=(name:string)=>container.querySelector<HTMLSelectElement>(`select[aria-label="${name} 模型"]`)!;
   expect(Array.from(select("视觉观察").options).slice(1).map(option=>option.text)).toEqual(["OpenAI fixture · arbitrary（仅目录）"]);
   const video=select("视频生成");

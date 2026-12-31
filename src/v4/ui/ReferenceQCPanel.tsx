@@ -94,7 +94,7 @@ export function ReferenceQCPanel({ snapshot, busy }: { snapshot: Snapshot; busy:
     <details className="panel reference-qc-panel">
       <summary>已采用参考 · 真实像素检查</summary>
       <p className="hint">
-        读取当前已采用参考的实际图片字节、解码 alpha 像素与多角度色板直方图统计。透明度不等于身份一致，接触表仅供人工对比；不会自动改动采用状态。
+        读取当前采用图片的像素、透明度与多角度色板。色板相近无法证明人物、书本或灯具相同。请结合冻结的变体与原图核对。检查不会更改选版。
       </p>
       <label className="row">
         <input

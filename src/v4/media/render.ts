@@ -6,6 +6,8 @@ import {
   publishNew, runMedia, sampleCeil,
 } from "./process";
 import { probeMedia } from "./probe";
+import {firstNativeSample,originalSpan} from "../timeline";
+import {checkDialogueCoverage} from "./dialogue-coverage";
 import { probeHardwareH264Encoder } from "./hw-accel";
 import { duckingFilter } from "./ducking-render";
 import { prepareSubtitles } from "./subtitle-render";
@@ -71,7 +73,7 @@ function silence(samples: number): string {
   return `anullsrc=r=48000:cl=stereo,atrim=end_sample=${samples},asetpts=N/SR/TB`;
 }
 
-function sourceAudio(input: number, source: Source, span: MediaSpan, native: boolean): string {
+function sourceAudio(input: number, source: Source, span: MediaSpan, native: boolean, start=sampleCeil(span.sourceInTick)): string {
   const length = audioLength(span);
   const audio = source.probe.audio;
   if (!audio) {
@@ -81,7 +83,6 @@ function sourceAudio(input: number, source: Source, span: MediaSpan, native: boo
   if (!native && span.sourceOutTick > (source.probe.video ? source.probe.durationTick : audio.durationTick)) {
     throw new Error(`独立音轨源区间越界：${span.assetId}`);
   }
-  const start = sampleCeil(span.sourceInTick);
   // All placements of a video asset share the first video frame as source origin.
   // Pure audio clips use their first decoded sample as origin.
   const shift = source.probe.video ? Math.round((audio.startTick - source.probe.video.startTick) / 5) : 0;
@@ -126,16 +127,20 @@ async function appendAudioGraph(
       const enabled = plan.audioMode === "native" || (span.nativeAudio?.gain ?? 0) > 0;
       let graph = silence(audioLength(span));
       if (enabled) {
-        const source = videoInputs?.[i] ?? await load(span.assetId);
-        requireVideo(span, source);
+        const sound=originalSpan(span);
+        const reuse=!!videoInputs&&sound.assetId===span.assetId;
+        const source = reuse ? videoInputs![i]! : await load(sound.assetId);
+        requireVideo(sound, source);
+        if(span.lockedSource&&(await fingerprint(source.path)).sha256!==span.lockedSource.sha256)
+          throw Error("保留原声音源内容已经变化，请重新核对剪辑。");
         if (plan.audioMode === "mixed" && !source.probe.audio) {
-          throw new Error(`已声明原生音频参与，但素材无音频：${span.assetId}`);
+          throw new Error(`已声明原生音频参与，但素材无音频：${sound.assetId}`);
         }
-        if (!videoInputs) {
+        if (!reuse) {
           args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
-          graph = sourceAudio(input++, source, span, true);
+          graph = sourceAudio(input++, source, sound, true,firstNativeSample(span));
         } else {
-          graph = sourceAudio(i, source, span, true);
+          graph = sourceAudio(i, source, sound, true,firstNativeSample(span));
         }
         const gain = span.nativeAudio?.gain ?? 1;
         graph += `,volume=${gain}:precision=float`;
@@ -185,6 +190,7 @@ export async function exportMp4(
   validatePlan(plan);
   if (options.loudness) validateLoudnessTarget(options.loudness);
   const load = await sourceLoader(resolveMedia, tools, signal);
+  if(options.dialogueWindows)await checkDialogueCoverage(plan,options.dialogueWindows,load);
   let result: MediaExportResult | undefined;
   await publishNew(outputPath, ".mp4", signal, async (temporary) => {
     const staging = dirname(temporary);

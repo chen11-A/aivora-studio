@@ -1,3 +1,4 @@
+import { WorkspaceActions, recall, remember, useSettingsFocus } from "./WorkspaceActions";
 import { AlertCircle, ArrowRight, CheckCircle2, Film, FolderOpen, GitBranch, LayoutGrid, Redo2, RotateCcw, Settings, Undo2, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AnimaticVoiceSelection } from "../animatic";
@@ -15,7 +16,7 @@ import { BatchPanel, TakePanel } from "./TakePanel";
 import { ScriptStageView, WelcomeView } from "./WelcomeAndScriptStage";
 
 const stages = ["剧本", "角色场景", "分镜", "剪辑"] as const;
-type Project = { directory: string; snapshot: Snapshot };
+type Project = { directory: string;instanceKey?:string; snapshot: Snapshot };
 type PendingReorderFocus = ReorderFocus & { ticket: number };
 type Preview = { url: string; revision: number; frame?: number; startFrame?: number; autoplay?: boolean; session?: number; subtitleNotes?: string[] };
 const subtitleNote = (notes?: readonly string[]) => (notes?.length ? ` · ${notes.join("；")}` : "");
@@ -57,9 +58,15 @@ export function App() {
   const [frame, setFrame] = useState(0);
   const frameRequest = useRef(0);
 
+  const [zoom,setZoom]=useState(1);
+  useSettingsFocus(settings);
   const snapshot = project?.snapshot;
   const timeline = snapshot?.timeline;
   const plan = timeline ? compileTimeline(timeline) : undefined;
+  useEffect(()=>{
+    document.documentElement.style.setProperty("--track-width",zoom*100+"%");
+    if(project&&plan)remember(project,plan,{selectedScene,selectedClip,shotView,normalizeAudio,stage,zoom,frame});
+  },[project,selectedScene,selectedClip,shotView,normalizeAudio,stage,zoom,frame]);
   const adoptedProposal = snapshot?.film.proposals.find(
     (item) => item.id === snapshot.film.adoptedProposalId && item.scriptRevision === snapshot.film.scriptRevision && item.outlineId === snapshot.film.outline?.id,
   );
@@ -72,12 +79,13 @@ export function App() {
   const shotName = (id: string) => snapshot?.shots.find((shot) => shot.id === (videoClips.find((clip) => clip.id === id)?.shotId ?? id))?.title ?? id;
 
   function applyProject(response: Extract<DesktopResponse, { kind: "project" }>, submitted?: DesktopRequest, focus?: PendingReorderFocus): number | undefined {
-    const next = { directory: response.directory, snapshot: response.snapshot };
     const previous = latest.current;
-    if (previous?.directory === next.directory && previous.snapshot.revision > next.snapshot.revision) return undefined;
+    const identity=response.instanceKey??(previous?.directory===response.directory?previous.instanceKey:undefined);
+    const next = { directory: response.directory, snapshot: response.snapshot,instanceKey:identity };
+    const switched = !previous || previous.directory !== next.directory || previous.instanceKey!==identity || previous.snapshot.project.id!==next.snapshot.project.id;
+    if (!switched && previous.snapshot.revision > next.snapshot.revision) return undefined;
     latest.current = next;
     setProject(next);
-    const switched = !previous || previous.directory !== next.directory;
     const episodeSwitched = previous?.snapshot.production.activeEpisodeId !== next.snapshot.production.activeEpisodeId;
     const submittedTitle = submitted?.kind === "edit" && submitted.edit.type === "renameProject" ? submitted.edit.title : undefined;
     const submittedScript = submitted?.kind === "edit" && submitted.edit.type === "editScript" ? submitted.edit.scriptText : undefined;
@@ -99,7 +107,8 @@ export function App() {
       setStage(0);
       setShotView("cards");
     }
-    if (!previous || previous.directory !== next.directory || previous.snapshot.revision !== next.snapshot.revision) {
+    if (switched || episodeSwitched || previous.snapshot.revision !== next.snapshot.revision || submitted?.kind==="reopen"||submitted?.kind==="open") {
+      setHandoff(undefined);setQuality(undefined);
       const nextPlan = compileTimeline(next.snapshot.timeline);
       const moved =
         focus &&
@@ -121,7 +130,14 @@ export function App() {
         setFrame(nextFrame);
         return focus.refreshPreview ? nextFrame : undefined;
       }
-      setFrame((cur) => Math.max(0, Math.min(cur, nextPlan.totalFrames - 1)));
+      if(switched||episodeSwitched){
+        const saved=recall(next,nextPlan);
+        setZoom(saved?.zoom??1);setNormalizeAudio(saved?.normalizeAudio??false);
+        if(saved){
+          setStage(saved.stage);setShotView(saved.shotView);setSelectedClip(saved.selectedClip);
+          setSelectedScene(saved.selectedScene);setFrame(saved.frame);
+        }
+      }else setFrame((cur) => Math.max(0, Math.min(cur, nextPlan.totalFrames - 1)));
     }
     return undefined;
   }
@@ -139,7 +155,7 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (!target || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable) return;
+      if (settings || !target || target.closest("[role=dialog]") || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         if (e.shiftKey && latest.current?.snapshot.canRedo && !actionLock.current) {
           e.preventDefault();
@@ -178,6 +194,8 @@ export function App() {
         setStatus("工程已关闭，已提交的编辑已保存。");
       } else if (response.kind === "subtitleExport") setStatus(`SRT 已导出 · ${response.cueCount} 条 · ${response.path}`);
       else if (response.kind === "assetBundleExported") setStatus(`共享资产包已导出 · ${response.manifest.entity.name} · ${response.directory}`);
+      else if(response.kind==="projectCopy")setStatus("工程副本已保存到 "+response.directory+"，原工程未切换。");
+      else if(response.kind==="seriesExport")setStatus("分集导出 · 新写 "+response.written+" · 复用 "+response.reused+" · 待审看 "+response.directory);
       else if (response.kind === "cancelled") setStatus("已取消，未执行操作。");
     } catch (error) {
       setFailed(true);
@@ -245,7 +263,8 @@ export function App() {
     setFailed(false);
     try {
       const scope = { projectId: at.snapshot.project.id, revision: at.snapshot.revision };
-      const result = await window.aivoraV4.request(kind === "handoff" ? { kind, ...scope, format } : { kind, ...scope, normalizeAudio });
+      const result = await window.aivoraV4.request(kind === "handoff" ? { kind, ...scope, format,normalizeAudio } : { kind, ...scope, normalizeAudio });
+      if(latest.current?.instanceKey!==at.instanceKey||latest.current?.directory!==at.directory)return;
       if (result.kind === "preview") {
         if (acceptsRender(latest.current?.snapshot, result)) {
           if (ticket === frameRequest.current) {
@@ -299,7 +318,7 @@ export function App() {
   }
 
   const syncProject = (response: Extract<DesktopResponse, { kind: "project" }>) => {
-    if (latest.current?.snapshot.project.id === response.snapshot.project.id && latest.current.snapshot.revision <= response.snapshot.revision) {
+    if (latest.current?.directory === response.directory && (!response.instanceKey||response.instanceKey===latest.current.instanceKey) && latest.current.snapshot.project.id === response.snapshot.project.id && latest.current.snapshot.revision <= response.snapshot.revision) {
       applyProject(response);
     }
   };
@@ -346,7 +365,10 @@ export function App() {
           {project && <small title={project.directory}>{project.directory}</small>}
         </div>
         <div className="row">
-          <button disabled={!!activity} onClick={() => openOrClose("open", "打开工程")}><FolderOpen size={14} strokeWidth={1.75} aria-hidden="true" />打开工程</button>
+          <WorkspaceActions key={project?.instanceKey??project?.directory} snapshot={snapshot} plan={plan} disabled={!!activity||!!rendering}
+            act={act} normalizeAudio={normalizeAudio} zoom={zoom} setZoom={setZoom} shotName={shotName}
+            locate={(id,n)=>{setStage(3);setSelectedClip(id);void seek(n);}} />
+          <button disabled={!!activity||!!rendering} onClick={() => openOrClose("open", "打开工程")}><FolderOpen size={14} strokeWidth={1.75} aria-hidden="true" />打开工程</button>
           <button disabled={!snapshot || !!activity || !!rendering} onClick={() => openOrClose("close", "关闭工程")}><XCircle size={14} strokeWidth={1.75} aria-hidden="true" />关闭工程</button>
           <button disabled={!!activity || !!rendering} onClick={() => openOrClose("reopen", "恢复工程")}><RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />重新打开</button>
           <span className="separator" />
@@ -398,7 +420,7 @@ export function App() {
               </div>
             </div>
             <DirectorPanel snapshot={snapshot} busy={!!activity} onProject={syncProject} edit={edit} act={act} preview={animatic?.revision === snapshot.revision ? animatic : undefined} rendering={rendering} renderAnimatic={(voices) => void makeAnimatic(voices)} importGuideAudio={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "audio" }, "导入临时对白音频")} cancel={() => void window.aivoraV4.request({ kind: "cancelRender" })} onEditing={() => setStage(3)} />
-            {adoptedProposal && videoClips.some((clip) => !visibleShots.some((shot) => shot.id === clip.id)) && (
+            {adoptedProposal && videoClips.some((clip) => !visibleShots.some((shot) => shot.id === (clip.shotId??clip.id))) && (
               <p className="alert-banner" role="alert">剪辑仍保留以前采用的视频，当前导演计划不会自动删除或替换已有素材。请在剪辑页核对实际成片。</p>
             )}
             </>}
@@ -415,7 +437,7 @@ export function App() {
                     <h2>{scene.title} <span>{visibleShots.filter((s) => s.sceneId === scene.id).length} 镜</span></h2>
                     <div className="shot-grid tree-indent">
                       {visibleShots.filter((shot) => shot.sceneId === scene.id).map((shot) => {
-                        const clip = videoClips.find((c) => c.id === shot.id);
+                        const clip = videoClips.find((c) => (c.shotId??c.id) === shot.id);
                         const asset = snapshot.assets.find((a) => a.id === clip?.assetId);
                         const groupedTake = snapshot.production.takes.find((take) => take.id === clip?.takeId && take.group);
                         return (

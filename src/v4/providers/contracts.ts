@@ -72,9 +72,17 @@ export interface CreditEvidence {
   readonly availableMicrosUsd: number;
   readonly boundMicrosUsd: number;
   readonly expiresAt: number;
-  // This must represent a provider-enforced grant-only funding policy, NOT a
-  // balance, user assertion, paid-tier status, or estimated eligible discount.
-  readonly funding: "provider-enforced-credits-only";
+  // Paid evidence is minted by the main-process budget gate, never inferred from a balance.
+  readonly funding: "provider-enforced-credits-only" | "explicit-paid-once";
+}
+const paidEvidence = new WeakSet<CreditEvidence>();
+export function markPaidApproval(proof:CreditEvidence) {
+  if (proof.funding!=="explicit-paid-once") throw Error("实付授权类型无效。");
+  paidEvidence.add(Object.freeze(proof));
+  return proof;
+}
+export function isUntrustedPayment(proof: FundingEvidence){
+  return proof.funding==="explicit-paid-once" && !paidEvidence.has(proof);
 }
 export type FundingEvidence=CreditEvidence|OperatorPromoEvidence;
 export const digest = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
@@ -149,9 +157,9 @@ export function validMoney(value: number): boolean {
 export function fundingReason(request: PreparedRequest, approval: Approval | null, evidence: FundingEvidence | null, now: number): string | null {
   if (!approval || approval.requestId !== request.id || !validMoney(approval.maxMicrosUsd) ||
       !Number.isFinite(approval.expiresAt) || approval.expiresAt <= now) return "缺少有效、绑定本次请求的授权。";
-  if (!evidence || evidence.requestId !== request.id || evidence.billingScope !== request.scope.billingScope ||
+  if (!evidence || isUntrustedPayment(evidence) || evidence.requestId !== request.id || evidence.billingScope !== request.scope.billingScope ||
       (request.scope.operatorPromoOnly===true&&evidence.funding!=="operator-verified-openai-promo-only") ||
-      (evidence.funding !== "provider-enforced-credits-only" &&
+      (evidence.funding !== "provider-enforced-credits-only" && evidence.funding !== "explicit-paid-once" &&
        (evidence.funding!=="operator-verified-openai-promo-only"||!isOperatorPromoEvidence(evidence,request))) || !text(evidence.proofId) ||
       !validMoney(evidence.availableMicrosUsd) || !validMoney(evidence.boundMicrosUsd) ||
       !Number.isFinite(evidence.expiresAt) || evidence.expiresAt <= now) return "无法证明仅扣除赠金，已阻止请求。";

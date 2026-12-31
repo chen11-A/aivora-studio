@@ -359,7 +359,10 @@ describe("Step 5: Script-Driven 3D Stage, Proxy/HW Media & Multi-NLE Baked Hando
       expect(premiere).toContain("<pathurl>./media/");
       expect(premiere).not.toContain(root);
       expect(jianying.materials.videos[0]!.path).toMatch(/^\.\/media\/[a-f0-9]{64}\.mp4$/);
-      expect(jianying.tracks.map((t) => t.type)).toContain("text");
+      expect(jianying.tracks.map((t) => t.type)).not.toContain("text");
+      expect(JSON.parse(await readFile(join(relocated,"subtitles.source.json"),"utf8"))).toMatchObject({
+        mode:"burned-in",cues:subPlan.cues.map(({lineId,startTick,endTick})=>({lineId,startTick,endTick})),
+      });
       expect(notes).toContain("receivingClient: not-tested");
     } finally {
       for (const p of mediaMap.values()) await rename(`${p}.offline`, p);

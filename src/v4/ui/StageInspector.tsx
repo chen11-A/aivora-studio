@@ -72,7 +72,7 @@ export function StageInspector({
 
   return (
     <div className="stage-inspector">
-      <small>剧本节拍已自动生成走位与三机位；可在当前主帧精修位置与焦段（米 / 度）。</small>
+      <small>场次代理 · {world.cameras.length} 个机位 · {plan.width} × {plan.height}。位置用米，视角用度。预设地标与站位仅供推演。</small>
 
       {world.cameras.length > 1 && binding && (
         <label className="field">
@@ -206,7 +206,7 @@ export function StageInspector({
         保存机位卡点
       </button>
 
-      <p className="hint">3D 与实际视频共用主时间线，可导出深度/边缘/遮罩控制包供本机 ComfyUI 空间控制使用。</p>
+      <p className="hint">导出仅含场次线框视频、线框首尾图与清单。没有深度、骨骼或遮罩。线框不能证明真实遮挡或模型遵循。</p>
     </div>
   );
 }

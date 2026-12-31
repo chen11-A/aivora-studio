@@ -51,6 +51,7 @@ function resolveFormats(format: NleHandoffFormat = "all"): ("otio" | "fcpxml" | 
 function detectBakedEffects(plan: RenderPlan, options: MultiNleHandoffOptions): string[] {
   const effects = new Set<string>(options.unsupportedFeatures ?? []);
   if (plan.transitions.length > 0) effects.add("叠化转场");
+  if (plan.videoSpans.some(s=>s.lockedSource)) effects.add("局部换画与保留原声");
   if (plan.videoSpans.some((span) => isRetimed(span.retime))) effects.add("变速/定格");
   if (plan.audioMode === "mixed") effects.add("多轨原声与独立音轨混音");
   if (plan.dialogueDucking) effects.add("对白优先自动闪避包络");
@@ -178,7 +179,7 @@ export async function exportMultiNleHandoffPackage(
 
     if (baked) {
       const rawIds = new Set([
-        ...plan.videoSpans.map((s) => s.assetId),
+        ...plan.videoSpans.flatMap((s) => s.lockedSource?[s.assetId,s.lockedSource.assetId]:[s.assetId]),
         ...plan.audioSpans.map((s) => s.assetId),
         ...(options.renderOptions?.overlay?.clips.map((c) => c.assetId) ?? []),
       ]);
@@ -202,6 +203,10 @@ export async function exportMultiNleHandoffPackage(
 
     if (options.renderOptions?.subtitles?.plan.cues.length) {
       await writePackageText("subtitles.srt", exportSrt(options.renderOptions.subtitles.plan));
+      await writePackageText("subtitles.source.json",JSON.stringify({
+        mode:"burned-in",language:options.renderOptions.subtitles.plan.language,
+        cues:options.renderOptions.subtitles.plan.cues.map(({lineId,beatId,shotId,startTick,endTick})=>({lineId,beatId,shotId,startTick,endTick})),
+      },null,2)+"\n");
     }
     if (formats.includes("fcpxml")) {
       await writePackageText("timeline.fcpxml", buildFcpxml(options.name, rawManifest));
@@ -210,12 +215,15 @@ export async function exportMultiNleHandoffPackage(
       await writePackageText("timeline.premiere.xml", buildPremiereXml(options.name, rawManifest));
     }
     if (formats.includes("jianying")) {
-      const jy = buildJianyingDraft(options.name, options.revision, rawManifest, options.renderOptions);
+      // The master already contains the exact ASS glyphs and highlights.
+      // Keep the SRT as an external reference, never overlay it a second time.
+      const jy = buildJianyingDraft(options.name, options.revision, rawManifest, baked?undefined:options.renderOptions);
       await writePackageText("draft_content.json", jy.content);
       await writePackageText("draft_meta_info.json", jy.meta);
     }
 
-    const notesBody = buildBakedNotes(options, baked, bakedEffects, formats, extraWritten.map((f) => f.path));
+    const notesBody = buildBakedNotes(options, baked, bakedEffects, formats, extraWritten.map((f) => f.path))+
+      (options.renderOptions?.subtitles?.plan.cues.length?"\n字幕已烧入画面。SRT 仅供校对，在此母版上另加字幕会重复显示。\n":"");
     await writePackageText("BAKED_NOTES.md", notesBody);
 
     const sidecar: MultiNleSidecar = {

@@ -1,4 +1,5 @@
 import {createHash} from "node:crypto";
+import {replaceWindow,type WindowEdit} from "../timeline";
 import {compileTimeline,frameToTick,isRetimed,videoDurationTick,type TimelineDocument,type TimelineClip} from "../timeline";
 import {assertAppliedSubtitleVoices,compileSubtitles,type SubtitleDocument,type SubtitleLine,type MeasuredVoiceAsset} from "../subtitles";
 import type {DirectorLine} from "../film";
@@ -120,6 +121,21 @@ export function prepareGuidedAdoption(original:TimelineDocument,document:Subtitl
 
 /** Local already-produced take adoption is not a mask/extend or a new guide. */
 export function prepareFixedWindowAdoption(original:TimelineDocument,document:SubtitleDocument|undefined,
- prior:Pick<ShotTake,"id"|"assetId">,take:GuidedTake,plannedLines:readonly DirectorLine[],assets:readonly MeasuredVoiceAsset[],reviewed:boolean){
+ prior:Pick<ShotTake,"id"|"assetId">,take:GuidedTake,plannedLines:readonly DirectorLine[],assets:readonly MeasuredVoiceAsset[],reviewed:boolean,windowEdit?:WindowEdit){
+ if(windowEdit!==undefined){
+   if(!windowEdit)throw Error("缺少局部剪辑依据。");
+   assertAppliedSubtitleVoices(original,document,assets);
+   const timeline=replaceWindow(original,prior,take,assets,windowEdit);
+   assertAppliedSubtitleVoices(timeline,document,assets);
+   if(document){
+     const before=compileTimeline(original),after=compileTimeline(timeline);
+     const timings=(plan:typeof before,language:string)=>compileSubtitles({...document,language},plan).cues.map(({clipId:_,...cue})=>cue);
+     for(const language of new Set(document.lines.flatMap(line=>line.variants.map(v=>v.language)))){
+       if(JSON.stringify(timings(before,language))!==JSON.stringify(timings(after,language)))
+         throw Error("局部换画会改变已定时字幕，保留原版。");
+     }
+   }
+   return {timeline,document};
+ }
  return prepareWindowAdoption(original,document,take,plannedLines,assets,reviewed,prior);
 }

@@ -63,7 +63,7 @@ for (const sub of ["main", "preload"]) for (const file of readdirSync(join(sourc
     addPackage(baseName, root);
   }
 }
-const metadata = { name: "aivora-studio-v4", version: "4.0.0-alpha.1", description: "AIVORA Studio v4 isolated development candidate", author: pkg.author, license: pkg.license, homepage: pkg.homepage, main: "out-v4/main/index.js", dependencies: deps };
+const metadata = { name: "aivora-studio-v4", version: pkg.version, description: "AIVORA Studio v4 isolated development candidate", author: pkg.author, license: pkg.license, homepage: pkg.homepage, main: "out-v4/main/index.js", dependencies: deps };
 writeFileSync(join(stage, "package.json"), JSON.stringify(metadata, null, 2));
 const dist = join(dir, "electron-dist");
 copy(realpathSync("node_modules/electron/dist"), dist);
@@ -75,10 +75,14 @@ if (existsSync(developmentShell)) {
 const bundledWinMedia = existsSync(join(stage, "resources/media/ffmpeg.exe")) && existsSync(join(stage, "resources/media/ffprobe.exe"));
 const bundledLinuxMedia = existsSync(join(stage, "resources/media/ffmpeg")) && existsSync(join(stage, "resources/media/ffprobe"));
 const requiresExternalFfmpeg = process.platform === "win32" ? !bundledWinMedia : !bundledLinuxMedia;
-const notice = { commit, version: metadata.version, platform: process.platform, arch: process.arch, electronVersion,
+const bundledMedia = ["ffmpeg", "ffprobe", "ffmpeg.exe", "ffprobe.exe"].flatMap(name=>{
+  const path=join(stage,"resources/media",name);
+  return existsSync(path)?[{name,sha256:createHash("sha256").update(readFileSync(path)).digest("hex"),bytes:statSync(path).size}]:[];
+});
+const notice = { commit, bundledMedia, runtimeDependencies:deps, version: metadata.version, platform: process.platform, arch: process.arch, electronVersion,
   unsigned: true, release: false, ffmpeg: requiresExternalFfmpeg
     ? "External FFmpeg/ffprobe with libass, libx264, AAC and loudnorm required; PATH or AIVORA_V4_FFMPEG/AIVORA_V4_FFPROBE."
-    : "Bundled verified FFmpeg/ffprobe in resources/media.",
+    : "Bundled FFmpeg/ffprobe in resources/media. See hashes and MEDIA-NOTICE. Distribution approval required.",
   mcp: "resources/mcp/entry.cjs requires compatible system Node.js (22+ with node:sqlite)." };
 writeFileSync(join(stage, "resources", "CANDIDATE.json"), JSON.stringify(notice, null, 2));
 const platform = process.platform === "win32" ? Platform.WINDOWS : Platform.LINUX;

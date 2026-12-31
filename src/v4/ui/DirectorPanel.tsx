@@ -7,6 +7,10 @@ import { plannedReferenceIds, plannedReferencesCurrent } from "../film";
 import { audioSampleAtOrAfterTick, frameToTick, TICKS_PER_SECOND, ticksToSeconds } from "../timeline";
 import { StagePlanningPanel } from "./StagePlanningPanel";
 import { DirectorRequestPreview } from "./StoryReview";
+import { labelFor } from "../film/dialogue";
+import { compactDialogue } from "../director/compact";
+import { ObservationStudy } from "./ObservationStudy";
+import { activeRevisionCards, revisionCurrent } from "../film/feedback";
 
 export type AnimaticPreview = { projectId: string; revision: number; url: string; receipt: AnimaticReceipt };
 type Props = {
@@ -45,7 +49,12 @@ export function DirectorPanel({
   const current = snapshot.film.proposals.filter(
     (item) => item.scriptRevision === snapshot.film.scriptRevision && item.outlineId === outline?.id,
   );
-  const latest = current.at(-1);
+  const [viewed, view] = useState<{revision:number;id:string}>();
+  const latest = (viewed?.revision === snapshot.revision ? current.find(p => p.id === viewed.id) : undefined) ?? current.at(-1);
+  let compact: ReturnType<typeof compactDialogue> | undefined;
+  if (outline && latest && active && !latest.review) {
+    try { compact = compactDialogue(outline, latest, "local-preview"); } catch { /* No compatible adjacent lines. */ }
+  }
   const plan = latest && active && outline ? compileAnimatic(outline, latest, snapshot.timeline.frameRate) : undefined;
   const episodeShots =
     latest?.shots.filter(
@@ -57,8 +66,11 @@ export function DirectorPanel({
   const [seconds, setSeconds] = useState<Record<string, string>>({});
   const [tick, setTick] = useState(0);
   const showing = preview?.receipt.shots.find((shot) => tick >= shot.timelineStartTick && tick < shot.timelineEndTick);
-  const entity = (id: string) => outline?.entities.find((item) => item.id === id)?.name ?? "未知角色";
-  const guideBasis = JSON.stringify([snapshot.project.id, snapshot.revision, latest?.id, snapshot.production.activeEpisodeId]);
+  const entity = (id: string) => {
+    const item = outline?.entities.find(e => e.id === id);
+    return item ? labelFor(item) : "未知角色";
+  };
+  const guideBasis = JSON.stringify([snapshot.project.id, outline?.id, latest?.shots.map(s => [s.id,s.lines]), snapshot.production.activeEpisodeId]);
   const [guideState, setGuideState] = useState<{ basis: string; drafts: Record<string, GuideDraft> }>({ basis: "", drafts: {} });
   const guideDrafts = guideState.basis === guideBasis ? guideState.drafts : {};
   const guideAssets = snapshot.assets.filter((asset) => asset.kind === "audio" && asset.durationTick !== undefined);
@@ -87,17 +99,18 @@ export function DirectorPanel({
   }
 
   const guides: AnimaticVoiceSelection[] = [];
-  let guideInvalid = false;
+  let guideInvalid = false, guideOverrun = false;
   for (const row of guideRows) {
     const draft = guideDrafts[row.key];
     if (!draft?.assetId) continue;
     const asset = guideAssets.find((item) => item.id === draft.assetId);
     const start = sampleTick(draft.sourceIn);
     const end = sampleTick(draft.sourceOut);
-    if (!asset || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > asset.durationTick! || end - start > row.available) {
+    if (!asset || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > asset.durationTick!) {
       guideInvalid = true;
       continue;
     }
+    if (end - start > row.available) guideOverrun = true;
     guides.push({
       shotId: row.shotId,
       beatId: row.beatId,
@@ -148,19 +161,12 @@ export function DirectorPanel({
           {act && (
             <button
               disabled={busy || !active}
-              onClick={() =>
-                void act(
-                  {
-                    kind: "cloudDirector",
-                    projectId: snapshot.project.id,
-                    revision: snapshot.revision,
-                    ...(snapshot.project.intent?.targetDurationSec ? { targetSeconds: snapshot.project.intent.targetDurationSec } : {}),
-                  },
-                  "AI 云端导演分镜",
-                )
-              }
+              onClick={() => {
+                const review = document.getElementById("director-unit-review") as HTMLDetailsElement | null;
+                if (review) { review.open = true; review.querySelector("button")?.focus(); }
+              }}
             >
-              <Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> AI 导演分镜
+              <Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> AI 导演分镜 · 查看分单
             </button>
           )}
           <button className="primary" disabled={busy || !active} onClick={() => edit({ type: "proposeDirector" }, "生成本地导演计划")}>
@@ -175,8 +181,20 @@ export function DirectorPanel({
           : "根据已确认节拍估算时长并按节拍顺序编排。引用范围或节拍齐全不证明原文因果完整，也不代表 AI 导演或真实动作、对白表现。"}
       </p>
 
+      <ObservationStudy key={snapshot.project.id + ":" + snapshot.revision} snapshot={snapshot} edit={edit}/>
       {latest && active && (
         <>
+          <div className="row wrap">
+            <label className="field">同稿方案
+              <select value={latest.id} onChange={e=>view({revision:snapshot.revision,id:e.target.value})}>
+                {current.map((p,i)=><option key={p.id} value={p.id}>方案 {i+1} · {p.shots.length} 镜 · {p.id === snapshot.film.adoptedProposalId ? "已采用" : "备选"}</option>)}
+              </select>
+            </label>
+            {compact && <button disabled={busy} onClick={() => edit({type:"directorDecision",decision:{
+              kind:"compact",proposalId:latest.id,id:crypto.randomUUID()}},"生成不删句的紧凑备选")}>
+              合并相邻对白为备选 · 全稿 {latest.shots.length} → {compact.shots.length} 镜，保留逐句时长
+            </button>}
+          </div>
           <div className="row between wrap">
             <strong className="tabular" data-testid="planned-time" data-frames={episodeTicks / frameToTick(1, snapshot.timeline.frameRate)}>
               {episodeShots.length} 镜 · {ticksToSeconds(episodeTicks).toFixed(2)} 秒（计划）
@@ -244,6 +262,11 @@ export function DirectorPanel({
                   {shot.beatIds.map((id) => (
                     <p key={id}>{outline?.beats.find((beat) => beat.id === id)?.text}</p>
                   ))}
+                  {(snapshot.film.revisionCards ?? []).filter(c=>c.shotId===shot.id && revisionCurrent(snapshot,c)).map(c=>
+                    <small key={c.id}>{activeRevisionCards(snapshot,shot.id).some(a=>a.id===c.id) ? "拟用修订" : "本机意见"}
+                      · {c.actionInstruction} · {c.id.slice(-6)}
+                      <button disabled={busy} onClick={() => edit({type:"directorDecision",decision:{kind:"withdraw",target:"revision",id:c.id}},"撤回本镜修订")}>撤回本项</button>
+                    </small>)}
                   {shot.lines.map((line) => (
                     <small key={line.beatId}>
                       计划对白 · {entity(line.speakerId)}：{line.text}
@@ -301,7 +324,7 @@ export function DirectorPanel({
               <button disabled={busy || !!rendering} onClick={importGuideAudio}>导入临时对白 WAV</button>
               {latest && guides.length > 0 && (
                 <button
-                  disabled={busy || !!rendering}
+                  disabled={busy || !!rendering || guideInvalid}
                   onClick={() =>
                     edit(
                       {
@@ -372,9 +395,10 @@ export function DirectorPanel({
                 </section>
               );
             })}
-            {guideInvalid && <p role="alert">所选源区间超出计划窗口或无效，请手动修改或点击上方对齐镜头时长；不会自动缩短。</p>}
+            {guideInvalid && <p role="alert">所选录音区间无效，请先核对源文件和起止点。</p>}
+            {guideOverrun && <p role="alert">录音超出计划窗口。可按实测录音扩展为新计划，不会截短录音或加速。</p>}
             <div className="row wrap">
-              <button className="primary" disabled={busy || !!rendering || guideInvalid || !guides.length} onClick={() => renderAnimatic(guides)}>
+              <button className="primary" disabled={busy || !!rendering || guideInvalid || guideOverrun || !guides.length} onClick={() => renderAnimatic(guides)}>
                 生成含临时对白预演
               </button>
               <small>本次明确选择 {guides.length} 个录音区间；其他对白保持计划静音。</small>

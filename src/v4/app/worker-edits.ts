@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ProjectCommand, ProjectRepository } from "../core";
 import { alignProposalToMeasuredAudio, compileAnimatic, proposeDirector } from "../director";
 import { currentDirectorProposal, plannedReferenceIds, referenceRoles, type ReferenceRole } from "../film";
-import { selectShotReferenceCandidates } from "../film/shot-references";
+import { shotStudio } from "../stage/studio";
 import type { ShotTake } from "../production/types";
 import { compileVoiceTracks, editPictureWithSubtitleVoices, isSubtitleVoiceTrack, withoutAppliedSubtitleVoices } from "../subtitles";
 import {
@@ -136,7 +136,7 @@ export function localTake(snapshot: Snapshot, shotId: string, assetId: string) {
   if (!proposal || !shot || !outline || !asset?.durationTick) throw new Error("请采用当前导演计划，并导入真实视频。");
   const frameTick = frameToTick(1, snapshot.timeline.frameRate);
   const planned = plannedReferenceIds(proposal, shotId);
-  const refs = planned ? [...planned] : selectShotReferenceCandidates(snapshot.film, shot).map((c) => c.id);
+  const refs = planned ? [...planned] : shotStudio(snapshot, shot).references.map((c) => c.id);
   return {
     id: randomUUID(),
     shotId,
@@ -202,6 +202,8 @@ export async function compileRevisionCommand(
     case "reorderProjectShots":
     case "setEpisodeOverlay":
     case "setShotLock":
+    case "editStudio":
+    case "directorDecision":
     case "setSceneStage":
     case "setStageBinding":
     case "setFilmOutline":
@@ -336,9 +338,10 @@ export async function compileRevisionCommand(
     case "adoptShotTake": {
       const take = snapshot.production.takes.find((item) => item.id === edit.takeId);
       if (!take) throw new Error("候选不存在。");
+      if (edit.windowEdit !== undefined && edit.fixedWindow !== true) throw Error("局部换画必须锁定原窗口。");
       if (edit.fixedWindow !== undefined && edit.fixedWindow !== true) throw Error("固定窗口采用必须明确确认。");
       if (edit.fixedWindow) {
-        return { type: "adoptShotTake", takeId: take.id, fixedWindow: true, subtitleReanchorReviewed: edit.subtitleReanchorReviewed === true ? true : undefined };
+        return { type: "adoptShotTake", takeId: take.id, fixedWindow: true, ...(edit.windowEdit ? { windowEdit: edit.windowEdit } : {}), subtitleReanchorReviewed: edit.subtitleReanchorReviewed === true ? true : undefined };
       }
       return await adoption(take, edit.subtitleReanchorReviewed === true ? true : undefined);
     }

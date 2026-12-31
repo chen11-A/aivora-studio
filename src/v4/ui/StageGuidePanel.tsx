@@ -19,7 +19,7 @@ export function StageGuidePanel({snapshot,plan,frame,busy}:{snapshot:Snapshot;pl
   }catch(error){setMessage(error instanceof Error?error.message:String(error));}finally{setRunning(false);}
  }
  return <details className="panel guide-panel"><summary>本地 3D 指导片（实际媒体）</summary>
-  <p className="hint">默认选中镜头范围，使用主时间线帧，结束不含。导出线框控制 MP4、首尾帧与每帧时间/摘要证据。指导片不含 V2，叠化区间不能输出单一场景指导，请分段选择。没有验证任何远程模型遵循此片，不能当成正式成片。</p>
+  <p className="hint">按成片 {plan.width} × {plan.height} 的比例采样，结束帧不含。仅导出场次线框 MP4、线框首尾图与逐帧清单。独立局部排练、V2 叠层、深度和遮罩不在包内。叠化请分段。未验证模型是否接收或遵循，不能用作真实首尾帧。</p>
   <div className="row wrap"><label className="field">起始主帧<input aria-label="指导片起始主帧" type="number" value={start} onChange={e=>set("start",e.target.value)}/></label><label className="field">结束主帧（不含）<input aria-label="指导片结束主帧" type="number" value={end} onChange={e=>set("end",e.target.value)}/></label><button onClick={()=>setDraft(undefined)}>使用当前镜头</button><button className="primary" disabled={busy||running||!valid} onClick={()=>void exportGuide()}>导出本地 3D 指导片</button>{running&&<button onClick={()=>void window.aivoraV4.request({kind:"cancelRender"})}>取消指导片</button>}</div>
   {message&&<p role="status">{message}</p>}
   {result&&<section data-testid="stage-guide-result"><strong>{result.guide.frameCount} 个实际解码帧 · {ticksToSeconds(result.guide.durationTick).toFixed(3)}s</strong><p className="hint">修订 {result.revision}{result.revision===snapshot.revision?"":"（历史结果）"} · 未验证供应商 · {result.directory}</p>

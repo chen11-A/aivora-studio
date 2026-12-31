@@ -14,6 +14,7 @@ const role = z.enum(["adopted", "alternate", "previous", "next"]);
 const target = z.object({
   takeId: id, shotId: id, assetId: id, sha256: sha, byteLength: positive,
   referenceDigest: sha.optional(),
+  clipId: id.optional(),
   sourceInTick: tick, sourceOutTick: positive, role,
   keyTicks: z.array(tick).max(3).optional(),
 }).strict().superRefine((v, ctx) => {

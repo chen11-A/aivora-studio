@@ -1,7 +1,7 @@
 import type { AssetCandidate, DirectorShot, FilmState } from "./types";
 import { currentAssetCandidates } from "./validation";
 
-const ROLE_PRIORITY: readonly string[] = ["primary", "face", "full-body", "side", "environment", "prop"];
+const ROLE_PRIORITY: readonly string[] = ["primary", "face", "full-body", "side-view", "side", "environment", "prop"];
 
 /**
  * Selects the minimal sufficient adopted reference candidates for a specific shot,
@@ -16,15 +16,11 @@ export function selectShotReferenceCandidates(
   const selected: AssetCandidate[] = [];
   for (const entityId of shot.referenceEntityIds) {
     const targetVariantId = shot.variantOverrides?.[entityId];
-    let matches = active.filter(
+    const matches = active.filter(
       (candidate) => candidate.entityId === entityId && candidate.variantId === targetVariantId,
     );
-    // Fall back to mother asset (variantId === undefined) only if an override had no adopted image yet.
-    if (!matches.length && targetVariantId !== undefined) {
-      matches = active.filter(
-        (candidate) => candidate.entityId === entityId && candidate.variantId === undefined,
-      );
-    }
+    // A deliberate costume/prop change cannot be represented by an earlier master.
+    // Keep other entities available for local inspection. Dispatch checks missing slots separately.
     matches.sort((a, b) => {
       const ai = ROLE_PRIORITY.indexOf(a.role);
       const bi = ROLE_PRIORITY.indexOf(b.role);
