@@ -1,0 +1,99 @@
+import {spawnSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import {readFile,writeFile,stat} from "node:fs/promises";
+import {join} from "node:path";
+import {it,expect} from "vitest";
+import {compileSubtitles,parseSrt,type SubtitleDocument,type SubtitleLine} from "../subtitles";
+import {ticksPerFrame,type RenderPlan} from "../timeline";
+import {digest,exportDeliveryBundle,verifyDeliveryBundle} from "./index";
+
+const P3Q="f779422ba4e57a78a7dc1bbae5e891fb57939779";
+const SOURCE_RUN=52828050332;
+const tools={ffmpegPath:process.env.AIVORA_V4_FFMPEG??"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE??"ffprobe"};
+const sha=(b:Buffer)=>createHash("sha256").update(b).digest("hex");
+const ff=(path:string,args:string[])=>{
+ const r=spawnSync(tools.ffmpegPath,["-v","error","-nostdin","-i",path,...args],{windowsHide:true,maxBuffer:8*1024*1024});
+ if(r.status!==0)throw r.error??Error(r.stderr.toString());return r.stdout;
+};
+const decodePcm=(path:string)=>ff(path,["-map","0:a:0","-c:a","pcm_f32le","-f","f32le","-"]);
+function frameIds(path:string){
+ const raw=ff(path,["-map","0:v:0","-vf","scale=80:40:flags=area,format=gray","-pix_fmt","gray","-f","rawvideo","-threads","1","-"]);
+ expect(raw.length).toBe(64*3200);
+ return Array.from({length:64},(_,n)=>{
+  let id=0;
+  for(let b=0;b<8;b++){
+   const top=raw[n*3200+800+b*10+5]!,bottom=raw[n*3200+2400+b*10+5]!;
+   expect((top<70&&bottom>180)||(top>180&&bottom<70)).toBe(true);
+   if(top>128)id|=1<<b;
+  }return id;
+ });
+}
+it("actual P3Q portable dual SRT sidecars on the pinned real native B picture/audio plan",async()=>{
+ const source=process.env.AIVORA_F11_SRT_SOURCE,evidence=process.env.AIVORA_F11_SRT_EVIDENCE;
+ if(!source||!evidence)throw Error("Missing explicitly downloaded source artifact or diagnostic evidence directory");
+ const original=join(source,"package","original"),manifest=await readFile(join(original,"manifest.json"));
+ expect(sha(manifest)).toBe("a017ddeae0c912635b29fc1e6660511f0bf0a04e1f5b7e208f0bbfc037fbeb03");
+ const m=JSON.parse(manifest.toString()) as {revision:number;plan:RenderPlan;media:{assetId:string;path:string;sha256:string;byteLength:number}[]};
+ const oldExpected=await readFile(join(source,"expected.json"));expect(sha(oldExpected)).toBe("9ebb390ecb8e9370ad5793bd840dd932c30d9001680fc7c4a4903cc730743c42");
+ const old=JSON.parse(oldExpected.toString()) as {pictureIds:number[];totalSamples:number;frames:number};
+ const plan=m.plan;const ft=ticksPerFrame(plan.frameRate);
+ expect(plan.totalFrames).toBe(64);expect(plan.totalAudioSamples48k).toBe(102400);expect(ft).toBe(8000);
+ expect(plan.videoSpans.every(s=>s.nativeAudio===undefined)).toBe(true);
+ const assets=m.media.map(x=>({id:x.assetId,sha256:x.sha256,byteLength:x.byteLength}));
+ const resolve=(id:string)=>{
+  const a=m.media.find(x=>x.assetId===id);if(!a)throw Error("Unknown pinned source asset");
+  return join(original,a.path);
+ };
+ for(const a of assets){expect(sha(await readFile(resolve(a.id)))).toBe(a.sha256);expect((await stat(resolve(a.id))).size).toBe(a.byteLength);}
+ const last=plan.videoSpans.find(s=>s.clipId==="picture2")!;
+ expect(last).toMatchObject({sourceInTick:20*ft,sourceOutTick:40*ft,timelineStartTick:44*ft,timelineEndTick:64*ft});
+ const ranges=[[59,61],[61,63]] as const;
+ const texts={"zh-CN":["甲","乙"],"en-US":["EN-A","EN-B"]} as const;
+ const lines:SubtitleLine[]=ranges.map(([a,b],i)=>({
+  id:"boundary-"+i,beatId:"boundary-beat-"+i,shotId:last.shotId??last.clipId,
+  originClipId:last.originClipId??last.clipId,videoAssetId:last.assetId,...(last.takeId?{takeId:last.takeId}:{}),
+  sourceInTick:last.sourceInTick+a*ft-last.timelineStartTick,sourceOutTick:last.sourceInTick+b*ft-last.timelineStartTick,
+  sourceText:texts["zh-CN"][i]!,variants:[{language:"zh-CN",text:texts["zh-CN"][i]!,revision:0,manual:true},
+   {language:"en-US",text:texts["en-US"][i]!,revision:0,manual:true}]
+ }));
+ const languages=["zh-CN","en-US"] as const;
+ const variants=languages.map(language=>{
+  const subtitles:SubtitleDocument={version:1,language,lines};
+  const compiled=compileSubtitles(subtitles,plan);
+  expect(compiled.issues.filter(i=>i.severity==="error")).toEqual([]);
+  expect(compiled.cues.map(c=>[c.startTick/ft,c.endTick/ft,c.text])).toEqual(ranges.map(([a,b],i)=>[a,b,texts[language][i]]));
+  return {language,subtitles,plan};
+ });
+ const directory=join(evidence,"p3q-portable");
+ const bundle=await exportDeliveryBundle({projectId:"f11-native-srt-proof",episodeId:"synthetic-episode",revision:m.revision,assets,variants},
+  resolve,directory,tools);
+ expect(await verifyDeliveryBundle(directory,tools,undefined,bundle.manifestDigest)).toEqual(bundle);
+ expect(bundle.pictures).toHaveLength(1);expect(bundle.variants).toHaveLength(2);
+ expect(frameIds(join(directory,bundle.pictures[0]!.videoOnly.path))).toEqual(old.pictureIds);
+ const referenceMix=await readFile(join(source,"expected-mix.f32le"));expect(sha(referenceMix)).toBe("91010dee05f6a8aa57edacfc4f28684d77ff871e895d753fc296fff8f42fb9d8");
+ const refStems=await Promise.all(["A1","A2"].map(x=>readFile(join(source,"expected-"+x+".f32le"))));
+ const checks=[];
+ for(const v of bundle.variants){
+  const language=v.language as keyof typeof texts;
+  expect(v.pictureId).toBe(bundle.pictures[0]!.id);expect(v.format.frames).toBe(64);expect(v.samples48k).toBe(102400);
+  expect(v.planDigest).toBe(digest(plan));expect(v.subtitleCueCount).toBe(2);expect(v.voiceEvidence).toEqual({declaredLines:0,verifiedPlacements:0,spokenContentVerified:false});
+  const srt=await readFile(join(directory,v.srt.path));expect(sha(srt)).toBe(v.srt.sha256);
+  const ass=await readFile(join(directory,v.ass.path));expect(sha(ass)).toBe(v.ass.sha256);
+  const cues=parseSrt(srt.toString("utf8"));
+  const frames=cues.map(c=>[Math.ceil(c.startTick/ft),Math.ceil(c.endTick/ft),c.text]);
+  expect(frames).toEqual(ranges.map(([a,b],i)=>[a,b,texts[language][i]]));
+  expect(decodePcm(join(directory,v.pcmMix.path))).toEqual(referenceMix);
+  expect(v.independentTracks.map(t=>t.trackId)).toEqual(["A1","A2"]);
+  for(const [i,t] of v.independentTracks.entries())expect(decodePcm(join(directory,t.wav.path))).toEqual(refStems[i]);
+  checks.push({language,entry:"F11-"+language,expectedTexts:texts[language],frames,srt:v.srt,srtText:srt.toString("utf8"),ass:v.ass,
+   pcm:v.pcmMix,pcmF32Sha256:sha(referenceMix),voiceEvidence:v.voiceEvidence,stemHashes:refStems.map(sha),
+   subtitleWarnings:v.subtitleWarnings});
+ }
+ for(const a of assets)expect(sha(await readFile(resolve(a.id)))).toBe(a.sha256);
+ await writeFile(join(evidence,"p3q-subtitle-reference.json"),JSON.stringify({productCommit:P3Q,sourceRun:SOURCE_RUN,
+  originalManifestSha256:sha(manifest),sourceAssets:assets,planDigest:digest(plan),pictureIds:old.pictureIds,
+  frameRate:30,frames:64,totalSamples:102400,cueRanges:ranges,clearControls:[58,63],lines,checks,
+  bundleManifestDigest:bundle.manifestDigest,sharedPicture:bundle.pictures[0],sourceUnchanged:true,
+  limitation:"Synthetic short boundary cues; not spoken-language or reading-quality evidence; portable SRT files generated only by actual P3Q APIs."},null,2));
+ console.log(JSON.stringify({actualP3qPortable:true,languages:checks.map(x=>x.language),frames:64,samples:102400,sourceCueFrames:ranges,sourceUnchanged:true}));
+},120000);
