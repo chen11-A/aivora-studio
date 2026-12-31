@@ -1,18 +1,17 @@
 import { app, dialog, safeStorage, type BrowserWindow } from "electron";
 import { join } from "node:path";
-import { importConnection, type ImportOrigin } from "./import-connection";
+import { importConnection, importProvider, type ImportOrigin } from "./import-connection";
 import type { ProviderSettingsStore } from "./provider-settings";
 
 export async function importSettingsDialog(win:BrowserWindow,providers:ProviderSettingsStore,origin:ImportOrigin,isolated:boolean) {
   const status=await providers.request({kind:"providerSettings"});
   const store=providers.runtimeStore;
   if(!status.secureStorage||!store)throw Error("系统密钥库不可用。");
-  if(!["v3-openai","v3-google","file-openai"].includes(origin))throw Error("不支持此来源。");
-  const provider=origin==="v3-google"?"google":"openai";
+  const provider=importProvider(origin);
   if(status.accounts.some(a=>a.scope.provider===provider))throw Error("已存在此服务商，不覆盖已有连接。");
   let path:string;
-  if(origin==="file-openai") {
-    const file=await dialog.showOpenDialog(win,{title:"选择 OpenAI 项目密钥文件，仅保存到本机系统密钥库",properties:["openFile"],filters:[{name:"UTF-8 项目密钥",extensions:["txt"]}]});
+  if(origin.startsWith("file-")) {
+    const file=await dialog.showOpenDialog(win,{title:provider==="google"?"选择 Google 视频 API 文件，仅用于视频和模型目录":"选择 OpenAI 项目密钥文件，仅保存到本机系统密钥库",properties:["openFile"],filters:[{name:"UTF-8 项目密钥",extensions:["txt"]}]});
     if(file.canceled||file.filePaths.length!==1)return status;
     path=file.filePaths[0]!;
   } else {

@@ -2,8 +2,8 @@ import { KeyRound, Server, ShieldAlert, Sliders, Wrench, X } from "lucide-react"
 import { useEffect, useState } from "react";
 import type { DesktopRequest, DesktopResponse } from "../app/contracts";
 import {
-  listedRouteChoices,
-  routeDraftReason,
+  compatibleRouteChoices as listedRouteChoices,
+  compatibleRouteDraftReason as routeDraftReason,
   type ModelTask,
   type ProviderSettingsRequest,
   type ProviderSettingsView,
@@ -103,10 +103,10 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
 
         {totals && <p className="hint">本机账本共预留 ${(totals.heldMicrosUsd / 1e6).toFixed(4)}，已核销 ${(totals.settledMicrosUsd / 1e6).toFixed(4)}。预留按费用上限记录，实际扣款以服务商账单为准。</p>}
         <div className="row wrap">
-          {(["v3-google","v3-openai","file-openai"] as const).map(origin=>
-            <button key={origin} disabled={busy||!state?.secureStorage||state.accounts.some(a=>a.scope.provider===(origin==="v3-google"?"google":"openai"))}
+          {(["v3-google","v3-openai","file-openai","file-google"] as const).map(origin=>
+            <button key={origin} disabled={busy||!state?.secureStorage||state.accounts.some(a=>a.scope.provider===(origin.endsWith("-google")?"google":"openai"))}
               onClick={()=>void request({kind:"importConnection",origin})}>
-              {origin==="v3-google"?"迁移旧版 Google 视频":origin==="v3-openai"?"迁移旧版 OpenAI":"从文件导入 OpenAI 项目密钥"}
+              {origin==="v3-google"?"迁移旧版 Google 视频":origin==="v3-openai"?"迁移旧版 OpenAI":origin==="file-google"?"从文件导入 Google 视频连接":"从文件导入 OpenAI 项目密钥"}
             </button>)}
         </div>
         <p className="hint">只添加尚未配置的官方连接。导入后请查询模型并选择用途，费用与额度另核。OpenAI 使用项目密钥所属项目。原文件保留。</p>

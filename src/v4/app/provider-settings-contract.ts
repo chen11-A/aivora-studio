@@ -44,6 +44,30 @@ export function listedRouteChoices(accounts: readonly AccountView[], task: Model
         .map(model => ({ account, model })),
     );
 }
+// A renderer-safe subset for the chooser. The raw catalog, stored routes and
+// dispatch checks are independent. The Omni adapter itself imports Node media I/O.
+function chooserSupports(provider: ProviderAccountScope["provider"], task: ModelTask, id: string, now: number) {
+  if (provider === "google" && task === "video") return id === "gemini-omni-1.2-flash";
+  if (provider === "openai" && task === "vision") {
+    // Price prefixes alone also match TTS, transcription and realtime variants.
+    // Keep the general image-input families and their dated snapshots only.
+    const family = /^(?:gpt-4o(?:-mini)?|gpt-(?:4\.1|5)(?:-mini|-nano)?)(?:-\d{4}-\d{2}-\d{2})?$/;
+    return family.test(id) && quoteMaxCostCeiling(provider, id, task, {}, now) !== null;
+  }
+  return true;
+}
+export function compatibleRouteChoices(accounts: readonly AccountView[], task: ModelTask, now = Date.now()) {
+  return listedRouteChoices(accounts, task, now).filter(({ account, model }) =>
+    chooserSupports(account.scope.provider, task, model.id, now),
+  );
+}
+export function compatibleRouteDraftReason(accounts: readonly AccountView[], route: RouteView, now = Date.now()): string | null {
+  const problem = routeDraftReason(accounts, route, now);
+  if (problem) return problem;
+  const account = accounts.find(entry => entry.scope.accountId === route.accountId)!;
+  return chooserSupports(account.scope.provider, route.task, route.modelId, now)
+    ? null : "此型号与当前任务的兼容性待核，请重新选择";
+}
 /** Existing saved drafts are visible, never silently removed because the implementation or listing changed. */
 export function routeDraftReason(accounts: readonly AccountView[], route: RouteView, now = Date.now()): string | null {
   const account = accounts.find(entry => entry.scope.accountId === route.accountId);

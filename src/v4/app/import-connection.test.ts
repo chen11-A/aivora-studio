@@ -62,3 +62,27 @@ it("keeps video-only routing after restart and disallows a nonvideo selection",(
  expect(listedRouteChoices([view],"video")).toHaveLength(1);
  expect(()=>store.setRoute({...a.scope,task:"director",modelId:"test"})).toThrow(/仅允许视频/);
 });
+
+it("reports vault isolation separately, omits provider errors and leaves no account",()=>{
+ const old=legacy([endpoint]);
+ expect(()=>importConnection(store,{...vault,decryptString:()=>{throw Error(testKey);}},"v3-google",old))
+    .toThrow(/^未导入。已找到唯一旧连接，但 v4 本机密钥库无法读取旧版加密内容。请使用原始 API 文件或手动录入，旧连接保留。$/);
+ expect(store.listAccounts()).toHaveLength(0);
+});
+it("accepts a dedicated Google file for video only and refuses mixed or swapped scopes",()=>{
+ const path=join(root,"video.txt"),sample="GEMINI_API_KEY=AIza"+"test".repeat(9);
+ writeFileSync(path,testKey);
+ expect(()=>importConnection(store,vault,"file-google",path)).toThrow(/未导入/);
+ writeFileSync(path,sample+"\n"+testKey);
+ expect(()=>importConnection(store,vault,"file-google",path)).toThrow(/未导入/);
+ writeFileSync(path,sample);
+ expect(()=>importConnection(store,vault,"file-openai",path)).toThrow(/未导入/);
+ expect(store.listAccounts()).toHaveLength(0);
+ importConnection(store,vault,"file-google",path);
+ const a=store.listAccounts()[0]!;
+ expect(a.videoOnly).toBe(true);
+ expect(a.scope.provider).toBe("google");
+ expect(a.fundingTier).toBe("tier3_unverified");
+ expect(store.listRoutes()).toHaveLength(0);
+ expect(()=>importConnection(store,vault,"file-google",path)).toThrow(/未覆盖/);
+});
