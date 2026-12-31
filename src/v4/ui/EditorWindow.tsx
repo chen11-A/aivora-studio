@@ -3,6 +3,9 @@ import type {RevisionEdit,Snapshot} from "../app/contracts";
 import {currentDirectorProposal} from "../film";
 import {JoinWindow} from "./JoinWindow";
 import {WindowComparison} from "./WindowComparison";
+import {findPlan} from "../stage/studio";
+import {LetterMotion} from "./LetterMotion";
+import {ObservationPanel} from "./ObservationPanel";
 import {originalSpan,ticksPerFrame,type VideoRenderSpan} from "../timeline";
 
 interface Props {
@@ -16,8 +19,18 @@ interface Props {
 export function EditorWindow(props:Props) {
   const {snapshot,span,disabled,edit}=props;
   const shotId=span.shotId;
+  const shots=currentDirectorProposal(snapshot.film)?.shots;
+  const shot=shots?.find(s=>s.id===shotId);
   const pair=snapshot.timeline.tracks.find(t=>t.kind==="video")?.clips.filter(c=>c.shotId===shotId);
   return <>
+    {shot && span.takeId && <section className="panel">
+      <strong>当前镜 {String(shots!.indexOf(shot)+1).padStart(2,"0")} · {shot.title} · 采用段</strong>
+      {findPlan(snapshot,shot)?.plan.action==="pull" && <LetterMotion snapshot={snapshot} clipId={span.clipId} disabled={disabled}/>}
+      <ObservationPanel snapshot={snapshot} busy={disabled} choices={[{
+        label:"观察本镜采用素材",selection:{purpose:"take-review",takeId:span.takeId}
+      }]}/>
+      <small>原片观察不包含剪辑台的叠字与混音，成片需另核。接缝与美术对照见下方时间线。</small>
+    </section>}
     {shotId&&pair?.length===2&&<JoinWindow snapshot={snapshot} shotId={shotId} pair={pair} disabled={disabled} edit={edit}/>}
     {shotId&&<SingleWindow key={JSON.stringify([snapshot.project.id,span.clipId,span.outputFrames])}
       {...props} shotId={shotId} base={pair?.[0]?.timelineStartTick??span.timelineStartTick}/>}

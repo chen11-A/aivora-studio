@@ -32,7 +32,11 @@ describe("model choices in the desktop UI", () => {
     const openai = account("openai", [...other, ...supported]);
     const snapshot = structuredClone(openai);
     expect(compatibleRouteChoices([openai], "vision", now).map(({ model }) => model.id)).toEqual(supported);
-    expect(listedRouteChoices([openai], "director", now)).toHaveLength(other.length + supported.length);
+    // Discovery keeps the server response intact. The list always excludes the blocked transcribe family.
+    const listed = listedRouteChoices([openai], "director", now).map(({model}) => model.id);
+    expect(openai.models.map(m=>m.id)).toContain("gpt-4o-mini-transcribe");
+    expect(listed).not.toContain("gpt-4o-mini-transcribe");
+    expect(listed).toEqual([...other.filter(id => id !== "gpt-4o-mini-transcribe"), ...supported]);
     expect(compatibleRouteChoices([openai], "director", now).map(({model}) => model.id)).toEqual(supported);
     expect(openai).toEqual(snapshot);
   });

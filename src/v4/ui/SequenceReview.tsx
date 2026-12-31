@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import type { Snapshot } from "../app/contracts";
 import { currentDirectorProposal } from "../film";
-import { LetterMotion } from "./LetterMotion";
 import { CutStrip } from "./CutStrip";
 import { artContinuity } from "../stage/art-continuity";
 import { heldReviewShots } from "../film/feedback";
@@ -53,7 +52,7 @@ function reviewRows(snapshot: Snapshot, plan: RenderPlan) {
     }
     const info = current?.locked ? "已锁镜" : !current || current.takeId !== span.takeId ? "请核对原选版" :
       unique.size ? "异源候选 " + unique.size + " 段，原速足长 " + full + " 段" : "没有符合初筛的异源候选";
-    return { span, title: shot.title, notes: [...new Set(notes)], info, measure:stage?.plan.action==="pull" };
+    return { span, title: shot.title, notes: [...new Set(notes)], info };
   });
 }
 
@@ -65,7 +64,7 @@ export function SequenceReview({ snapshot, plan, disabled, show }: Props) {
     {open && <CutStrip key={JSON.stringify([snapshot.project.id,snapshot.revision,snapshot.production.activeEpisodeId])} snapshot={snapshot} plan={plan} disabled={disabled} show={show}/>}
     <p className="hint">按实际剪辑顺序排列。只核记录、来源和时长。接触、字迹、声音与使用许可需看实片确认。</p>
     <div style={{maxHeight: 300, overflow: "auto"}}>
-      {rows.map(({span, title, notes, info, measure}, i) => {
+      {rows.map(({span, title, notes, info}, i) => {
         const prev = rows[i - 1]?.span;
         return <div className="panel" key={span.clipId} data-testid="sequence-row">
           <div className="row wrap">
@@ -74,8 +73,6 @@ export function SequenceReview({ snapshot, plan, disabled, show }: Props) {
             <strong>{i + 1} · {title}</strong><small>{info}</small>
           </div>
           {notes.map(note => <div key={note}>{note}</div>)}
-          {measure && <LetterMotion key={JSON.stringify([snapshot.project.id,snapshot.revision,span.clipId])}
-            snapshot={snapshot} clipId={span.clipId} disabled={disabled}/>}
         </div>;
       })}
     </div>

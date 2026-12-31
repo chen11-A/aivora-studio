@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { fingerprint, runMedia } from "../media/process";
+import { TICKS_PER_SECOND } from "../timeline";
 import { RuntimeStore } from "../providers";
 import { digest } from "../providers/contracts";
 import { ProviderSettingsStore } from "./provider-settings";
@@ -48,7 +49,10 @@ async function preview(request:SingleCloudRequest = director) {
   return review;
 }
 
-async function project():Promise<Snapshot> {
+async function project(endpointSeconds?:number):Promise<Snapshot> {
+  // Keep the two-second storyboard estimate. Only the actual displayed cut determines the endpoint request.
+  const displayed = [2,endpointSeconds ?? 2,2].map(seconds=>seconds*TICKS_PER_SECOND);
+  const source = endpointSeconds === undefined ? "clip.mp4" : "endpoints.mp4";
   const lines = ["你好。","等下。","再见。"];
   const scriptText = lines.map(t=>"甲："+t).join("\n");
   const scenes = [{id:"s",episodeId:"e",title:"店内"}];
@@ -60,7 +64,8 @@ async function project():Promise<Snapshot> {
       {entityId:"actor",voiceName:"Kore",stylePrompt:"低声",audioOwnership:"external_dry_dialogue"}]},
     episodes:[{id:"e",title:"集"}], scenes, shots, stage:{worlds:[],bindings:[]},
     assets:[
-      {id:"video",kind:"video",name:"片",relativePath:"clip.mp4",durationTick:480000,...await fingerprint(join(dir,"clip.mp4"))},
+      {id:"video",kind:"video",name:"片",relativePath:source,durationTick:(endpointSeconds===undefined?2:11)*TICKS_PER_SECOND,
+        ...await fingerprint(join(dir,source))},
       {id:"wav",kind:"audio",name:"声",relativePath:"voice.wav",durationTick:240000,...await fingerprint(join(dir,"voice.wav"))},
     ],
     film:{scriptRevision:"sr",scriptSources:[{id:"sr",text:scriptText,sha256:digest(scriptText)}],
@@ -70,11 +75,11 @@ async function project():Promise<Snapshot> {
       variants:[],candidates:[],adoptions:[]},
     timeline:{version:1,frameRate:{num:30,den:1},width:320,height:180,audioMode:"tracks",tracks:[
       {id:"v",kind:"video",clips:shots.map((s,i)=>({id:"clip"+i,shotId:s.id,takeId:"take"+i,assetId:"video",
-        sourceInTick:0,sourceOutTick:480000,timelineStartTick:i*480000}))},
+        sourceInTick:0,sourceOutTick:displayed[i]!,timelineStartTick:displayed.slice(0,i).reduce((sum,n)=>sum+n,0)}))},
       {id:"voice",kind:"audio",clips:[{id:"audio",assetId:"wav",sourceInTick:0,sourceOutTick:240000,timelineStartTick:8000}]}]},
     production:{activeEpisodeId:"e",episodeTimelines:[],episodeOverlays:[],jobs:[],
       takes:shots.map((s,i)=>({id:"take"+i,shotId:s.id,assetId:"video",scriptRevision:"sr",outlineId:"o",
-        proposalId:"prop",referenceCandidateIds:[],sourceInTick:0,sourceOutTick:480000})),
+        proposalId:"prop",referenceCandidateIds:[],sourceInTick:0,sourceOutTick:displayed[i]!})),
       takeSelections:shots.map((s,i)=>({shotId:s.id,takeId:"take"+i,locked:false})),
       subtitleDocuments:[{episodeId:"e",document:{version:1,language:"zh-CN",lines:[{
         id:"line",beatId:"beat0",shotId:"shot0",takeId:"take0",originClipId:"clip0",videoAssetId:"video",
@@ -87,6 +92,8 @@ beforeAll(async()=>{
   dir = await mkdtemp(join(tmpdir(),"aivora-single-review-"));
   await runMedia(tools.ffmpegPath,["-v","error","-nostdin","-f","lavfi","-i","testsrc2=size=320x180:rate=30:duration=2",
     "-c:v","libx264","-threads","2","-pix_fmt","yuv420p",join(dir,"clip.mp4")]);
+  await runMedia(tools.ffmpegPath,["-v","error","-nostdin","-f","lavfi","-i","testsrc2=size=320x180:rate=30:duration=11",
+    "-c:v","libx264","-preset","ultrafast","-threads","2","-pix_fmt","yuv420p",join(dir,"endpoints.mp4")]);
   await runMedia(tools.ffmpegPath,["-v","error","-nostdin","-f","lavfi","-i","sine=frequency=430:sample_rate=24000:duration=1",
     "-c:a","pcm_s16le",join(dir,"voice.wav")]);
 },30000);
@@ -134,6 +141,8 @@ describe("桌面单笔核价",()=>{
   });
   for (const draft of drafts) {
     it(draft.kind+" "+(draft.kind==="cloudVideo"? draft.reshootMode ?? "整镜" : "")+" 只在确认后派发，模拟拒绝后不可重放",async()=>{
+      const endpoints = draft.kind==="cloudVideo" && draft.reshootMode==="shot-endpoints";
+      if(endpoints) snapshot = await project(3);
       const review = await preview(draft);
       expect(review.reason).toBeUndefined();
       expect(post).not.toHaveBeenCalled();
@@ -144,11 +153,24 @@ describe("桌面单笔核价",()=>{
       await expect(send(approve(review))).rejects.toThrow();
       expect(post).toHaveBeenCalledTimes(1);
       expect(digest(String(post.mock.calls[0]![1].body))).toBe(review.bodySha256);
+      if(endpoints) {
+        expect(review.media[0]!.sha256).not.toBe(review.media[1]!.sha256);
+        expect(JSON.parse(String(post.mock.calls[0]![1].body)).response_format.duration).toBe("3s");
+      }
       expect(store.ledger.find(review.requestId)).toBeTruthy();
       await expect(send(approve(review))).rejects.toThrow();
       expect(post).toHaveBeenCalledTimes(1);
     },30000);
   }
+
+  it.each([2,3.5,11])("本镜首尾实际显示 %s 秒不在支持的整秒范围，拒绝改时长及派发",async seconds=>{
+    snapshot = await project(seconds);
+    const usage = store.ledger.scopeUsage(scope.billingScope);
+    await expect(send({...video,reshootMode:"shot-endpoints"})).rejects.toThrow("本镜实际长度与模型支持的整数秒范围不符");
+    expect(store.ledger.scopeUsage(scope.billingScope)).toEqual(usage);
+    expect(post).not.toHaveBeenCalled();
+    expect(decrypt).not.toHaveBeenCalled();
+  });
 
   it("取消、改写上限或确认字段、跨窗口、旧摘要、超时均不解密且零外发",async()=>{
     const first = await preview();
