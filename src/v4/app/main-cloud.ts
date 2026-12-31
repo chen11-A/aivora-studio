@@ -2,6 +2,7 @@ import { reviewCloud } from "./cloud-review";
 import { prepareBatchReview } from "../production/batch-review";
 import { join } from "node:path";
 import type { MediaTools } from "../media";
+import { fingerprint } from "../media/process";
 import type { EvidenceApproval } from "../observations";
 import type { RuntimeStore } from "../providers";
 import { dispatchCloudCharacterVoice, dispatchCloudSpeechAlignment } from "./cloud-audio-gateway";
@@ -11,8 +12,9 @@ import {
   dispatchCloudVideoBatch,
 
 } from "./cloud-video-gateway";
-import { dispatchCloudVisionObservation } from "./cloud-vision-gateway";
-import type { BatchReview, DesktopRequest, Snapshot, WorkerRequest, WorkerResponse } from "./contracts";
+import { reviewDesktopVision } from "./cloud-vision-gateway";
+import type { VisionApprovalSession } from "./vision-review";
+import type { BatchReview, DesktopRequest, Snapshot, VisionResponse, WorkerRequest, WorkerResponse } from "./contracts";
 import type { ProviderSettingsStore } from "./provider-settings";
 
 export type CloudDesktopRequest = Extract<
@@ -52,6 +54,7 @@ export interface MainCloudHost {
   readonly getPendingBatch: () => BatchReview | undefined;
   readonly setPendingBatch: (review: BatchReview | undefined) => void;
   readonly setActiveController: (ctrl: AbortController | undefined) => void;
+  readonly vision: VisionApprovalSession;
 }
 
 function resolveSnapshotAsset(projectDir: string, snapshot: Snapshot, assetId: string): string {
@@ -75,7 +78,7 @@ async function currentProjectSnapshot(
 export async function executeMainCloudRequest(
   request: CloudDesktopRequest,
   host: MainCloudHost,
-): Promise<WorkerResponse> {
+): Promise<WorkerResponse | VisionResponse> {
   const ctx = {
     assertCurrent: async () => { await currentProjectSnapshot(host.send,request.projectId,request.revision); },
     runtimeStore: host.runtimeStore,
@@ -160,6 +163,16 @@ export async function executeMainCloudRequest(
       return current;
     }
     case "cloudVision": {
+      if (request.phase === "cancel") {
+        host.vision.cancel(request.digest);
+        return { kind: "cancelled" };
+      }
+      const ticket = host.vision.begin(request, Date.now());
+      const sheet = request.useContactSheet === true;
+      if ((sheet && request.frameIds !== undefined) ||
+          (!sheet && (request.useContactSheet !== undefined && request.useContactSheet !== false ||
+            !Array.isArray(request.frameIds) || !request.frameIds.length)))
+        throw Error("请明确选择接触表或具体实际帧，不能混选。");
       const current = await currentProjectSnapshot(host.send, request.projectId, request.revision);
       const session = await host.send({
         kind: "observationSession",
@@ -173,12 +186,24 @@ export async function executeMainCloudRequest(
         projectId: session.manifest.basis.projectId,
         basisDigest: session.manifest.basisDigest,
         evidenceDigest: session.manifest.evidenceDigest,
-        selection: request.useContactSheet
+        selection: sheet
           ? { kind: "sheet" }
-          : { kind: "frames", frameIds: request.frameIds?.length ? request.frameIds : session.manifest.frames.map((f) => f.id) },
+          : { kind: "frames", frameIds: request.frameIds!.slice() },
       };
-      await dispatchCloudVisionObservation(ctx, current.snapshot, session.directory, session.manifest, approval, session.existing);
-      return current;
+      const verifySources = async () => {
+        for (const target of session.manifest.basis.targets) {
+          const file = await fingerprint(resolveSnapshotAsset(current.directory, current.snapshot, target.assetId));
+          if (file.sha256 !== target.sha256 || file.byteLength !== target.byteLength)
+            throw Error("观察原片已变化，请重新观察。");
+        }
+      };
+      const response = await reviewDesktopVision(ctx, current.snapshot, session.directory, session.manifest, approval,
+        session.existing, { request, ticket, verifySources });
+      if ("kind" in response) return response;
+      const latest = await host.send({ kind: "snapshot" });
+      if (latest.kind !== "project" || latest.snapshot.project.id !== request.projectId)
+        throw Error("审片回执已保存，请重开原工程核对，不要重发。");
+      return latest;
     }
     case "prepareBatch": {
       host.setPendingBatch(undefined);

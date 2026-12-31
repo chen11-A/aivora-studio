@@ -60,7 +60,7 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
   if (draft.relation === "threshold" && (!prior || prior.plan.anchor !== draft.anchor))
     invalid = "请核对同集相邻门镜，填入相同门框标识。";
   const measured = !invalid && preview && localRehearsal(shot.sceneId, draft, tick, shot.durationTick);
-  function number(label: string, key: "fov"|"angleIn"|"angleOut"|"crossingIn"|"crossingOut"|"startSec"|"stopSec"|"distanceCm", max: number) {
+  function number(label: string, key: "fov"|"angleIn"|"angleOut"|"crossingIn"|"crossingOut"|"startSec"|"stopSec"|"distanceCm"|"touchSec", max: number) {
     return <label className="field">{label}
       <input data-testid={"stage-" + key} type="number" min={0} max={max} step="any" value={draft[key]}
         onChange={e => selected({ [key]: Number(e.target.value) })} /></label>;
@@ -75,7 +75,7 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
     <p className="hint">选择动作模板后可按本镜节拍改写。开度、站位、纸长和动作时间均为本地假设。此处独立简模不修改场级机位，不自动设置首尾图、不触发生成。</p>
     <div className="welcome-grid">
       <label className="field">局部动作<select data-testid="stage-action" value={draft.action}
-        onChange={e => { selected(initialRehearsal(e.target.value as Action, duration, ticksToSeconds(step))); setAt(0); }}>
+        onChange={e => { setDraft(initialRehearsal(e.target.value as Action, duration, ticksToSeconds(step))); setAt(0); setPreview(false); }}>
         {Object.entries(actions).map(([k,v]) => <option key={k} value={k}>{v}</option>)}</select></label>
       <label className="field">剪接关系<select value={draft.relation} onChange={e => selected(e.target.value === "threshold"
         ? { relation: "threshold", fromShot: doorway?.id ?? "" }
@@ -107,9 +107,23 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
           onChange={e => selected({edge:e.target.value as Rehearsal["edge"]})}>
           <option value="left">左页外沿</option><option value="right">右页外沿</option></select></label>
         {(draft.action === "pull" || draft.action === "release") && number("简模抽出距离（厘米）", "distanceCm", 10.6)}
+        {(draft.action === "touch" || draft.action === "pull") && <label className="field">纸角接触方式
+          <select data-testid="stage-contact" value={draft.contactMode ?? ""} onChange={e => {
+            const mode = e.target.value as Rehearsal["contactMode"] | "";
+            selected({ contactMode:mode || undefined, touchSec:mode === "first-touch" ?
+              Math.min(.4, draft.startSec / 3) : undefined });
+          }}>
+            {draft.action === "touch" ? <>
+              <option value="">到位时触纸</option><option value="leave-gap">只靠近，末帧留缝</option>
+            </> : <>
+              <option value="">承接已经触纸的手</option><option value="first-touch">从留缝开始，首次触纸后再夹紧</option>
+            </>}
+          </select></label>}
+        {draft.contactMode === "first-touch" && number("首次触纸（秒）", "touchSec", draft.startSec)}
       </>}
-      {number("动作开始（秒）", "startSec", duration)}{number("到位（秒）", "stopSec", duration)}
+      {number(draft.action === "pull" ? "平抽开始（秒）" : "动作开始（秒）", "startSec", duration)}{number("到位（秒）", "stopSec", duration)}
     </div>
+    {draft.contactMode && <small>在相邻两镜分别选留缝、首次触纸。实片应先核翻页仅露纸角、靠近末帧仍留缝。核对松手前，请在平抽镜依次标出入镜留缝、触纸、夹住、平移、停稳，逐次核对同一纸角和指腹。</small>}
     <div className="row wrap">
       <button data-testid="stage-reverse" onClick={() => selected({camera: draft.camera === "back" ? "front" : "back", relation: draft.relation === "threshold" ? "threshold" : "reverse"})}>反打重投影</button>
       {prior && <button onClick={() => {
@@ -128,7 +142,9 @@ function RehearsalEditor({ snapshot, shots, shot, edit, busy }: Props & { shot: 
         <label className="field">计划帧<input data-testid="stage-time" type="number" min={0} max={last} value={at}
           onChange={e => setAt(Math.min(last, Math.max(0, Math.floor(Number(e.target.value)))))}/></label>
         <input aria-label="逐帧排练" type="range" min={0} max={last} value={at} onChange={e => setAt(Number(e.target.value))}/>
-        <button onClick={() => setAt(0)}>起点</button><button onClick={() => setAt(Math.max(0,timeLabel(draft.startSec)-1))}>起动前</button>
+        <button onClick={() => setAt(0)}>起点</button>
+        {draft.touchSec !== undefined && <button onClick={() => setAt(timeLabel(draft.touchSec!))}>首次触纸</button>}
+        <button onClick={() => setAt(Math.max(0,timeLabel(draft.startSec)-1))}>起动前</button>
         <button onClick={() => setAt(timeLabel(draft.startSec))}>起动</button>
         <button onClick={() => setAt(timeLabel(draft.stopSec))}>到位</button><button onClick={() => setAt(last)}>末帧</button>
       </div>

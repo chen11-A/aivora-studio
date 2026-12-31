@@ -24,6 +24,28 @@ import type { TimelineDocument, TimelineClip, VideoRetime } from "../timeline";
 
 // Only data crosses the isolated process boundary, never a repository or media bytes.
 export type Snapshot = ProjectSnapshot<TimelineDocument>;
+export type VisionRequest = {
+  kind: "cloudVision"; projectId: string; revision: number; observationId: string;
+  frameIds?: string[]; useContactSheet?: boolean; question?: string;
+} & (
+  | { phase: "prepare" }
+  | { phase: "cancel"; digest: string }
+  | { phase: "confirm"; digest: string; consent: true; paidLimitMicrosUsd?: number }
+);
+/** Only the text and fingerprints of the exact request cross IPC. */
+export interface VisionReview {
+  projectId: string; revision: number; observationId: string; evidenceDigest: string;
+  digest: string; requestId: string; bodySha256: string; expiresAt: number;
+  account: string; accountId: string; remoteProjectId: string; billingScope: string;
+  model: string; modelVersion: string; checkedAt: number; prompt: string; maxOutputTokens: number;
+  paid: boolean; ceilingMicrosUsd: number; priceSource: string; reason?: string;
+  layout: "sheet" | "frames";
+  frames: { id: string; role: string; frameIndex: number; sourceTick: number; shotId: string; takeId: string }[];
+  images: { id: string; sha256: string; byteLength: number; mimeType: string }[];
+}
+export type VisionResponse =
+  | { kind: "visionReview"; review: VisionReview }
+  | { kind: "visionCached"; record: import("../observations").ObservationRecord };
 export type HandoffFormat = "otio" | "kdenlive" | "fcpxml" | "premiere" | "jianying" | "all";
 export type HandoffPayload =
   | {format:"otio";result:OtioPackageResult}
@@ -90,7 +112,7 @@ export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | Group
   | { kind: "cloudVideo"; projectId: string; revision: number; shotId: string; reshootMode?: "seam-bridge" | "tail-extend" | "local-comfy-control"; splitAtFrame?: number; nextShotId?: string; instruction?: string }
   | { kind: "cloudVoice"; projectId: string; revision: number; shotId: string; beatId: string; subtitle?: { lineId: string; language: string }; voice?: string; style?: string }
   | { kind: "cloudSpeechAlign"; projectId: string; revision: number; lineId: string; language: string; audioClipId: string; diarization?: boolean }
-  | { kind: "cloudVision"; projectId: string; revision: number; observationId: string; frameIds?: string[]; useContactSheet?: boolean }
+  | VisionRequest
   | { kind: "new"; title: string; fixture: boolean; size?: "1080" | "360"; aspectRatio?: "16:9" | "9:16" }
   | {kind:"backupProject";projectId:string;revision:number}|{kind:"restoreProject"}
   | {kind:"exportSeries";projectId:string;revision:number;episodeIds:string[];normalizeAudio?:boolean}
@@ -115,6 +137,7 @@ export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | Group
 export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "audio">;
 
 export type DesktopResponse = (GroupSemanticResult&{url:string}) | (GroupCutResult&{url?:string}) | ExtraDesktopResponse | ComfyWorkerData | (SpeechAuditionResult&{url:string})
+  | VisionResponse
   | {kind:"projectCopy";directory:string;projectId:string;revision:number}
   | {kind:"seriesExport";directory:string;written:number;reused:number}
   | {kind:"providerSettings";settings:ProviderSettingsView}

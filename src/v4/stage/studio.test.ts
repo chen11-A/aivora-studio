@@ -174,3 +174,83 @@ it("links scenes only through an explicit adjacent same-door rehearsal", () => {
   const switched={...s,scenes:s.scenes.map(x=>x.id===scene.id?{...x,episodeId:"other"}:x)};
   expect(()=>put(switched,second,link)).toThrow(/同集/);
 });
+
+const gap:Rehearsal={...initialRehearsal("touch",5,1/30),anchor:"同页左边",stopSec:4.5,contactMode:"leave-gap"};
+const first:Rehearsal={...initialRehearsal("pull",5,1/30),anchor:gap.anchor,contactMode:"first-touch",touchSec:.4};
+it("does not relay a whole exposed envelope just because the book is open",()=>{
+  const s=project();
+  put(s,a,{...initialRehearsal("turn",5),anchor:gap.anchor});
+  see(s,mark(149,"open",.37));
+  expect(joinIssues(s,b,gap,cutState(s,b)).join()).toContain("仅露纸角");
+  see(s,mark(149,"corner",.37));
+  expect(joinIssues(s,b,gap,cutState(s,b))).toEqual([]);
+});
+it("carries the gap across the cut, touches once, clamps first and only then pulls the paper",()=>{
+  const pose=(p:Rehearsal,at:number)=>localRehearsal("room",p,at*8000,5*sec);
+  const point=(id:string,n:number)=>pose(first,n).objects.find(o=>o.id===id)!.position;
+  expect(pose(gap,149).objects).toEqual(pose(first,0).objects);
+  expect(rehearsalState(gap,149*8000,5*sec).phase).toContain("未触纸");
+  expect(rehearsalState(first,11*8000,5*sec).touch).toBeLessThan(1);
+  expect(rehearsalState(first,12*8000,5*sec).touch).toBe(1);
+  expect(rehearsalState(first,12*8000,5*sec).grip).toBe(0);
+  expect(rehearsalState(first,98*8000,5*sec).grip).toBe(1);
+  for(const at of [0,11,12,60,98])expect(point("信纸",at)).toEqual(point("信纸",0));
+  const movement=(id:string,n:number)=>point(id,n)[0]-point(id,98)[0];
+  expect(movement("信纸",99)).toBeLessThan(0);
+  for(const id of ["拇指","食指"])expect(movement(id,120)).toBeCloseTo(movement("信纸",120));
+  expect(point("信纸",120)).toEqual(point("信纸",149));
+  expect(movement("左页",120)).toBe(0);
+  expect(movement("书脊",120)).toBe(0);
+  for(const touchSec of [0,first.startSec,4,NaN])expect(()=>put(project(),b,{...first,touchSec})).toThrow(/首次触纸/);
+});
+
+it("requires both explicit modes and a verified gap on the current last visible frame",()=>{
+  const s=project();
+  const problems=(p=first)=>joinIssues(s,b,p,cutState(s,b));
+  const inherited={...initialRehearsal("pull",5),anchor:gap.anchor};
+  put(s,a,{...gap,contactMode:undefined});
+  see(s,mark(149,"approach",.37));
+  expect(problems().join()).toContain("明确");
+  expect(problems(inherited).join()).toContain("触纸");
+  see(s,mark(149,"touch",.37));
+  expect(problems(inherited)).toEqual([]);
+  put(s,a,gap);
+  for(const phase of ["touch","closed","page","lifted","unknown"] as const){
+    see(s,mark(149,phase,.37));
+    expect(problems().join()).toContain("留缝");
+  }
+  see(s,{...mark(149,"approach",.37),visibility:"finger"});
+  expect(problems().join()).toContain("留缝");
+  see(s,mark(149,"approach",.37));
+  expect(problems()).toEqual([]);
+  expect(problems(inherited).join()).toContain("明确");
+  expect(problems({...first,edge:"right"})).not.toEqual([]);
+  expect(problems({...first,relation:"cross"})).not.toEqual([]);
+  see(s,mark(110,"touch",.37));
+  expect(problems().join()).toContain("留缝");
+  s.timeline=project([{...clip,sourceOutTick:149*8000}]).timeline;
+  expect(problems().join()).toContain("失效");
+});
+
+it("blocks release when contact was missing, paper moved early, or an old gap was contradicted",()=>{
+  const s=project([clip,{...clip,id:"second",takeId:"w",shotId:b.id,timelineStartTick:5*sec}]);
+  s.production.takes.push({...s.production.takes[0]!,id:"w",shotId:b.id});
+  s.production.takeSelections.push({shotId:b.id,takeId:"w",locked:false});
+  put(s,a,gap);
+  see(s,mark(149,"approach",.37));
+  put(s,b,first);
+  const add=(observation:Observation)=>applyStudioChange(s,{kind:"observe",shotId:b.id,basis:cutState(s,b).basis,observation});
+  const problems=()=>joinIssues(s,c,{...initialRehearsal("release",5),anchor:first.anchor},cutState(s,c));
+  for(const o of [mark(150,"approach",.37),mark(242,"grip",.37),mark(263,"pull",.31),mark(299,"held",.25)])add(o);
+  expect(problems().join()).toContain("首次触纸");
+  add(mark(162,"touch",.36));
+  expect(problems().join()).toContain("位移");
+  add(mark(162,"touch",.37));
+  expect(problems()).toEqual([]);
+  add(mark(190,"approach",.37));
+  expect(problems().join()).toContain("重新触纸");
+  add(mark(190,"touch",.37));
+  expect(problems()).toEqual([]);
+  see(s,mark(149,"closed",.37));
+  expect(problems().join()).toContain("上游");
+});

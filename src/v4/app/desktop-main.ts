@@ -35,6 +35,7 @@ import { readLastProject, persistLastProject, type LastProject } from "./last-pr
 import { WorkerClient } from "./worker-client";
 import { installPreviewProtocol, invalidatePreviews, publishPreview, revokePreview } from "./preview-protocol";
 import { executeMainCloudRequest, isCloudDesktopRequest } from "./main-cloud";
+import { VisionApprovalSession } from "./vision-review";
 
 // Preserve com.aivora.studio app identity for OS shortcuts & safeStorage keyring,
 // while physically isolating v4 runtime DB and projects under v4/ so v3 data/bills are untouched.
@@ -86,6 +87,7 @@ const mediaSettingsFile = join(app.getPath("userData"), "media-tools.v1.json");
 let configuredMedia: MediaToolPaths | undefined;
 let localComfyReview: ComfyReview | undefined;
 let pendingBatchReview: BatchReview | undefined;
+const vision = new VisionApprovalSession();
 let activeCloudController: AbortController | undefined;
 let mediaConfigError: string | undefined;
 let externalSyncTimer: ReturnType<typeof setInterval> | undefined;
@@ -114,6 +116,7 @@ function getWorker(): WorkerClient {
     AIVORA_V4_SUBTITLE_FONT: bundledSubtitleFontPath(process.resourcesPath, __dirname),
   }, {
     onUnexpectedExit: () => {
+      vision.invalidate();
       localComfyReview = undefined;
       pendingBatchReview = undefined;
     },
@@ -172,15 +175,18 @@ const operatorMain = new OperatorMain({
 async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (!request || typeof request !== "object") throw new Error("无效操作。");
   const win = mainWindow!;
-  if (["new", "open", "reopen", "close", "edit", "import", "importScript", "saveProviderAccount", "removeProviderAccount", "chooseProviderRoute", "clearProviderRoute", "configureMediaTools", "resetMediaTools"].includes(request.kind)) { operatorMain.invalidate(); pendingBatchReview = undefined; }
+  if (["new", "open", "reopen", "close", "edit", "import", "importScript", "saveProviderAccount", "removeProviderAccount", "chooseProviderRoute", "clearProviderRoute", "configureMediaTools", "resetMediaTools"].includes(request.kind)) { operatorMain.invalidate(); pendingBatchReview = undefined; vision.invalidate(); }
   if (["new", "open", "reopen", "close"].includes(request.kind)) { speechAudition.release(); groupCuts.release(); groupSemantics.release(); }
   let response: WorkerResponse;
   if (isCloudDesktopRequest(request)) {
-    response = await executeMainCloudRequest(request, {
+    const cloud = await executeMainCloudRequest(request, {
+      vision,
       runtimeStore: scopedRuntime(), providers, stagingRoot: cloudStagingRoot, mediaTools, send,
       getPendingBatch: () => pendingBatchReview, setPendingBatch: (r) => { pendingBatchReview = r; },
       setActiveController: (c) => { activeCloudController = c; },
     });
+    if (cloud.kind === "visionReview" || cloud.kind === "visionCached") return cloud;
+    response = cloud;
   } else {
     switch (request.kind) {
       case "checkMediaTools": {
@@ -252,6 +258,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
         return { kind: "comfyDoctor", origin: instance.origin, version: result.version, devices: result.devices, nodeCount: Object.keys(result.objectInfo).length, status: "metadata-only" };
       }
       case "providerSettings": case "saveProviderAccount": case "setAccountFundingPolicy": case "setRuntimePolicy": case "discoverProviderModels": case "chooseProviderRoute": case "clearProviderRoute": case "removeProviderAccount":
+        if (request.kind !== "providerSettings") vision.invalidate();
         pendingBatchReview = undefined;
         return { kind: "providerSettings", settings: await providers.request(request) };
       case "new": {
@@ -379,7 +386,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
     }
     activeDirectory = response.directory;
     activeProjectId = response.snapshot.project.id;
-    if (activeRevision !== response.snapshot.revision) pendingBatchReview = undefined;
+    if (activeRevision !== response.snapshot.revision) { pendingBatchReview = undefined; vision.invalidate(); }
     activeInstance = nextInstance;
     activeRevision = response.snapshot.revision;
     try { response = await replayUnclaimedReceipts(runtimeStore,ownerRoot,requireInstance,send,response); }
@@ -471,7 +478,7 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   quitting = true;
   if (externalSyncTimer) clearInterval(externalSyncTimer);
-  speechAudition.release(); groupCuts.release(); groupSemantics.release(); operatorMain.invalidate();
+  speechAudition.release(); groupCuts.release(); groupSemantics.release(); operatorMain.invalidate(); vision.invalidate();
   void finishLocalShutdown(
     async () => { await worker?.shutdown(); try { runtimeStore.close(); } catch { /* ignore */ } },
     () => (previewRoot ? rm(previewRoot, { recursive: true, force: true }) : undefined),

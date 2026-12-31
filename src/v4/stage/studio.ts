@@ -2,7 +2,7 @@ import { canonicalJson, detached } from "../core/json";
 import type { ProjectContent } from "../core/types";
 import { currentDirectorProposal, type DirectorShot } from "../film";
 import { artForShot, artKey, isLocked, previewArt, validateArt, type ArtChange, type ArtState, type Input } from "./art";
-import { contactReport, validateObservation, type Observation } from "./contact";
+import { contactReport, firstContactProblem, validateObservation, type Observation } from "./contact";
 import { cutState, projectedEnd, type CutState } from "./cut-state";
 import { validateRehearsal, type Rehearsal } from "./rehearsal";
 
@@ -143,6 +143,7 @@ export function joinIssues(input: Input, shot: DirectorShot, p: Rehearsal, cut: 
     issues.push("本镜门角或过槛进度倒退，确有回拉请注明依据。");
   if (p.action !== "still" && !p.anchor.trim()) issues.push("请填写同一实物和部位的识别依据。");
   if (!prev) {
+    if (p.contactMode === "first-touch") issues.push("首次触纸前须有同场相邻的留缝镜头。");
     if (p.action === "release" && p.relation !== "jump") issues.push("松手前缺少可核对的抽出镜头。");
     return issues;
   }
@@ -176,13 +177,45 @@ export function joinIssues(input: Input, shot: DirectorShot, p: Rehearsal, cut: 
       issues.push("反打门角或过槛进度倒退，请恢复上镜出态或明确回拉依据。");
     if (p.ring === "hit" && (prior?.ring === "hit" || observations.some(o => o.bell === "hit"))) issues.push("同一次开门已起铃，后镜请只留余音。");
   }
-  if (p.action === "pull" && prior?.action === "touch" &&
+  if (p.contactMode === "leave-gap" && prior?.action === "turn" &&
+      (entry?.basis !== upstream.basis || !upstream.end || upstream.end.combined || upstream.end.source.stale ||
+       upstream.end.source.retime?.kind === "hold" || prior.anchor !== p.anchor || prior.edge !== p.edge ||
+       last?.phase !== "corner" || last.visibility !== "clear" || last.anchor !== p.anchor))
+    issues.push("翻页镜实际末帧须核实同一摊开书页下仅露纸角，整封信外露不能作为入态。");
+  if (p.action === "pull" && (prior?.contactMode === "leave-gap" || p.contactMode === "first-touch")) {
+    const end = upstream.end;
+    if (prior?.action !== "touch" || prior.contactMode !== "leave-gap" || p.contactMode !== "first-touch")
+      issues.push("请在相邻镜头明确选择末帧留缝和本镜首次触纸，不推断已触纸。");
+    else if (entry?.basis !== upstream.basis || !end || end.combined || end.source.stale || !end.source.sha256 ||
+      end.source.retime?.kind === "hold" || previousShot(input,shot,{...p,relation:"auto"})?.id !== prev.prior.id ||
+      (cut.firstFrame !== undefined && (end.frame+1 !== cut.firstFrame || cut.at(cut.firstFrame)?.combined)))
+      issues.push("前镜留缝依据失效，须核实同场相邻镜的单一裁后出点。");
+    else if (entry.previousBasis !== previousEvidence(input, prev.prior, prior)?.basis ||
+      joinIssues(input,prev.prior,prior,upstream).length)
+      issues.push("留缝镜的上游依据已变化或未通过，请先复核翻页出点。");
+    else if (prior.hand !== p.hand || prior.edge !== p.edge || prior.anchor !== p.anchor ||
+      last?.phase !== "approach" || last.visibility !== "clear" || last.anchor !== p.anchor ||
+      observations.some(o => ["touch","grip","pull","held","lifted","slipped","released"].includes(o.phase)))
+      issues.push("前镜实帧未证实同一纸角全程未触、末帧留缝。合书、已贴纸或遮挡均不能作为起点。");
+  } else if (p.action === "pull" && prior?.action === "touch" &&
     (prior.hand !== p.hand || prior.edge !== p.edge || !last || last.phase !== "touch" || last.anchor !== p.anchor || last.visibility !== "clear"))
     issues.push("前镜切点尚未证实触纸，不能把碰书页或留缝当作已经贴纸。");
   if (p.action === "release") {
     if (prior?.action !== "pull" || prior.edge !== p.edge || prior.hand !== p.hand || last?.anchor !== p.anchor)
       issues.push("请核实上镜平抽、同一册同一页与同一夹点。");
     if (entry && prior?.action === "pull") {
+      if (prior.contactMode === "first-touch") {
+        const earlier = previousEvidence(input, prev.prior, prior);
+        if (entry.previousBasis !== earlier?.basis || joinIssues(input,prev.prior,prior,upstream).length)
+          issues.push("留缝到首次触纸的上游出点或记录需重新核对。");
+        if (upstream.firstFrame === undefined || upstream.at(upstream.firstFrame)?.combined ||
+            upstream.spans.length !== 1 || upstream.firstFrame+upstream.spans[0]!.outputFrames-1 !== upstream.lastFrame)
+          issues.push("首次触纸至平抽的实际取段须为连续单一来源。");
+        else {
+          const evidence = firstContactProblem(observations, upstream.firstFrame, prior.anchor);
+          if (evidence) issues.push(evidence);
+        }
+      }
       const projection = projectedEnd(upstream, prior, entry.durationTick);
       if (entry.basis !== upstream.basis) issues.push("前镜选版、动作或裁点已变化，请重审前镜。");
       if (!projection || projection.marginSec < 0) issues.push("前镜最后有效源时刻早于停稳或无法映射，不可直接接松手。");

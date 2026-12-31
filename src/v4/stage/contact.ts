@@ -1,5 +1,5 @@
 export const phases = {
-  unknown: "看不清", closed: "合书", open: "书已摊开", approach: "留缝靠近", page: "触书页", touch: "触纸角",
+  unknown: "看不清", closed: "合书", open: "书已摊开", corner: "摊开书页下仅露纸角", approach: "留缝靠近", page: "触书页", touch: "触纸角",
   grip: "夹住", pull: "沿页平移", held: "停稳仍夹持", lifted: "向上掀起", slipped: "滑落或重夹",
   released: "松手", door: "门轴可见", ticket: "票与手记并置",
 };
@@ -74,6 +74,31 @@ function pageCoordinates(o: Observation) {
   const paper = project(corner), grip = project(finger);
   if (!paper || !grip) return;
   return { paper, delta: [grip[0]-paper[0], grip[1]-paper[1]] as Point };
+}
+
+/** Evidence for the optional gap -> touch -> grip interval, never inferred from a pose. */
+export function firstContactProblem(records: Observation[], firstFrame: number, anchor: string) {
+  const seq = records.slice().sort((a,b) => a.frame-b.frame);
+  const grip = seq.findIndex(o => o.phase === "grip");
+  const first = seq[0];
+  if (!first || first.frame !== firstFrame || first.phase !== "approach" || grip < 2)
+    return "缺少入镜留缝、首次触纸或夹紧的实帧观察。";
+  const lastGrip = seq.findLastIndex(o => o.phase === "grip");
+  const start = seq.slice(0, lastGrip+1);
+  if (seq.some(o => o.attempt !== first.attempt || o.anchor !== anchor || o.visibility !== "clear") ||
+      seq.slice(grip,lastGrip+1).some(o => o.phase !== "grip") ||
+      seq.slice(lastGrip+1).some(o => !["pull", "held"].includes(o.phase)))
+    return "首次触纸到平抽须为同一纸角和同一次明确尝试。";
+  const touch = start.findIndex(o => o.phase === "touch");
+  if (touch <= 0 || start.slice(0,touch).some(o => o.phase !== "approach") ||
+      start.slice(touch,grip).some(o => o.phase !== "touch"))
+    return "应先留缝，再首次触纸、夹紧，不能提前平移或重新触纸。";
+  const pos = start.map(pageCoordinates);
+  const origin = pos[0];
+  if (!origin || pos.some(x => !x)) return "请在留缝、触纸和夹紧帧标明书脊、压边、纸角及指腹。";
+  if (pos.some(x => Math.hypot(x!.paper[0]-origin.paper[0],x!.paper[1]-origin.paper[1]) > .015))
+    return "夹紧前纸角已有位移，请核对同一压页和纸角。";
+  return "";
 }
 
 export function contactReport(records: Observation[], lastFrame: number) {

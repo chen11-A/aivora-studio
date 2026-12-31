@@ -1,4 +1,4 @@
-import { Eye } from "lucide-react";
+import { ObservationVision } from "./ObservationVision";
 import { ObservationDecision, RevisionHistory } from "./ObservationDecision";
 import { picture } from "../film/feedback";
 import { useState } from "react";
@@ -18,6 +18,7 @@ export function ObservationPanel({
 }) {
   const [result, setResult] = useState<Extract<ExtraDesktopResponse, { kind: "observation" }>>();
   const [running, setRunning] = useState(false);
+  const [visionRunning, setVisionRunning] = useState(false);
   const [message, setMessage] = useState("");
   const [finding, setFinding] = useState("");
   const [findingKind, setKind] = useState<"fact" | "suggestion">("fact");
@@ -80,31 +81,13 @@ export function ObservationPanel({
     }
   }
 
-  async function runVlmReview() {
-    if (!result) return;
-    setRunning(true);
-    setMessage("");
-    try {
-      await window.aivoraV4.request({
-        kind: "cloudVision",
-        projectId: snapshot.project.id,
-        revision: snapshot.revision,
-        observationId: result.observationId,
-        ...(selected.length ? { frameIds: selected } : { useContactSheet: true }),
-      });
-      setMessage("VLM 云端审片完成，请在已保存观察面板查看并按需转为导演修订卡。");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setRunning(false);
-    }
-  }
+  const locked = busy || running || visionRunning;
 
   return (
     <details className="observation-panel">
       <summary>实际帧观察 / 人工反馈</summary>
       <p className="hint">
-        抽取已选媒体的实际帧与真实 PTS 接触表。支持人工看片标注或显式批准 VLM 云端审片（同证据自动去重，绝不自动覆盖已采用镜头）。
+        抽取已选媒体的实际帧与真实 PTS 接触表。可人工标注，也可逐笔核对并批准 GPT 审片。不会自动覆盖已采用镜头。
       </p>
       <div className="row wrap">
         {choices.some(c => c.selection.purpose !== "seam") &&
@@ -112,14 +95,14 @@ export function ObservationPanel({
             <input value={keyInput} placeholder="例如 3.24、3.28、3.32" onChange={e => setKeyInput(e.target.value)}/>
           </label>}
         {choices.map(({label, selection}, idx) => {
-          if (selection.purpose === "seam") return <button key={idx} disabled={busy || running}
+          if (selection.purpose === "seam") return <button key={idx} disabled={locked}
             onClick={() => void observe(selection)}>{label}</button>;
           const alternate = selection.purpose === "comparison" ? selection.alternateTakeId : undefined;
           const takeId = selection.purpose === "take-review" ? selection.takeId :
             snapshot.production.takeSelections.find(s => s.shotId === snapshot.production.takes.find(t => t.id === alternate)?.shotId)?.takeId;
           const clips = picture(snapshot).filter(c => c.takeId && c.takeId === takeId);
-          if (!clips.length) return <button key={idx} disabled={busy || running} onClick={() => void observe(selection)}>{label} · 候选源段</button>;
-          return clips.map((c, i) => <button key={idx + ":" + c.id} disabled={busy || running}
+          if (!clips.length) return <button key={idx} disabled={locked} onClick={() => void observe(selection)}>{label} · 候选源段</button>;
+          return clips.map((c, i) => <button key={idx + ":" + c.id} disabled={locked}
             onClick={() => void observe({ ...selection, clipId: c.id })}>
             {label} · 第 {i+1}/{clips.length} 段 · 原片 {(c.sourceInTick/240000).toFixed(3)}–{(c.sourceOutTick/240000).toFixed(3)} 秒
           </button>);
@@ -143,6 +126,7 @@ export function ObservationPanel({
               <label className="row" key={frame.id}>
                 <input
                   type="checkbox"
+                  disabled={locked}
                   checked={selected.includes(frame.id)}
                   onChange={(e) =>
                     setSelected((old) => (e.target.checked ? [...old, frame.id] : old.filter((id) => id !== frame.id)))
@@ -170,13 +154,14 @@ export function ObservationPanel({
             />
           </label>
           <div className="row wrap">
-            <button className="primary" disabled={running || busy || !selected.length || !finding.trim()} onClick={() => void record()}>
+            <button className="primary" disabled={locked || !selected.length || !finding.trim()} onClick={() => void record()}>
               保存绑定实际帧的人工意见
             </button>
-            <button disabled={running || busy || result.revision !== snapshot.revision} onClick={() => void runVlmReview()}>
-              <Eye size={14} strokeWidth={1.75} aria-hidden="true" /> VLM 智能审片（{selected.length ? `${selected.length} 帧` : "接触表"}）
-            </button>
           </div>
+          {visionRunning && <p role="status">正在核对本次审片，请稍候…</p>}
+          {result.revision === snapshot.revision && <ObservationVision
+            key={result.observationId + ":" + selected.join(",")}
+            result={result} selected={selected} busy={locked} lock={setVisionRunning}/>}
         </section>
       )}
     </details>

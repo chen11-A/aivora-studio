@@ -2,7 +2,7 @@ import { TICKS_PER_SECOND } from "../timeline";
 import type { SceneSample, Vec3 } from "./types";
 
 export const actions = {
-  door: "开门与跨槛", turn: "翻页露角", touch: "靠近并触纸", pull: "夹紧后平抽",
+  door: "开门与跨槛", turn: "翻页露角", touch: "靠近纸角", pull: "夹紧后平抽",
   release: "同页松手", ticket: "滑票与转正", still: "接续停留",
 };
 export const relations = {
@@ -31,6 +31,9 @@ export interface Rehearsal {
   startSec: number;
   stopSec: number;
   distanceCm: number;
+  // Missing on legacy plans: the pull template assumes contact already exists.
+  contactMode?: "leave-gap" | "first-touch";
+  touchSec?: number;
   sourceMotion: "unknown" | "still" | "moving";
   executor: "keep" | "model" | "post";
   permitStack: boolean;
@@ -58,6 +61,10 @@ export function validateRehearsal(p: Rehearsal, durationTick: number) {
   const within = (n: number, max: number) => Number.isFinite(n) && n >= 0 && n <= max;
   if (!within(p.startSec, p.stopSec) || !within(p.stopSec, durationTick / TICKS_PER_SECOND) ||
       p.stopSec <= p.startSec) throw Error("动作起止须在本镜时长内，结束晚于开始");
+  if (p.contactMode !== undefined && !(p.action === "touch" && p.contactMode === "leave-gap" ||
+    p.action === "pull" && p.contactMode === "first-touch")) throw Error("请核对触纸方式与动作");
+  if (p.contactMode === "first-touch" ? !(typeof p.touchSec === "number" && p.touchSec > 0 && p.touchSec < p.startSec)
+    : p.touchSec !== undefined) throw Error("首次触纸须晚于入镜，且早于夹紧平抽");
   if (!within(p.fov, 110) || p.fov < 12 || !within(p.distanceCm, 10.6) || p.distanceCm === 0 ||
       ![p.angleIn, p.angleOut].every(n => within(n, 150)) ||
       ![p.crossingIn, p.crossingOut].every(n => within(n, 100))) throw Error("请核对视角、开度、跨槛进度和抽出距离");
@@ -73,12 +80,18 @@ export function rehearsalState(p: Rehearsal, tick: number, durationTick: number)
   const t = tick / TICKS_PER_SECOND;
   const f = clamp((t - p.startSec) / (p.stopSec - p.startSec));
   const atEnd = tick >= durationTick;
-  const touch = p.action === "touch" ? (atEnd ? 1 : clamp((t - p.startSec) / Math.max(.0001, p.stopSec - p.startSec))) : 1;
-  const grip = p.action === "pull" ? clamp((t / Math.max(p.startSec, .001) - .45) / .55) : p.action === "release" ? 1 - f : 0;
+  const first = p.contactMode === "first-touch";
+  const meet = first ? p.touchSec ?? 0 : 0;
+  const gap = .45; // Offset in units of the approach stroke. Leave the fingertip clear, including its radius.
+  const touch = p.action === "touch" ? (atEnd ? 1 : f) * (p.contactMode === "leave-gap" ? 1-gap : 1)
+    : first ? 1-gap*(1-clamp(t/Math.max(meet,.0001))) : 1;
+  const grip = p.action === "pull" ? first ? clamp((t-meet)/Math.max(.0001,.85*(p.startSec-meet)))
+    : clamp((t / Math.max(p.startSec, .001) - .45) / .55) : p.action === "release" ? 1 - f : 0;
   const distance = (p.action === "pull" ? f : p.action === "release" ? 1 : 0) * p.distanceCm;
   return {
-    phase: p.action === "pull" ? (tick >= p.stopSec * TICKS_PER_SECOND ? "停稳" : t >= p.startSec ? "平抽" : "托入夹紧")
-      : p.action === "touch" ? touch >= 1 ? "刚贴纸角" : "靠近"
+    phase: p.action === "pull" ? (tick >= p.stopSec * TICKS_PER_SECOND ? "停稳" : t >= p.startSec ? "平抽"
+      : first && t < meet ? "留缝靠近" : first && grip >= 1 ? "夹紧待抽" : first ? "首次触纸后托入夹紧" : "托入夹紧")
+      : p.action === "touch" ? touch >= 1 ? "刚贴纸角" : p.contactMode === "leave-gap" && f >= 1 ? "停在纸角旁，未触纸" : "靠近"
       : p.action === "release" ? grip ? "松手中" : "已松手"
       : p.action === "ticket" ? f < .6 ? "滑票" : f < 1 ? "转正" : "并置"
       : actions[p.action],
@@ -170,7 +183,7 @@ export function localRehearsal(sceneId: string, p: Rehearsal, tick: number, dura
     }
     add("扶脊手", [.024, .021, .043], [0, .764, -.061], [0, 0, 0], "#965240", "sphere");
     if (p.action !== "turn") {
-      const approach = p.action === "touch" ? 1 - state.touch : p.action === "release" ? state.f : 0;
+      const approach = p.action === "release" ? state.f : 1 - state.touch;
       const x = gripX + side * approach * .038;
       add("食指", [.012, .012, .033], [x, .7575 + approach * .033, .022], [.08, 0, 0], "#d79163", "sphere");
       add("拇指", [.012, .012, .029], [x + side * (1 - state.grip) * .018, .7445 - (1 - state.grip) * .012, .022],

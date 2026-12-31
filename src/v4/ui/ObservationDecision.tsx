@@ -60,6 +60,10 @@ export function ObservationDecision({ item, index, snapshot, edit }: ReviewProps
           {Object.entries(scopes).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
         </select>
       </div>
+      {finding.kind === "suggestion" && item.record.observer.kind === "vlm" && <>
+        <button disabled={!!instruction.trim()} onClick={() => { setInstruction(finding.text); acknowledge(false); }}>选取这条模型建议作草稿</button>
+        <small>模型建议只作为起点。涉及表演或机位时，请用自己的话明确修改内容和保护项，再单独确认。</small>
+      </>}
       <label className="field">作者指令或退回原因
         <textarea value={instruction} placeholder="例如，只加深落款，不改动作" onChange={e => { setInstruction(e.target.value); acknowledge(false); }}/>
       </label>
