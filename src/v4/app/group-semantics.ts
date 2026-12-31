@@ -9,7 +9,7 @@ import type {Snapshot} from "./contracts";
 import {GROUP_CUT_LIMITS as sourceLimits} from "./group-cut-contract";
 import {GROUP_SEMANTIC_LIMITS as limits,type GroupSemanticRequest,type GroupSemanticResult,type ReleaseGroupSemantic} from "./group-semantic-contract";
 import {captureGroupVideo} from "./group-cuts";
-import {chooseSemanticSamples,prepareSemanticEvidence,writeSemanticSheet} from "./group-semantic-evidence";
+import {adaptSemanticEvidence,chooseSemanticSamples,prepareSemanticEvidence,writeSemanticSheet} from "./group-semantic-evidence";
 import {decodeSemanticFindings,semanticOrderConflicts,semanticPrompt,semanticSchema,semanticTargets} from "./group-semantic-model";
 import {runLocalSemantic,type SemanticAdapter} from "./group-semantic-adapter";
 
@@ -34,16 +34,17 @@ export class GroupSemanticSession{
   const asset=snapshot.assets.find(a=>a.id===request.assetId&&a.kind==="video");
   if(!asset?.durationTick||asset.byteLength>sourceLimits.bytes||asset.durationTick>sourceLimits.durationSeconds*TICKS_PER_SECOND)throw Error("请选择符合切点分析相同原片限制（60秒、256MiB）的已导入视频。");
   this.cancel();
-  const controller=new AbortController(),job={scope:request,controller};
-  const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(limits.timeoutMs+60_000)]);
+  const controller=new AbortController(),job={scope:request,controller},started=performance.now();
+  const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(limits.timeoutMs+limits.preparationMs)]);
   this.active=job;
   let staging:string|undefined,published=false;
   const assertCurrent=()=>{checkAbort(signal);if(this.active!==job||!current(request,repo.snapshot()))throw Error("剧情匹配候选已失效。");};
   try{
    staging=await mkdtemp(join(dirname(request.outputPath),".aivora-group-semantic-"));
    const {captured,native,verifyLive}=await captureGroupVideo(repo,asset,staging,tools,signal);
-   const {indices,bounds}=chooseSemanticSamples(native,snapshot,request);
-   const evidence=await prepareSemanticEvidence(captured,staging,native,snapshot,indices,tools,signal);
+   const selection=chooseSemanticSamples(native,snapshot,request);
+   const baseline=await prepareSemanticEvidence(captured,staging,native,snapshot,selection.indices,tools,signal);
+   const {evidence,sampleSelection}=await adaptSemanticEvidence(captured,staging,native,snapshot,selection,baseline,tools,signal,limits.preparationMs-(performance.now()-started));
    assertCurrent();
    const prompt=semanticPrompt(target.targets,evidence.samples),schema=semanticSchema(target.targets,evidence.samples.length);
    const response=await this.adapter({modelDirectory:request.modelDirectory,staging,clip:evidence.clip,inputSha256:evidence.inputSha256,prompt,schema,sampleCount:evidence.samples.length},signal);
@@ -57,7 +58,7 @@ export class GroupSemanticSession{
    });
    published=true;assertCurrent();if(!sheet)throw Error("剧情采样证据未发布。");
    return {kind:"groupSemantic",projectId:request.projectId,revision:request.revision,episodeId:request.episodeId,assetId:request.assetId,shotIds:[...request.shotIds],requestId:request.requestId,startFrame:request.startFrame,endFrame:request.endFrame,path:request.outputPath,
-    review:{assetId:asset.id,sourceSha256:asset.sha256,sourceByteLength:asset.byteLength,scriptRevision:target.scriptRevision,outlineId:target.outlineId,proposalId:target.proposalId,targets:target.targets,targetDigest:target.targetDigest,nativeTimeBase:native.base,nativeFrameCount:native.pts.length,samples:evidence.samples,sampleBounds:bounds,model:response.model,findings,orderConflicts:semanticOrderConflicts(findings),sheet}};
+    review:{assetId:asset.id,sourceSha256:asset.sha256,sourceByteLength:asset.byteLength,scriptRevision:target.scriptRevision,outlineId:target.outlineId,proposalId:target.proposalId,targets:target.targets,targetDigest:target.targetDigest,nativeTimeBase:native.base,nativeFrameCount:native.pts.length,samples:evidence.samples,sampleSelection,sampleBounds:selection.bounds,model:response.model,findings,orderConflicts:semanticOrderConflicts(findings),sheet}};
   }catch(error){if(published)await unlink(request.outputPath);throw error;}
   finally{if(this.active===job)this.active=undefined;if(staging)await rm(staging,{recursive:true,force:true});}
  }

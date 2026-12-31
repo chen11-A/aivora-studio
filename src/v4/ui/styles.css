@@ -18,6 +18,19 @@
   --warn-bg: #2a2215;
   --danger: #ee7e77;
   --danger-bg: #2c191a;
+  --ok-line: #264c3f;
+  --warn-line: #523e1d;
+  --clip-picture: #1d2c36;
+  --clip-picture-line: #314959;
+  --clip-selected: #272219;
+  --clip-audio: #192e2b;
+  --clip-audio-line: #2f5751;
+  --clip-overlay: #332718;
+  --clip-overlay-line: #6b4f2b;
+  /* Playback is an intentional dark surround in both palettes. */
+  --monitor-bg: #0a0c10;
+  --monitor-ink: #eceff4;
+  --monitor-muted: #a3acb9;
   --r-xs: 4px;
   --r-sm: 6px;
   --r-md: 8px;
@@ -27,6 +40,41 @@
   color: var(--text);
   color-scheme: dark;
   background: var(--bg);
+}
+
+/* System light appearance, preserving the warm accent and distinct track roles. */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f5f4f1;
+    --surface: #ffffff;
+    --surface-subtle: #f0f1f3;
+    --surface-raised: #e9edf2;
+    --surface-hover: #dfe5eb;
+    --line: #cbd2da;
+    --line-strong: #a1aebd;
+    --text: #20242e;
+    --muted: #53606f;
+    --accent: #8a520d;
+    --accent-hover: #75440a;
+    --accent-soft: #fff1d8;
+    --accent-ink: #ffffff;
+    --ok: #19694d;
+    --ok-bg: #e4f3eb;
+    --ok-line: #91bda9;
+    --warn: #795019;
+    --warn-bg: #fff1d6;
+    --warn-line: #cfac70;
+    --danger: #9b312b;
+    --danger-bg: #fce9e7;
+    --clip-picture: #e2ebf1;
+    --clip-picture-line: #8ca6b8;
+    --clip-selected: #f8e6c7;
+    --clip-audio: #dcece6;
+    --clip-audio-line: #7dab9c;
+    --clip-overlay: #f4e5cf;
+    --clip-overlay-line: #b79562;
+  }
 }
 
 *, *::before, *::after {
@@ -690,13 +738,13 @@ main {
 
 .badge.used {
   background: var(--ok-bg);
-  border-color: #264c3f;
+  border-color: var(--ok-line);
   color: var(--ok);
 }
 
 .badge.warn {
   background: var(--warn-bg);
-  border-color: #523e1d;
+  border-color: var(--warn-line);
   color: var(--warn);
 }
 
@@ -772,7 +820,7 @@ main {
   min-height: 200px;
   height: clamp(200px, 30vh, 320px);
   max-height: 320px;
-  background: #0a0c10;
+  background: var(--monitor-bg);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   overflow: hidden;
@@ -794,8 +842,12 @@ main {
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  color: var(--muted);
+  color: var(--monitor-muted);
   padding: 24px;
+}
+
+.monitor-empty small {
+  color: var(--monitor-muted);
 }
 
 .transport {
@@ -907,8 +959,8 @@ main {
   justify-content: center;
   gap: 2px;
   overflow: hidden;
-  background: #1d2c36;
-  border: 1px solid #314959;
+  background: var(--clip-picture);
+  border: 1px solid var(--clip-picture-line);
   color: var(--text);
   flex-shrink: 1;
   border-radius: var(--r-xs);
@@ -916,7 +968,7 @@ main {
 
 .clip.selected {
   border: 2px solid var(--accent);
-  background: #272219;
+  background: var(--clip-selected);
 }
 
 .clip[draggable="true"] {
@@ -950,14 +1002,14 @@ main {
 
 /* Warm slate-teal & ochre clip tracks — ZERO purple (Rule 17) */
 .audio-clip {
-  background: #192e2b;
-  border-color: #2f5751;
+  background: var(--clip-audio);
+  border-color: var(--clip-audio-line);
   height: 100%;
 }
 
 .overlay-clip {
-  background: #332718;
-  border-color: #6b4f2b;
+  background: var(--clip-overlay);
+  border-color: var(--clip-overlay-line);
   height: 100%;
 }
 
@@ -1149,7 +1201,7 @@ main {
   padding: 8px 12px;
   background: rgba(17, 19, 24, 0.86);
   border: 1px solid var(--line);
-  color: var(--text);
+  color: var(--monitor-ink);
   border-radius: var(--r-sm);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -1219,7 +1271,7 @@ details > summary:hover {
 .guide-artifact {
   width: 100%;
   max-height: 240px;
-  background: #0a0c10;
+  background: var(--monitor-bg);
   border-radius: var(--r-sm);
 }
 
@@ -1227,7 +1279,7 @@ details > summary:hover {
   width: 100%;
   max-height: 300px;
   object-fit: contain;
-  background: #0a0c10;
+  background: var(--monitor-bg);
   border-radius: var(--r-sm);
 }
 
@@ -1374,13 +1426,16 @@ details > summary:hover {
   .stages {
     order: 3;
     width: 100%;
-    justify-content: space-between;
-    overflow-x: auto;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    overflow: visible;
   }
   .stage {
-    flex: 1 1 auto;
-    padding: 8px;
+    min-width: 0;
+    gap: 4px;
+    padding: 8px 3px;
     font-size: 12px;
+    white-space: normal;
   }
   .projectbar {
     flex-wrap: wrap;
@@ -1418,15 +1473,31 @@ details > summary:hover {
   .welcome, .welcome-aside, .panel {
     padding: 12px;
   }
-  .welcome-grid, .intent-grid, .columns, .edit-top, .editor-drawers, .routes-grid, .beat-row, .stage-coords {
+  .welcome-grid, .intent-grid, .columns, .edit-top, .editor-drawers, .routes-grid, .beat-row, .stage-coords,
+  .shot-grid, .film-entities, .director-grid, .canvas-flow {
     grid-template-columns: minmax(0, 1fr);
   }
-  .stage-head {
+  /* Intrinsic desktop widths of controls and cards must not be clipped by main. */
+  .row, .row-12, .stage-head {
     flex-wrap: wrap;
+  }
+  .row > *, .row-12 > *, .stage-head > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .stage-head {
     gap: 8px;
   }
+  .outline-scenes > .row { flex-basis: 100%; }
+  .tree-indent { padding-left: 8px; }
+  .panel { overflow-wrap: anywhere; }
   .inspector {
     max-height: none;
+    overflow: visible;
   }
   .timeline-scale, .playhead-range {
     margin-left: 48px;
@@ -1443,4 +1514,9 @@ details > summary:hover {
   .statusbar > span:last-child {
     white-space: normal;
   }
+}
+
+/* Only the existing button chrome transition moves; keep immediate feedback. */
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
 }

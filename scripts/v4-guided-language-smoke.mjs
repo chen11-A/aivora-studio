@@ -1,6 +1,7 @@
 // Native Electron user-path smoke. All input is local synthetic picture and non-musical PCM marker tones.
 // --worker-fixture checks the same material and assertions through the production worker ONLY;
-// it is not native GUI evidence. Only the default run clicks actual renderer controls and saves screenshots.
+// it is not native GUI evidence. Native runs click actual renderer controls and save screenshots.
+// --visual-native adds visual checks before the unmodified guided-language exercise.
 import assert from "node:assert/strict";
 import {mkdtemp,mkdir,readFile,writeFile,rm,readdir,stat,cp} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -9,11 +10,14 @@ import {spawnSync} from "node:child_process";
 import {createHash,randomUUID} from "node:crypto";
 import {createServer} from "vite";
 import {_electron as electron} from "playwright-core";
+import {visualChecks} from "./v4-r3-visual-checks.mjs";
 
 const workerOnly=process.argv.includes("--worker-fixture");
+const visualNative=process.argv.includes("--visual-native");
+if(workerOnly&&visualNative)throw Error("视觉原生验收不能与纯Worker模式同时使用。");
 const mode=workerOnly?"worker-fixture-not-gui":"native-electron";
 const root=await mkdtemp(join(tmpdir(),"aivora-guided-language-"));
-const evidence=resolve("artifacts/v4-smoke",`guided-language-${mode}-${Date.now()}`);
+const evidence=resolve("artifacts/v4-smoke",`guided-language-${mode}${visualNative?"-visual":""}-${Date.now()}`);
 await mkdir(evidence,{recursive:true});
 const tools={ffmpegPath:process.env.AIVORA_V4_FFMPEG||"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE||"ffprobe"};
 const ticks=240000,frameTick=10000,first=96*frameTick,second=24*frameTick;
@@ -211,7 +215,12 @@ async function nativeDriver(seeded){
    const names=(await readdir(parent)).filter(name=>name.startsWith("AIVORA-delivery-"));assert.equal(names.length,1);return join(parent,names[0]);
   }
   await choose([seeded.directory]);await click("打开工程");await status("打开工程完成");
-  return {snapshot,adopt,undo:async()=>{await click("撤销");await status("撤销完成");},redo:async()=>{await click("重做");await status("重做完成");},
+  const resize=(width,height,content,apply=true)=>app.evaluate(({BrowserWindow},o)=>{
+   const window=BrowserWindow.getAllWindows()[0];
+   if(o.apply){if(o.content)window.setContentSize(o.width,o.height);else window.setSize(o.width,o.height);}
+   return {outer:window.getSize(),content:window.getContentSize(),min:window.getMinimumSize()};
+  },{width,height,content,apply});
+  return {snapshot,visual:()=>visualChecks({page,resize,snapshot,evidence,mode,sameProject,frameTick,clip,pageErrors}),adopt,undo:async()=>{await click("撤销");await status("撤销完成");},redo:async()=>{await click("重做");await status("重做完成");},
     reopen,switchLanguage,applyVoice,exportMovie,blockedExport,exportSrt,bundle,captureFailure,
     rendererErrors:()=>pageErrors.slice(),close:()=>app.close()};
  }catch(error){await captureFailure().catch(()=>{});await app.close();throw error;}
@@ -280,6 +289,9 @@ let driver;
 try{
  const seeded=await seed();
  driver=workerOnly?await workerDriver(seeded):await nativeDriver(seeded);
- const result=await exercise(driver,seeded);await writeFile(join(evidence,"result.json"),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
+ const visual=visualNative?await driver.visual():undefined;
+ const result=await exercise(driver,seeded);
+ if(visual)result.visualNativeVerified=visual.ok;
+ await writeFile(join(evidence,"result.json"),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }catch(error){await driver?.captureFailure?.().catch(()=>{});await writeFile(join(evidence,"failure.json"),JSON.stringify({ok:false,mode,nativeDriverReady:!workerOnly&&!!driver,error:String(error.message??error)},null,2));throw error;
 }finally{if(driver)await driver.close();await server.close();await rm(root,{recursive:true,force:true});}

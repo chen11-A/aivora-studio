@@ -42,7 +42,7 @@ export async function runMedia(
     let stderrPending = "";
     let fault: Error | undefined;
     const cancel = () => {
-      fault = new Error("媒体操作已取消");
+      fault ??= new Error("媒体操作已取消");
       child.kill("SIGKILL");
     };
     signal?.addEventListener("abort", cancel, { once: true });
@@ -65,7 +65,7 @@ export async function runMedia(
           throw new Error("媒体探测返回过大");
         }
       } catch (error) {
-        fault = error instanceof Error ? error : new Error(String(error));
+        fault ??= error instanceof Error ? error : new Error(String(error));
         child.kill("SIGKILL");
       }
     });
@@ -82,11 +82,11 @@ export async function runMedia(
         }
         if (stderrPending.length > 2 * 1024 * 1024) throw new Error("媒体日志行过大");
       } catch (error) {
-        fault = error instanceof Error ? error : new Error(String(error));
+        fault ??= error instanceof Error ? error : new Error(String(error));
         child.kill("SIGKILL");
       }
     });
-    child.on("error", (error) => { fault = error; });
+    child.on("error", (error) => { fault ??= error; });
     child.on("close", (code) => {
       signal?.removeEventListener("abort", cancel);
       if (fault) return reject(fault);
@@ -115,7 +115,7 @@ export async function runMediaBuffer(
     let total = 0;
     let stderr = "";
     let fault: Error | undefined;
-    const cancel = () => { fault = new Error("媒体操作已取消"); child.kill("SIGKILL"); };
+    const cancel = () => { fault ??= new Error("媒体操作已取消"); child.kill("SIGKILL"); };
     signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted) cancel();
     child.stdout.on("data", (chunk: Buffer) => {
@@ -129,7 +129,7 @@ export async function runMediaBuffer(
       chunks.push(chunk);
     });
     child.stderr.on("data", (part: Buffer) => { stderr = (stderr + part.toString("utf8")).slice(-16 * 1024); });
-    child.on("error", (err) => { fault = err; });
+    child.on("error", (err) => { fault ??= err; });
     child.on("close", (code) => {
       signal?.removeEventListener("abort", cancel);
       if (fault) return reject(fault);

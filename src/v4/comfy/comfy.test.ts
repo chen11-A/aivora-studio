@@ -209,6 +209,49 @@ describe("actual local HTTP ComfyUI contract, synthetic server and real media fi
     expect(submitted!["9"]!.inputs.length).toBe(81);expect(submitted!["13"]!.inputs.fps).toEqual(["7",2]);
     expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(1);
   },30000);
+  it("rejects unapproved center crop before upload and permits exact same-aspect resize; rejects wrong return dimensions",async()=>{
+    const path=join(dir,"wide-guide.mp4");
+    generate(["-f","lavfi","-i","testsrc2=s=160x90:r=24","-frames:v","25","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",path]);
+    mp4=readFileSync(path);
+    expect((await probeMedia(path,tools)).video).toMatchObject({width:160,height:90,frameCount:25});
+    const graph=graphVideo();
+    const overrides={resolveAsset:(id:string)=>id==="control"?path:join(dir,"ref.png")};
+    const invalid=prepareComfyJob(instance,target,"crop",graph,bindings(),"14");
+    await expect(submitComfyJob(invalid,deps(invalid,overrides))).rejects.toThrow("画幅");
+    expect(calls.every(c=>c.startsWith("GET"))).toBe(true);expect(received.size).toBe(0);expect(ledger.find(invalid.id)).toBeUndefined();
+    graph["9"]!.inputs.width=256;graph["9"]!.inputs.height=144;
+    // A real MP4 may announce only its first H264 dimensions, while later decoded frames have another size.
+    const mixed=join(dir,"mixed.mp4");
+    for(const [name,size,count] of [["first","256x144",12],["last","256x256",13]] as const){
+      generate(["-f","lavfi","-i",`color=c=blue:s=${size}:r=24`,"-frames:v",String(count),"-c:v","libx264","-threads","1","-pix_fmt","yuv420p",join(dir,name+".mp4")]);
+    }
+    const concat=join(dir,"concat.txt");writeFileSync(concat,"file 'first.mp4'\nfile 'last.mp4'\n");
+    generate(["-f","concat","-safe","1","-i",concat,"-c","copy",mixed]);
+    // Ordinary-media compatibility retained; a normal cached read cannot bypass subsequent strict control check.
+    expect((await probeMedia(mixed,tools)).video).toMatchObject({width:256,height:144,frameCount:25});
+    mp4=readFileSync(mixed);
+    const mixedJob=prepareComfyJob(instance,target,"mixed-guide",graph,bindings(),"14");
+    await expect(submitComfyJob(mixedJob,deps(mixedJob,{resolveAsset:id=>id==="control"?mixed:join(dir,"ref.png")}))).rejects.toThrow("宽高不一致");
+    expect(calls.every(c=>c.startsWith("GET"))).toBe(true);expect(received.size).toBe(0);expect(ledger.find(mixedJob.id)).toBeUndefined();
+    mp4=readFileSync(path);
+    const valid=prepareComfyJob(instance,target,"same-ratio",graph,bindings(),"14");
+    expect((await submitComfyJob(valid,deps(valid,overrides))).kind).toBe("pending");
+    expect(received.get(String(submitted!["6"]!.inputs.file))).toEqual(mp4);
+    mp4=readFileSync(mixed);completed=true;
+    expect((await pollComfyJob(valid,deps(valid))).kind).toBe("unknown");expect(ledger.find(valid.id)?.state).toBe("accepted");
+    const wrong=join(dir,"wrong-shape.mp4");
+    generate(["-f","lavfi","-i","color=c=green:s=256x256:r=24","-frames:v","25","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",wrong]);
+    mp4=readFileSync(wrong);completed=true;
+    expect((await pollComfyJob(valid,deps(valid))).kind).toBe("unknown");expect(ledger.find(valid.id)?.state).toBe("accepted");
+    const sameRatioWrongSize=join(dir,"wrong-size.mp4");
+    generate(["-f","lavfi","-i","color=c=green:s=160x90:r=24","-frames:v","25","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",sameRatioWrongSize]);
+    mp4=readFileSync(sameRatioWrongSize);
+    expect((await pollComfyJob(valid,deps(valid))).kind).toBe("unknown");expect(ledger.find(valid.id)?.state).toBe("accepted");
+    const right=join(dir,"wide-return.mp4");
+    generate(["-f","lavfi","-i","color=c=blue:s=256x144:r=24","-frames:v","25","-c:v","libx264","-threads","1","-pix_fmt","yuv420p",right]);mp4=readFileSync(right);
+    expect(await pollComfyJob(valid,deps(valid))).toMatchObject({kind:"candidate",candidate:{sha256:sha256(mp4),probe:{video:{width:256,height:144}}}});
+    expect(calls.filter(c=>c==="POST /prompt")).toHaveLength(1);
+  },30000);
   it("uploads true control MP4 and reference PNG independently, verifies stored bytes and submits one native prompt; recover after reopen",async()=>{
     const job=videoJob();expect(validateComfyWorkflow(job,objects)["9"]?.inputs.control_video).toEqual(["7",0]);
     const start=await submitComfyJob(job,deps(job));expect(start.kind).toBe("pending");
@@ -462,6 +505,16 @@ describe("production Comfy shot bridge on actual loopback server and SQLite",()=
    const workflowPath=join(dir,"approved-workflow.json");writeFileSync(workflowPath,JSON.stringify(graph()));
    const appLedgerPath=join(dir,"app-comfy.sqlite");let controller=new WorkerComfy(appLedgerPath);
    const identity=()=>({projectId:repo.snapshot().project.id,revision:repo.snapshot().revision});
+   if(editFrames===96){
+    const cropped=graph();cropped["9"]!.inputs.width=128;
+    const cropPath=join(dir,"crop-workflow.json");writeFileSync(cropPath,JSON.stringify(cropped));
+    const selected=await controller.execute({kind:"comfyChooseWorkflow",...identity(),path:cropPath},repo,tools);
+    if(selected.kind!=="comfyWorkflow")throw Error("fixture");
+    const beforeCrop=repo.snapshot(),beforeCalls=calls.length;
+    await expect(controller.execute({kind:"comfyPrepare",...identity(),ticket:selected.workflow.ticket,origin:instance.origin,shotId:"shot",referenceSlots:[{candidateId:"reference",nodeId:"8"}]},repo,
+      {...tools,ffmpegPath:join(dir,"never-invoked-ffmpeg")})).rejects.toThrow("画幅");
+    expect(repo.snapshot()).toEqual(beforeCrop);expect(calls).toHaveLength(beforeCalls);
+   }
    const chosen=await controller.execute({kind:"comfyChooseWorkflow",...identity(),path:workflowPath},repo,tools);
    expect(chosen.kind).toBe("comfyWorkflow");if(chosen.kind!=="comfyWorkflow")throw Error("fixture");
    expect(chosen.workflow).toMatchObject({referenceNodes:["8"],controlNode:"6",outputNode:"14"});

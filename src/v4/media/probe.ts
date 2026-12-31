@@ -20,7 +20,7 @@ type Stream = {
   disposition?: { attached_pic?: number };
 };
 
-const cache = new Map<string, { identity: string; probe: MediaProbe }>();
+const cache = new Map<string, { identity: string; probe: MediaProbe; uniformVideoDimensions?: boolean }>();
 
 function rate(value: string | undefined): MediaFrameRate {
   if (!value || !/^\d+\/\d+$/.test(value)) throw new Error("素材缺少有效时间基或帧率");
@@ -78,7 +78,7 @@ async function inspectCfr(
   stream: Stream,
   tools: MediaTools,
   signal?: AbortSignal,
-): Promise<NonNullable<MediaProbe["video"]>> {
+): Promise<{ video: NonNullable<MediaProbe["video"]>; uniformDimensions: boolean }> {
   const fps = rate(stream.r_frame_rate);
   const ticks = frameTicks(fps);
   const base = rate(stream.time_base);
@@ -86,10 +86,10 @@ async function inspectCfr(
   const den = BigInt(fps.num) * BigInt(base.num);
   let first: bigint | undefined;
   let previous: bigint | undefined;
-  let count = 0;
+  let count = 0, uniformDimensions = true;
   await runMedia(tools.ffprobePath, [
     "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", String(stream.index),
-    "-show_frames", "-show_entries", "frame=best_effort_timestamp",
+    "-show_frames", "-show_entries", "frame=best_effort_timestamp,width,height",
     "-of", "compact=p=0:nk=0", path,
   ], signal, (line) => {
     const match = /(?:^|\|)best_effort_timestamp=([^|\r]+)/.exec(line);
@@ -97,6 +97,9 @@ async function inspectCfr(
       if (line.includes("best_effort_timestamp")) throw new Error("素材缺少帧时间戳");
       return;
     }
+    const width = /(?:^|\|)width=(\d+)/.exec(line);
+    const height = /(?:^|\|)height=(\d+)/.exec(line);
+    if(!width||!height||Number(width[1])!==stream.width||Number(height[1])!==stream.height)uniformDimensions=false;
     const pts = integer(match[1]);
     if (first === undefined) first = pts;
     if (previous !== undefined && pts <= previous) throw new Error("素材帧时间没有严格递增");
@@ -115,7 +118,7 @@ async function inspectCfr(
       !stream.width || !stream.height || stream.width < 1 || stream.height < 1) {
     throw new Error("素材没有可验证的视频帧");
   }
-  return {
+  return { uniformDimensions, video: {
     streamIndex: stream.index,
     ...(stream.codec_name ? { codec: stream.codec_name } : {}),
     width: stream.width,
@@ -124,7 +127,7 @@ async function inspectCfr(
     frameCount: count,
     constantFrameRate: true,
     startTick: ptsTick(first, base),
-  };
+  }};
 }
 
 /** Probe actual container and decoded frame timestamps; never infer CFR from nominal FPS. */
@@ -132,6 +135,7 @@ export async function probeMedia(
   path: string,
   tools: MediaTools,
   signal?: AbortSignal,
+  options: { requireUniformVideoDimensions?: boolean } = {},
 ): Promise<MediaProbe> {
   checkAbort(signal);
   const file = await realpath(resolve(path));
@@ -139,7 +143,14 @@ export async function probeMedia(
   if (!info.isFile() || info.size === 0) throw new Error("素材文件不存在或为空");
   const identity = [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs, tools.ffprobePath].join(":");
   const previous = cache.get(file);
-  if (previous?.identity === identity) return structuredClone(previous.probe);
+  const requireDimensions = (probe:MediaProbe, uniform:boolean|undefined) => {
+    if(options.requireUniformVideoDimensions&&probe.video&&uniform!==true)
+      throw new Error("控制视频实际解码帧宽高不一致。");
+  };
+  if (previous?.identity === identity) {
+    requireDimensions(previous.probe,previous.uniformVideoDimensions);
+    return structuredClone(previous.probe);
+  }
   const data = JSON.parse(await runMedia(tools.ffprobePath, [
     "-v", "error", ...LOCAL_INPUT_OPTIONS, "-show_streams", "-show_format",
     "-of", "json", file,
@@ -171,7 +182,8 @@ export async function probeMedia(
       throw new Error("静态素材未通过单帧解码校验");
     }
   }
-  const video = !singleImage && videoStream ? await inspectCfr(file, videoStream, tools, signal) : undefined;
+  const inspection = !singleImage && videoStream ? await inspectCfr(file, videoStream, tools, signal) : undefined;
+  const video=inspection?.video;
   let audio: MediaProbe["audio"];
   if (audioStream) {
     const sampleRate = Number(audioStream.sample_rate);
@@ -204,6 +216,7 @@ export async function probeMedia(
     const first = cache.keys().next().value;
     if (first !== undefined) cache.delete(first);
   }
-  cache.set(file, { identity, probe: structuredClone(probe) });
+  cache.set(file, { identity, probe: structuredClone(probe),uniformVideoDimensions:inspection?.uniformDimensions });
+  requireDimensions(probe,inspection?.uniformDimensions);
   return probe;
 }

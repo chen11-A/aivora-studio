@@ -9,16 +9,17 @@ import { GroupSemanticReview } from "./GroupSemanticReview";
 export function ShotGroupPanel({
   snapshot,
   busy,
+  active = true,
   edit,
 }: {
   snapshot: Snapshot;
   busy: boolean;
+  active?: boolean;
   edit(command: RevisionEdit, description: string): void;
 }) {
   const shots = groupShotOptions(snapshot);
   const [assetId, setAssetId] = useState("");
   const [ranges, setRanges] = useState<Record<string, { start: string; end: string }>>({});
-  const [reviewed, setReviewed] = useState(false);
   const [autoDetected, setAutoDetected] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [detectNote, setDetectNote] = useState("");
@@ -45,7 +46,6 @@ export function ShotGroupPanel({
   if (shots.length < 2 || !snapshot.assets.some((item) => item.kind === "video")) return null;
 
   function toggle(id: string, checked: boolean) {
-    setReviewed(false);
     setAutoDetected(false);
     setRanges((old) => {
       const next = { ...old };
@@ -56,7 +56,6 @@ export function ShotGroupPanel({
   }
 
   function change(id: string, key: "start" | "end", value: string) {
-    setReviewed(false);
     setAutoDetected(false);
     setRanges((old) => ({ ...old, [id]: { ...old[id]!, [key]: value } }));
   }
@@ -66,7 +65,6 @@ export function ShotGroupPanel({
     const chosenIds = selected.length >= 2 ? selected : shots.map((s) => s.id);
     setDetecting(true);
     setDetectNote("");
-    setReviewed(false);
     try {
       const res = await window.aivoraV4.request({
         kind: "detectShotGroupCuts",
@@ -106,7 +104,6 @@ export function ShotGroupPanel({
           onChange={(e) => {
             setAssetId(e.target.value);
             setRanges({});
-            setReviewed(false);
             setAutoDetected(false);
             setDetectNote("");
           }}
@@ -135,7 +132,7 @@ export function ShotGroupPanel({
           {detectNote && <small>{detectNote}</small>}
           <GroupCutReview key={asset.id} snapshot={snapshot} assetId={asset.id} busy={busy || detecting} />
           <GroupSemanticReview
-            key={`${snapshot.project.id}:${snapshot.revision}:${snapshot.production.activeEpisodeId}:${asset.id}:${selected.join("|")}`}
+            key={JSON.stringify([snapshot.project.id, snapshot.revision, snapshot.production.activeEpisodeId, asset.id, selected])}
             snapshot={snapshot}
             assetId={asset.id}
             shotIds={selected}
@@ -197,36 +194,31 @@ export function ShotGroupPanel({
             );
           })}
           {error && <p className="hint" role="status">{error}</p>}
-          <label className="row">
-            <input
-              aria-label="人工确认镜头组切点"
-              type="checkbox"
-              checked={reviewed}
-              disabled={busy || !!error}
-              onChange={(e) => setReviewed(e.target.checked)}
-            />
-            我已人工核对原片与上述镜头切点，不自动采用。
-          </label>
-          <button
-            className="primary"
-            disabled={busy || !!error || !reviewed}
-            onClick={() =>
-              edit(
-                {
-                  type: "registerShotGroup",
-                  assetId,
-                  rows,
-                  manualReviewed: true,
-                  ...(autoDetected ? { boundarySource: "auto-detected-reviewed" as const } : {}),
-                },
-                "登记镜头组候选",
-              )
-            }
-          >
-            登记 {rows.length} 个候选片段
-          </button>
+          {active && <GroupRegistration
+            key={JSON.stringify([assetId, ranges, autoDetected, detecting])}
+            busy={busy || detecting} error={error} count={rows.length}
+            register={() => edit({
+              type: "registerShotGroup", assetId, rows, manualReviewed: true,
+              ...(autoDetected ? { boundarySource: "auto-detected-reviewed" as const } : {}),
+            }, "登记镜头组候选")}
+          />}
         </>
       )}
     </details>
   );
+}
+
+// Confirmation is view-local: leaving the stage unmounts it, while draft
+// ranges and actual read-only evidence remain with the one scoped parent.
+function GroupRegistration({busy,error,count,register}:{busy:boolean;error:string;count:number;register():void}) {
+  const [reviewed,setReviewed] = useState(false);
+  return <>
+    <label className="row">
+      <input aria-label="人工确认镜头组切点" type="checkbox" checked={reviewed}
+        disabled={busy || !!error} onChange={e => setReviewed(e.target.checked)} />
+      我已人工核对原片与上述镜头切点，不自动采用。
+    </label>
+    <button className="primary" disabled={busy || !!error || !reviewed}
+      onClick={register}>登记 {count} 个候选片段</button>
+  </>;
 }

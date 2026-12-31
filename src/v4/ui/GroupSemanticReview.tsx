@@ -17,7 +17,7 @@ export function GroupSemanticReview({snapshot,assetId,shotIds,maxFrame,busy}:{sn
   let live=true;
   void window.aivoraV4.request(request).then(response=>{
    if(!live)return;
-   if(response.kind==="groupSemantic"&&response.requestId===request.requestId&&response.projectId===request.projectId&&response.revision===request.revision&&response.episodeId===request.episodeId&&response.assetId===request.assetId&&response.startFrame===request.startFrame&&response.endFrame===request.endFrame&&response.shotIds.join("|")===request.shotIds.join("|"))setResult(response);
+   if(response.kind==="groupSemantic"&&response.requestId===request.requestId&&response.projectId===request.projectId&&response.revision===request.revision&&response.episodeId===request.episodeId&&response.assetId===request.assetId&&response.startFrame===request.startFrame&&response.endFrame===request.endFrame&&response.shotIds.length===request.shotIds.length&&response.shotIds.every((id,index)=>id===request.shotIds[index]))setResult(response);
    else setMessage("剧情匹配候选已取消或失效。");
   }).catch(error=>{if(live)setMessage(error instanceof Error?error.message:String(error));});
   return()=>{live=false;void window.aivoraV4.request({kind:"releaseGroupSemantic",projectId:request.projectId,revision:request.revision,requestId:request.requestId}).catch(()=>{});};
@@ -36,11 +36,11 @@ export function GroupSemanticReview({snapshot,assetId,shotIds,maxFrame,busy}:{sn
   </div>
   {!supported&&<p className="hint">选择2–6个镜头，原片限制60秒/256MiB；仍可不使用模型直接手工登记。</p>}
   {!validRange&&<p className="hint">起、终帧均留空则分析整段；否则须填写合法半开区间。</p>}
-  {pending&&<p role="status">核验本地运行库和权重、提取原片实际有序帧并试验推理（最长约4分钟）。可取消。</p>}
+  {pending&&<p role="status">核验本地运行库和权重、提取原片实际有序帧并试验推理（最长约4分钟）。可取消；仅切换制作阶段不会中断。</p>}
   {message&&<p role="status">{message}</p>}
   {review&&<div>
    <p role="status">本地模型仅提出候选，{review.samples.length}个真实采样，原片共{review.nativeFrameCount}帧。未证实的节拍不会得到建议范围。原始剪辑和声轨未修改。</p>
-   <p className="hint">{review.model.id} · {review.model.runtime} · {(review.model.elapsedMs/1000).toFixed(1)}秒。模型片0.5秒/样本仅用于输入排序；图中为原片帧，不代表真实连续动作或精确切点。</p>
+   <p className="hint">{review.model.id} · {review.model.runtime} · {(review.model.elapsedMs/1000).toFixed(1)}秒。模型片0.5秒/样本仅用于输入排序；图中为原片帧，不代表真实连续动作或精确切点。{review.sampleSelection==="visual-change-refined"?"已补选视觉变化较明显的采样帧，仍可能漏掉短动作。":review.sampleSelection==="uniform-time-limit"?"额外采样未在时限内完成，已使用核验过的原采样；可缩小分析区间。":""}</p>
    <img src={result?.url} alt="剧情候选实际原片采样画面" style={{maxWidth:"100%",height:"auto"}} onError={()=>setMessage("原片采样证据已无法读取；请重新分析后核对。")}/>
    <p className="hint">采样从左到右、从上到下：{review.samples.map(s=>`${s.id}=原帧${s.sourceFrame}·${(Number(s.relativeTickNumerator)/Number(s.relativeTickDenominator)/TICKS_PER_SECOND).toFixed(3)}s`).join(" · ")}</p>
    {review.orderConflicts.map(c=><p role="status" key={c.expectedBefore+":"+c.expectedAfter}>{c.kind==="reverse"?"可能反序":"可能重叠"}：确认目标 {c.expectedBefore} 应在 {c.expectedAfter} 前，模型报告的原片证据区间{c.kind==="reverse"?"反向":"有重叠"}；请核对是否有合理非线性叙事，不自动重排。</p>)}

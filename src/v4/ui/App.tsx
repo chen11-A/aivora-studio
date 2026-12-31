@@ -28,6 +28,7 @@ export function App() {
   const [episodeTitle, setEpisodeTitle] = useState("");
   const [normalizeAudio, setNormalizeAudio] = useState(false);
   const [stage, setStage] = useState(0);
+  const [groupSession, setGroupSession] = useState(0);
   const [shotView, setShotView] = useState<"cards" | "canvas">("cards");
   const [size, setSize] = useState<"1080" | "360">("1080");
   const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16">("16:9");
@@ -156,6 +157,8 @@ export function App() {
   async function act(message: DesktopRequest, description: string, focus?: PendingReorderFocus) {
     if (actionLock.current) return;
     actionLock.current = true;
+    // Main revokes previews on explicit project open/reopen/close, even at the same revision.
+    if (message.kind === "new" || message.kind === "open" || message.kind === "reopen" || message.kind === "close") setGroupSession((epoch) => epoch + 1);
     setActivity(description);
     setFailed(false);
     try {
@@ -375,8 +378,13 @@ export function App() {
           <ScriptStageView snapshot={snapshot} title={title} setTitle={setTitle} script={script} setScript={setScript} currentIntent={currentIntent} visualStyleDraft={visualStyleDraft} setVisualStyleDraft={setVisualStyleDraft} targetDurDraft={targetDurDraft} setTargetDurDraft={setTargetDurDraft} busy={!!activity} onNextStage={() => setStage(1)} onProject={syncProject} edit={edit} act={act} />
         ) : stage === 1 ? (
           <AssetsStageView snapshot={snapshot} busy={!!activity} rendering={!!rendering} onNextStage={() => setStage(2)} edit={edit} act={act} />
-        ) : stage === 2 ? (
-          <section className="stage-content">
+        ) : stage === 3 ? (
+          <Editor snapshot={snapshot} clips={videoClips} plan={plan!} shotName={shotName} selectedClip={selectedClip} setSelectedClip={setSelectedClip} frame={frame} setFrame={setFrame} scrub={(nextFrame) => { ++frameRequest.current; setPreview(undefined); setFrame(nextFrame); }} seek={seek} preview={preview} rendering={rendering} edit={edit} act={act} render={render} cancel={() => void window.aivoraV4.request({ kind: "cancelRender" })} importOverlay={(kind) => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: kind === "reference" ? "reference" : undefined }, kind === "reference" ? "导入叠加图片" : "导入叠加视频")} normalizeAudio={normalizeAudio} setNormalizeAudio={setNormalizeAudio} subtitleExport={() => void act({ kind: "subtitleExport", projectId: snapshot.project.id, revision: snapshot.revision }, "导出字幕")} busy={!!activity} frameTick={frameToTick(1, snapshot.timeline.frameRate)} quality={quality?.projectId === snapshot.project.id ? quality : undefined} handoff={handoff?.projectId === snapshot.project.id ? handoff : undefined} importAudio={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "audio" }, "导入独立音频")} />
+        ) : null}
+
+        {snapshot && (
+          <section className="stage-content" hidden={stage !== 2} inert={stage !== 2} style={stage === 2 ? undefined : { display: "none" }}>
+            {stage === 2 && <>
             <div className="stage-head">
               <div>
                 <p className="eyebrow">03 / SHOTS</p>
@@ -393,7 +401,10 @@ export function App() {
             {adoptedProposal && videoClips.some((clip) => !visibleShots.some((shot) => shot.id === clip.id)) && (
               <p className="alert-banner" role="alert">剪辑仍保留以前采用的视频，当前导演计划不会自动删除或替换已有素材。请在剪辑页核对实际成片。</p>
             )}
-            <ShotGroupPanel key={`${snapshot.project.id}:${snapshot.revision}`} snapshot={snapshot} busy={!!activity} edit={edit} />
+            </>}
+            {/* Only this scoped review/draft owner survives view-only navigation; all other stages unmount. */}
+            <ShotGroupPanel key={JSON.stringify([project?.directory, snapshot.project.id, snapshot.revision, activeEpisodeId, groupSession])} snapshot={snapshot} busy={!!activity} active={stage === 2} edit={edit} />
+            {stage === 2 && <>
             <BatchPanel snapshot={snapshot} shotIds={visibleShots.map((shot) => shot.id)} busy={!!activity} />
             {shotView === "canvas" ? (
               <ShotCanvasView snapshot={snapshot} busy={!!activity || !!rendering} edit={edit} act={act} />
@@ -446,9 +457,8 @@ export function App() {
                 </div>
               </section>
             )}
+            </>}
           </section>
-        ) : (
-          <Editor snapshot={snapshot} clips={videoClips} plan={plan!} shotName={shotName} selectedClip={selectedClip} setSelectedClip={setSelectedClip} frame={frame} setFrame={setFrame} scrub={(nextFrame) => { ++frameRequest.current; setPreview(undefined); setFrame(nextFrame); }} seek={seek} preview={preview} rendering={rendering} edit={edit} act={act} render={render} cancel={() => void window.aivoraV4.request({ kind: "cancelRender" })} importOverlay={(kind) => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: kind === "reference" ? "reference" : undefined }, kind === "reference" ? "导入叠加图片" : "导入叠加视频")} normalizeAudio={normalizeAudio} setNormalizeAudio={setNormalizeAudio} subtitleExport={() => void act({ kind: "subtitleExport", projectId: snapshot.project.id, revision: snapshot.revision }, "导出字幕")} busy={!!activity} frameTick={frameToTick(1, snapshot.timeline.frameRate)} quality={quality?.projectId === snapshot.project.id ? quality : undefined} handoff={handoff?.projectId === snapshot.project.id ? handoff : undefined} importAudio={() => void act({ kind: "import", projectId: snapshot.project.id, revision: snapshot.revision, mediaKind: "audio" }, "导入独立音频")} />
         )}
       </main>
 

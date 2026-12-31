@@ -36,7 +36,7 @@ export function semanticPrompt(targets:SemanticTarget[],samples:SemanticSample[]
   "只根据实际视频采样画面按顺序核对目标动作。无音轨；不能证明台词、音色或未提供的人物参考图身份。",
   "每相邻采样画面在模型片中间隔0.5秒，原片时距可能不同。以采样编号为证据，不推断速度或精确剪点。",
   "画面编号从0开始；每条目标独立判断，不能按剧本顺序猜片中顺序。目标文字和状态是计划，不是已发生事实。",
-  "match只用于至少两个可见采样画面支持完整动作及方向。缺失、身份或方向不明用uncertain；明显相反用contradicted。后两者firstSample和lastSample均为-1，不提供范围。",
+  "match只用于至少两个可见采样画面支持完整动作及方向。未采到、身份或方向不明用uncertain；仅可见相反证据用contradicted。后两者firstSample和lastSample均为-1，不提供范围。",
   "返回每个目标唯一一条JSON。evidence用简短中文描述实际看见的动作或不能确认的原因。",
   "目标："+JSON.stringify(visual.map(t=>({id:t.key,text:t.text,context:t.description}))),
   "真实原片采样表（编号:原帧:PTS）："+samples.map(s=>s.id+":"+s.sourceFrame+":"+s.nativePts).join("；")

@@ -100,7 +100,7 @@ export async function prepareShotComfy(repo:Repo,instance:TrustedComfyInstance,i
   assertPlannedStageRangeCurrent(snapshot,renderPlan,range);
   if(frameToTick(range.endFrame-range.startFrame,renderPlan.frameRate)!==shot.durationTick)throw Error("控制指导片范围必须恰好匹配当前镜头计划时长。");
   const editFrames=range.endFrame-range.startFrame,tailHoldFrames=vaceTailHoldFrames(editFrames),generationFrames=editFrames+tailHoldFrames;
-  try{validateControlVideoTiming(input.workflow,input.outputNodeId,nodeId,{frameCount:generationFrames,frameRate:renderPlan.frameRate});}
+  try{validateControlVideoTiming(input.workflow,input.outputNodeId,nodeId,{frameCount:generationFrames,frameRate:renderPlan.frameRate,width,height});}
   catch(error){throw new Error(`已批准编辑区间 ${editFrames} 帧不变；本机 VACE 需 ${generationFrames} 帧（生成专用尾部保持 ${tailHoldFrames} 帧）。${error instanceof Error?error.message:String(error)} 原剪辑不能通过改范围解决。`);}
   const placements=renderPlan.videoSpans.filter(s=>s.shotId===shot.id);
   if(placements.length!==1||placements[0]!.outputStartFrame!==range.startFrame||placements[0]!.outputFrames!==editFrames)

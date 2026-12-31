@@ -79,7 +79,22 @@ try{
   assert.equal(await semantic.isEnabled(),true);
   await choose([join(root,"missing-offline-model")]);
   await semantic.click();
-  await group.getByText(process.platform==="linux"&&process.arch==="x64"?/离线模型目录缺少官方运行库或未安装/:/仅提供 Linux x64 实验运行器/).waitFor({timeout:90000});
+  const unavailableSemantic=group.getByText(process.platform==="linux"&&process.arch==="x64"?/离线模型目录缺少官方运行库或未安装/:/仅提供 Linux x64 实验运行器/);
+  await unavailableSemantic.waitFor({timeout:90000});
+  // Native view-only navigation must keep the current group draft and review
+  // (here the genuine missing-model status), but never the manual registration approval.
+  const groupAsset=beforeCuts.assets.find(a=>a.sha256===groupHash).id;
+  const draftValues=[["镜头组 1 源起帧","0"],["镜头组 1 源终帧","120"],["镜头组 2 源起帧","120"],["镜头组 2 源终帧","240"]];
+  for(const [name,value] of draftValues)await group.getByRole("spinbutton",{name,exact:true}).fill(value);
+  await group.getByRole("checkbox",{name:"人工确认镜头组切点"}).check();
+  assert.equal(await group.getByRole("button",{name:"登记 2 个候选片段"}).isEnabled(),true);
+  await stage("剪辑");await group.waitFor({state:"hidden"});
+  assert.equal(await group.locator('input[aria-label="人工确认镜头组切点"]').count(),0);
+  await stage("分镜");await group.waitFor({state:"visible"});await unavailableSemantic.waitFor();
+  assert.equal(await group.getByRole("combobox",{name:"镜头组原片"}).inputValue(),groupAsset);
+  for(const [name,value] of draftValues)assert.equal(await group.getByRole("spinbutton",{name,exact:true}).inputValue(),value);
+  assert.equal(await group.getByRole("checkbox",{name:"人工确认镜头组切点"}).isChecked(),false);
+  assert.equal(await group.getByRole("button",{name:"登记 2 个候选片段"}).isEnabled(),false);
   assert.deepEqual((await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot,beforeCuts);
   await group.getByRole("button",{name:"清除剧情候选"}).click();
   await group.getByRole("checkbox",{name:"登记组镜头 1"}).uncheck();
@@ -94,6 +109,13 @@ try{
   assert.match(cutUrl,/^aivora-preview:\/\/local\//);
   const cutReceipt=await app.evaluate(async({net},url)=>{const response=await net.fetch(url);return {status:response.status,bytes:Buffer.from(await response.arrayBuffer()).toString("base64")};},cutUrl);
   assert.equal(cutReceipt.status,200);const cutSha=sha(Buffer.from(cutReceipt.bytes,"base64"));assert.ok((await Promise.all((await readdir(cache)).filter(n=>n.endsWith(".png")).map(async n=>sha(await readFile(join(cache,n)))))).includes(cutSha));
+  // Actual mechanical evidence shares the group owner's view-only lifetime:
+  // the same native protocol URL and bytes must remain available while editing.
+  await stage("剪辑");await group.waitFor({state:"hidden"});
+  const duringCut=await app.evaluate(async({net},url)=>{const response=await net.fetch(url);return {status:response.status,bytes:Buffer.from(await response.arrayBuffer()).toString("base64")};},cutUrl);
+  assert.equal(duringCut.status,200);assert.equal(sha(Buffer.from(duringCut.bytes,"base64")),cutSha);
+  await stage("分镜");await group.waitFor({state:"visible"});
+  assert.equal(await group.getByRole("img",{name:"切点前后真实原片相邻画面对照"}).getAttribute("src"),cutUrl);
   await group.screenshot({path:join(evidence,"group-cut-motion.png")});
   await group.getByRole("button",{name:"清除切点证据"}).click();
   await group.getByRole("img",{name:"切点前后真实原片相邻画面对照"}).waitFor({state:"detached"});

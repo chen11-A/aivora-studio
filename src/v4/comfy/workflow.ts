@@ -118,7 +118,7 @@ export function vaceTailHoldFrames(editFrames:number):number {
 }
 /** The reviewed direct VACE path consumes frames, not timestamps. Never silently
  * truncate, pad, retime or count reference-latent frames as the guide. */
-export function validateControlVideoTiming(raw:unknown,outputNodeId:string,controlNodeId:string,video:Pick<NonNullable<MediaProbe["video"]>,"frameCount"|"frameRate">):void{
+export function validateControlVideoTiming(raw:unknown,outputNodeId:string,controlNodeId:string,video:Pick<NonNullable<MediaProbe["video"]>,"width"|"height"|"frameCount"|"frameRate">){
   const g=workflow(raw);
   const nodeFrom=(value:unknown,kind:string,slot=0):[string,ComfyNode]=>{
     if(!link(value)||value[1]!==slot||g[value[0]]?.class_type!==kind)throw new Error("控制视频最终输出必须使用可核对帧时序的 VACE 解码与编码链。");
@@ -143,9 +143,18 @@ export function validateControlVideoTiming(raw:unknown,outputNodeId:string,contr
   // is the reviewed native cadence, and one clip requires one latent batch.
   if((length-1)%4!==0||vace.inputs.batch_size!==1)
     throw new Error("直接 VACE 控制片需要 4n+1 帧和单批次，不能自动改动指导片。");
+  // Native VACE common_upscale(..., "center") crops a differing aspect.
+  // Same-aspect resolution changes preserve the approved framing; a crop has
+  // no authorized spatial transform in the direct control contract.
+  const width=vace.inputs.width,height=vace.inputs.height;
+  if(typeof width!=="number"||typeof height!=="number"||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1)
+    throw new Error("VACE 控制画幅必须有明确的整数宽高。");
+  if(width*video.height!==height*video.width)
+    throw new Error(`控制片实际 ${video.width}×${video.height}，VACE ${width}×${height}；画幅不同会中心裁切，不能静默改变批准机位构图。`);
   const fps=create.inputs.fps;
   if(typeof fps==="number"?fps!==video.frameRate.num/video.frameRate.den:!direct(fps,extractId,2))
     throw new Error(`控制片实际帧率 ${video.frameRate.num}/${video.frameRate.den}，输出帧率或 FPS 连线不匹配，不能静默改变动作节奏。`);
+  return {width,height};
 }
 export function jobFingerprint(job:Omit<PreparedComfyJob,"id">):string{return sha256(canonicalJson(job));}
 export function prepareComfyJob(instance:TrustedComfyInstance,target:ComfyTarget,attemptId:string,raw:unknown,bindings:readonly ComfyBinding[],outputNodeId:string):PreparedComfyJob{

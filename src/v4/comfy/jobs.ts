@@ -58,7 +58,7 @@ async function readBinding(job:PreparedComfyJob,binding:ComfyBinding,deps:ComfyJ
   const path=await deps.resolveAsset(binding.assetId);
   const info=await stat(path);
   if(!info.isFile()||info.size<1||info.size>MAX_INPUT)throw new Error("本地引用素材大小无效。");
-  const probe=await probeMedia(path,deps.mediaTools,deps.signal);
+  const probe=await probeMedia(path,deps.mediaTools,deps.signal,{requireUniformVideoDimensions:binding.role==="control-video"});
   const bytes=await readFile(path,{signal:deps.signal});
   if(bytes.length!==info.size||sha256(bytes)!==binding.sha256)throw new Error("引用素材摘要已改变。");
   if(binding.mimeType==="video/mp4"){
@@ -155,9 +155,15 @@ async function verifyCandidate(job:PreparedComfyJob,bytes:Buffer,deps:ComfyJobDe
   try{
     const path=join(dir,job.outputKind==="image"?"result.png":"result.mp4");
     await writeFile(path,bytes,{flag:"wx",signal:deps.signal});
-    const probe=await probeMedia(path,deps.mediaTools,deps.signal);
+    const control=job.bindings.find(b=>b.role==="control-video");
+    const probe=await probeMedia(path,deps.mediaTools,deps.signal,{requireUniformVideoDimensions:!!control});
     if(job.outputKind==="image"?(!probe.image||!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))):
       (!probe.video||bytes.length<16||bytes.toString("ascii",4,8)!=="ftyp"))throw new Error("Worker 文件未通过真实解码类型检查。");
+    if(control&&probe.video){
+      const expected=validateControlVideoTiming(parsePrepared(job),job.outputNodeId,control.nodeId,probe.video);
+      if(probe.video.width!==expected.width||probe.video.height!==expected.height)
+        throw new Error("Worker 控制回片实际分辨率与批准工作流不符。");
+    }
     return {mimeType:job.outputKind==="image"?"image/png":"video/mp4",bytes,sha256:sha256(bytes),probe};
   }finally{await rm(dir,{recursive:true,force:true});}
 }
