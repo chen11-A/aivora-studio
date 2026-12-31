@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { dispatchCloudCharacterVoice } from "../app/cloud-audio-gateway";
 import {
   dispatchCloudVisionObservation,
@@ -88,6 +88,18 @@ describe("R3 Step 4: Character Voice TTS, Local Forced Alignment Degradation, VL
     expect(aligned.confidence).toBeGreaterThanOrEqual(0.65);
     expect(aligned.tokens.map((t) => t.text).join("")).toBe("雨大了先喝茶");
 
+    // Non-ASR operation: a 44.1 kHz source has exact half-second boundaries.
+    const rate = 44100, native = new Int16Array(rate);
+    for (let n = Math.round(rate * .6); n < Math.round(rate * .85); n++) native[n] = 12000;
+    const nativeWav = join(root, "native-44k.wav");
+    await writeFile(nativeWav, buildPcm16MonoWav(rate, native));
+    const span = { sourceInTick: 0, timelineStartTick: 240000, clipDurationTick: 120000 };
+    expect((await alignTranscriptLocallyByEnergy(nativeWav, "Go now.", span)).tokens).toEqual([]);
+    const placed = await alignTranscriptLocallyByEnergy(nativeWav, "Go now.", { ...span, sourceInTick: 120000 });
+    expect(placed.tokens.map(t => t.text)).toEqual(["Go", "now"]);
+    expect(placed.tokens.every(t => t.timelineStartTick >= 264000 && t.timelineEndTick <= 324000 && t.timelineEndTick > t.timelineStartTick)).toBe(true);
+    await expect(alignTranscriptLocallyByEnergy(nativeWav, "Go.", { ...span, sourceInTick: 1 })).rejects.toThrow("整数样本");
+
     // 2. Synthesize near-silent / uniform low-SNR noise WAV -> MUST degrade to line-level (`degradedToLineLevel: true`), never fabricating word highlights!
     const noisy = new Int16Array(sr * 2).fill(80);
     const silentWav = join(root, "silent.wav");
@@ -167,6 +179,19 @@ describe("R3 Step 4: Character Voice TTS, Local Forced Alignment Degradation, VL
     const prop = snap.film.proposals.at(-1)!;
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: { type: "adoptDirectorProposal", proposalId: prop.id } });
 
+    // Unavailable explicit or locked voices must never reach the authorization or transport.
+    const authorize = vi.spyOn(runtimeStore, "authorizeRequest");
+    const blockedTransport = vi.fn(async () => { throw new Error("unexpected transport"); });
+    const ctx = { runtimeStore, providerSettings, stagingRoot: join(root, "stage"), transport: blockedTransport };
+    const selector = { shotId: prop.shots[0]!.id, beatId: prop.shots[0]!.lines[0]!.beatId };
+    const unavailable = "UnavailableVoice";
+    const locked = { ...snap, project: { ...snap.project, characterVoices: snap.project.characterVoices!.map(p => ({ ...p, voiceName: unavailable })) } };
+    for (const [state, options] of [[snap, { voice: unavailable }], [locked, {}]] as const) {
+      await expect(dispatchCloudCharacterVoice(ctx, state, selector, options)).rejects.toThrow(/声线/);
+      expect(authorize).not.toHaveBeenCalled();
+      expect(blockedTransport).not.toHaveBeenCalled();
+    }
+    authorize.mockRestore();
     const ttsWav = buildPcm16MonoWav(24000, pulsed.subarray(0, 24000));
     const ttsOut = await dispatchCloudCharacterVoice(
       {

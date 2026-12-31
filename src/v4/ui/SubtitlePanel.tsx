@@ -1,5 +1,5 @@
 import { AudioWaveform, Cloud, Scissors } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
 import type { SpeechAuditionRequest, SpeechAuditionSelection } from "../app/speech-audition-contract";
 import { currentDirectorProposal } from "../film";
@@ -44,7 +44,7 @@ export function SubtitlePanel({
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [lang, setLang] = useState("en-US");
-  const [translation, setTranslation] = useState("");
+  const [draft, setDraft] = useState<{ scope: string; text: string }>();
   const [lineId, setLineId] = useState("");
   const [error, setError] = useState("");
   const [voiceAsset, setVoiceAsset] = useState("");
@@ -72,6 +72,15 @@ export function SubtitlePanel({
   const line = shot?.lines.find((item) => item.beatId === beatId);
   const currentLine = document.lines.find((item) => item.id === lineId);
   const variant = currentLine?.variants.find((v) => v.language === lang.trim());
+  const draftScope = JSON.stringify([snapshot.project.id, episodeId, lineId, lang.trim(), variant?.revision]);
+  const translation = draft?.scope === draftScope ? draft.text : (variant?.text ?? "");
+  const saved = !!variant && translation === variant.text;
+  const alignScope = JSON.stringify([snapshot.revision, draftScope, translation, voiceAsset, voiceEnd, clip?.id]);
+  const alignJob = useRef(0);
+  useLayoutEffect(() => {
+    setAlignNote("");
+    return () => { alignJob.current++; };
+  }, [alignScope]);
   const candidate = snapshot.assets.find((a) => a.id === voiceAsset && a.kind === "audio");
   let candidateEnd = 0;
   try {
@@ -80,6 +89,11 @@ export function SubtitlePanel({
     /* invalid edit input */
   }
   const selectedScope = episodeId && currentLine ? { episodeId, lineId: currentLine.id, language: lang.trim() } : undefined;
+  const alignSelection: Exclude<SpeechAuditionSelection, { mode: "evidence" }> | undefined =
+    !saved || !selectedScope ? undefined : voiceAsset
+      ? candidate && candidateEnd > 0 && candidateEnd <= (candidate.durationTick ?? 0)
+        ? { ...selectedScope, mode: "candidate", assetId: candidate.id, sourceOutTick: candidateEnd } : undefined
+      : variant.voice ? { ...selectedScope, mode: "bound" } : undefined;
   const sourceStart = start === "" ? (clip?.sourceInTick ?? 0) / frameTick : Number(start);
   const sourceEnd = end === "" ? (clip?.sourceOutTick ?? 0) / frameTick : Number(end);
   const apply = (next: SubtitleDocument, description: string) => {
@@ -166,29 +180,22 @@ export function SubtitlePanel({
   };
 
   const runLocalAlign = async () => {
-    if (!currentLine || !voiceAsset) return;
-    const asset = snapshot.assets.find((a) => a.id === voiceAsset && a.kind === "audio");
-    if (!asset?.durationTick) return;
-    setError("");
+    if (!alignSelection) return;
+    const job = ++alignJob.current;
     setAlignNote("");
     try {
       const res = await window.aivoraV4.request({
         kind: "localSpeechAlign",
         projectId: snapshot.project.id,
         revision: snapshot.revision,
-        assetId: asset.id,
-        expectedText: currentLine.sourceText,
-        placement: { timelineStartTick: 0, clipDurationTick: asset.durationTick, sourceInTick: 0 },
+        selection: alignSelection,
       });
-      if (res.kind === "localSpeechAligned") {
-        setAlignNote(
-          res.alignment.degradedToLineLevel
-            ? `能量对齐置信度 ${(res.alignment.confidence * 100).toFixed(0)}% < 65%，已自动降级为整句普通字幕（${res.alignment.reason}）。`
-            : `本地能量对齐完成：${res.alignment.tokens.length} 词 · 置信度 ${(res.alignment.confidence * 100).toFixed(0)}%。`,
-        );
+      if (job === alignJob.current && res.kind === "localSpeechAligned" && res.projectId === snapshot.project.id && res.revision === snapshot.revision) {
+        const result = res.alignment;
+        setAlignNote(`${alignSelection.language} · ${result.degradedToLineLevel ? "" : `估算 ${result.tokens.length} 个字词位置。`}${result.reason}`);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (job === alignJob.current) setAlignNote(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -272,7 +279,7 @@ export function SubtitlePanel({
               value={lineId}
               onChange={(e) => {
                 setLineId(e.target.value);
-                setTranslation("");
+                setDraft(undefined);
                 setAlignNote("");
               }}
             >
@@ -287,11 +294,11 @@ export function SubtitlePanel({
             <div className="row wrap">
               <label className="field">
                 语言代码
-                <input aria-label="字幕语言代码" value={lang} onChange={(e) => setLang(e.target.value)} />
+                <input aria-label="字幕语言代码" value={lang} onChange={(e) => { setDraft(undefined); setLang(e.target.value); }} />
               </label>
               <label className="field">
                 该语言人工文本
-                <input aria-label="字幕人工译文" value={translation} onChange={(e) => setTranslation(e.target.value)} />
+                <input aria-label="字幕人工译文" value={translation} onChange={(e) => setDraft({ scope: draftScope, text: e.target.value })} />
               </label>
               <button disabled={busy || !lang.trim() || !translation.trim()} onClick={saveVariant}>保存人工语言版本</button>
               <button
@@ -336,7 +343,7 @@ export function SubtitlePanel({
                   onChange={(e) => setVoiceEnd(e.target.value)}
                 />
               </label>
-              <button disabled={busy || !voiceAsset} onClick={saveVoice}>绑定实际配音</button>
+              <button disabled={busy || !voiceAsset || !saved} onClick={saveVoice}>绑定实际配音</button>
               <button
                 disabled={busy || !variant || !selectedScope || !candidate || candidateEnd <= 0 || candidateEnd > (candidate.durationTick ?? 0)}
                 onClick={() => {
@@ -348,12 +355,12 @@ export function SubtitlePanel({
               {variant?.voice && selectedScope && (
                 <button disabled={busy} onClick={() => chooseAudition({ ...selectedScope, mode: "bound" })}>试听当前绑定音频</button>
               )}
-              <button disabled={busy || !voiceAsset} onClick={() => void runLocalAlign()}>
+              <button disabled={busy || !alignSelection} onClick={() => void runLocalAlign()}>
                 <AudioWaveform size={14} strokeWidth={1.75} aria-hidden="true" /> 本地能量对齐
               </button>
               {act && (
                 <button
-                  disabled={busy}
+                  disabled={busy || !saved}
                   onClick={() =>
                     void act(
                       {
@@ -362,7 +369,7 @@ export function SubtitlePanel({
                         revision: snapshot.revision,
                         shotId: currentLine.shotId,
                         beatId: currentLine.beatId,
-                        subtitle: { lineId: currentLine.id, language: document.language },
+                        subtitle: { lineId: currentLine.id, language: lang.trim() },
                       },
                       "云端生成角色配音",
                     )
@@ -371,6 +378,7 @@ export function SubtitlePanel({
                   <Cloud size={14} strokeWidth={1.75} aria-hidden="true" /> AI 角色配音
                 </button>
               )}
+              {!saved && <small className="hint">请先保存该语种文本，再对齐或生成配音。</small>}
               <small className="hint">独立试听当前支持可精确核验的短 PCM WAV；其它导入格式仍可按原流程绑定。</small>
             </div>
           )}

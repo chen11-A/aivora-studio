@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { probeMedia, type MediaTools } from "../media";
 import { checkAbort, fingerprint, publishNew, runMedia } from "../media/process";
 import { requireTick, TICKS_PER_SECOND, ticksToSeconds } from "../timeline/time";
@@ -104,7 +104,7 @@ function tokenizeScriptUnits(text: string): string[] {
 }
 
 function parseWavPcm16Mono(bytes: Buffer): { sampleRate: number; samples: Int16Array } {
-  if (bytes.length < 44 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 8, 12) !== "WAVE") {
+  if (bytes.length < 44 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 8, 12) !== "WAVE" || bytes.readUInt32LE(4) + 8 !== bytes.length) {
     throw new Error("本地对齐输入不是标准 RIFF WAVE 文件。");
   }
   let offset = 12;
@@ -118,7 +118,8 @@ function parseWavPcm16Mono(bytes: Buffer): { sampleRate: number; samples: Int16A
     const id = bytes.toString("ascii", offset, offset + 4);
     const len = bytes.readUInt32LE(offset + 4);
     const bodyStart = offset + 8;
-    const bodyEnd = Math.min(bytes.length, bodyStart + len);
+    const bodyEnd = bodyStart + len;
+    if (bodyEnd > bytes.length) throw new Error("WAV 数据块不完整。");
     if (id === "fmt " && len >= 16) {
       audioFormat = bytes.readUInt16LE(bodyStart);
       channels = bytes.readUInt16LE(bodyStart + 2);
@@ -130,7 +131,7 @@ function parseWavPcm16Mono(bytes: Buffer): { sampleRate: number; samples: Int16A
     }
     offset = bodyStart + len + (len % 2);
   }
-  if (audioFormat !== 1 || channels !== 1 || bitsPerSample !== 16 || sampleRate <= 0 || !dataSlice) {
+  if (audioFormat !== 1 || channels !== 1 || bitsPerSample !== 16 || sampleRate <= 0 || !dataSlice || dataSlice.length % 2 !== 0) {
     throw new Error("本地能量对齐需要 16-bit 单声道线性 PCM WAV（可先通过 extractClipMonoWav 转换）。");
   }
   const count = Math.floor(dataSlice.length / 2);
@@ -142,20 +143,33 @@ function parseWavPcm16Mono(bytes: Buffer): { sampleRate: number; samples: Int16A
 }
 
 /**
- * Deterministic local energy-envelope forced alignment for mono PCM WAVs:
- * - Segments active speech energy islands at 10ms resolution and distributes expected syllable/word tokens.
- * - Strictly degrades to line-level plain subtitles (`degradedToLineLevel: true`, `tokens: []`) when SNR
- *   or voiced coverage is below confidence threshold (`< 0.65`), NEVER fabricating high-confidence word highlights!
+ * Read-only estimate over an exact source sample range. Energy cannot identify speech or certify word boundaries.
  */
 export async function alignTranscriptLocallyByEnergy(
   wavPath: string,
   expectedText: string,
   placement: SpeechPlacement,
   signal?: AbortSignal,
+  registered?: { sha256: string; byteLength: number; durationTick?: number },
 ): Promise<LocalForcedAlignmentResult> {
   checkAbort(signal);
+  const info = await stat(wavPath);
+  if (!info.isFile() || info.size > 16 * 1024 * 1024) throw new Error("请选择不超过 16 MiB 的短段 PCM WAV。");
+  if (registered && info.size !== registered.byteLength) throw new Error("已登记的配音素材内容已改变。");
   const bytes = await readFile(wavPath, { signal });
   const audioSha256 = createHash("sha256").update(bytes).digest("hex");
+  if (registered && (bytes.length !== registered.byteLength || audioSha256 !== registered.sha256)) throw new Error("已登记的配音素材内容已改变。");
+  const { sampleRate, samples: original } = parseWavPcm16Mono(bytes);
+  if (registered && Math.round(original.length * TICKS_PER_SECOND / sampleRate) !== registered.durationTick)
+    throw new Error("配音实测样本时长与工程记录不符。");
+  const sourceIn = requireTick(placement.sourceInTick ?? 0, "配音源起点");
+  const duration = requireTick(placement.clipDurationTick, "配音区间时长");
+  requireTick(placement.timelineStartTick, "时间线起点");
+  const startSample = sourceIn * sampleRate / TICKS_PER_SECOND;
+  const endSample = (sourceIn + duration) * sampleRate / TICKS_PER_SECOND;
+  if (!Number.isSafeInteger(startSample) || !Number.isSafeInteger(endSample) || endSample <= startSample || endSample > original.length)
+    throw new Error("配音范围必须位于原音频的有效整数样本边界。");
+  const samples = original.subarray(startSample, endSample);
   const units = tokenizeScriptUnits(expectedText);
   if (!units.length) {
     return {
@@ -170,7 +184,6 @@ export async function alignTranscriptLocallyByEnergy(
     };
   }
 
-  const { sampleRate, samples } = parseWavPcm16Mono(bytes);
   const frameSamples = Math.max(1, Math.floor(sampleRate * 0.01)); // 10ms window
   const frameCount = Math.floor(samples.length / frameSamples);
   if (frameCount < 6) {
@@ -182,7 +195,7 @@ export async function alignTranscriptLocallyByEnergy(
       confidence: 0,
       degradedToLineLevel: true,
       method: "local-pcm-energy-envelope",
-      reason: "音频片段过短（不足 60ms），已自动降级为整句字幕。",
+      reason: "所选音频不足 60ms，无法估算字词位置；字幕未改动。",
     };
   }
 
@@ -251,7 +264,7 @@ export async function alignTranscriptLocallyByEnergy(
       confidence,
       degradedToLineLevel: true,
       method: "local-pcm-energy-envelope",
-      reason: `本地能量包络置信度不足（${(confidence * 100).toFixed(0)}% < 65%），已自动降级为整句普通字幕，不伪造逐字高亮。`,
+      reason: `所选范围的能量不足以估算字词位置；字幕未改动，不伪造逐字高亮。`,
     };
   }
 
@@ -279,25 +292,27 @@ export async function alignTranscriptLocallyByEnergy(
     assigned -= 1;
   }
 
-  const ticksPerFrameWindow = Math.round((frameSamples * TICKS_PER_SECOND) / sampleRate);
+  const tickAtFrame = (frame: number) => Math.round(frame * frameSamples * TICKS_PER_SECOND / sampleRate);
   const tokens: LocalAlignedToken[] = [];
   let unitCursor = 0;
   for (let i = 0; i < islands.length; i++) {
     const count = counts[i] ?? 0;
     if (count <= 0) continue;
     const isl = islands[i]!;
-    const islStartTick = Math.min(placement.clipDurationTick, isl.startFrame * ticksPerFrameWindow);
-    const islEndTick = Math.min(placement.clipDurationTick, Math.max(islStartTick + count, isl.endFrame * ticksPerFrameWindow));
+    const islStartTick = tickAtFrame(isl.startFrame);
+    const islEndTick = tickAtFrame(isl.endFrame);
     const spanTick = islEndTick - islStartTick;
+    if (spanTick < count) return { audioSha256, placement, expectedText, tokens: [], confidence,
+      degradedToLineLevel: true, method: "local-pcm-energy-envelope", reason: "字词数量超过可用时间精度，字幕未改动。" };
     for (let k = 0; k < count && unitCursor < units.length; k++) {
       const cStart = islStartTick + Math.floor((spanTick * k) / count);
       const cEnd = islStartTick + Math.floor((spanTick * (k + 1)) / count);
       tokens.push({
         text: units[unitCursor]!,
         clipStartTick: cStart,
-        clipEndTick: Math.max(cStart + 1, cEnd),
+        clipEndTick: cEnd,
         timelineStartTick: placement.timelineStartTick + cStart,
-        timelineEndTick: placement.timelineStartTick + Math.max(cStart + 1, cEnd),
+        timelineEndTick: placement.timelineStartTick + cEnd,
       });
       unitCursor += 1;
     }
@@ -311,6 +326,6 @@ export async function alignTranscriptLocallyByEnergy(
     confidence,
     degradedToLineLevel: false,
     method: "local-pcm-energy-envelope",
-    reason: `本地能量包络对齐完成（置信度 ${(confidence * 100).toFixed(0)}% · 需人工复核后方可开启逐词高亮）。`,
+    reason: `仅按能量估算位置，不是语音识别或逐词高亮证据；字幕未改动。`,
   };
 }

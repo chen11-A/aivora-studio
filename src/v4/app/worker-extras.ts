@@ -20,6 +20,7 @@ import {prepareVisionObservationJob} from "../production/vision-job";
 import type {ModelCapability} from "../providers";
 import {inspectVfrSource,mapVfrFrames,normalizeVfr,sourceDuration,type VfrSourceInspection} from "../vfr";
 import {importMedia,detectVideoSceneCuts,renderTitleCardPng,type MediaTools} from "../media";
+import {selectedSpeechSource} from "./speech-audition";
 import {extractClipMonoWav,alignTranscriptLocallyByEnergy} from "../speech-align";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -309,9 +310,14 @@ export class WorkerExtras{
     }finally{await rm(tempDir,{recursive:true,force:true});}
    }
    case "localSpeechAlign":{
-    const asset=snapshot.assets.find(item=>item.id===request.assetId&&item.kind==="audio");
-    if(!asset)throw new Error("请选择已登记的独立短段 WAV 音频。");
-    const alignment=await alignTranscriptLocallyByEnergy(repo.resolveAssetPath(asset.id),request.expectedText,request.placement,signal);
+    const {asset,line,variant,sourceInTick,sourceOutTick}=selectedSpeechSource(repo,snapshot,request.selection);
+    const selected={...variant,voice:{assetId:asset.id,sourceInTick,sourceOutTick}};
+    const tracks=compileVoiceTracks({version:1,language:variant.language,lines:[{...line,variants:[selected]}]},compileTimeline(snapshot.timeline),[asset]);
+    const timelineStartTick=tracks[0]?.clips[0]?.timelineStartTick;
+    if(timelineStartTick===undefined)throw Error("字幕没有可核对的主时间线位置。");
+    const alignment=await alignTranscriptLocallyByEnergy(repo.resolveAssetPath(asset.id),variant.text,
+      {sourceInTick,timelineStartTick,clipDurationTick:sourceOutTick-sourceInTick},signal,asset);
+    if(repo.snapshot().revision!==snapshot.revision)throw Error("工程已变化，请重新核对字幕。");
     return {kind:"localSpeechAligned",...at,alignment};
    }
    case "listGeneratedVoices":

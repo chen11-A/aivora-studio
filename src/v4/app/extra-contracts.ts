@@ -8,7 +8,8 @@ import type {OutlinePreparedReview,OutlineProgress} from "../production/outline-
 import type {DeliveryBundleManifest} from "../delivery-bundle";
 import type {ReferenceInspection,ContactSheet,AngleConsistencyReport} from "../reference-qc";
 import type {SceneCutDetectionResult} from "../media";
-import type {LocalForcedAlignmentResult,SpeechPlacement} from "../speech-align";
+import type {SpeechAuditionSelection} from "./speech-audition-contract";
+import type {LocalForcedAlignmentResult} from "../speech-align";
 import type {GeneratedVoiceCandidate} from "../core";
 import type {SharedAssetBundleManifest} from "./asset-bundle";
 import type {SpeechReviewRecord,SpeechReviewSelection} from "./speech-review";
@@ -49,7 +50,7 @@ export type ExtraDesktopRequest =
  | ({kind:"importAssetBundle"}&Identity)
  | ({kind:"detectShotGroupCuts";assetId:string;shotIds:string[];threshold?:number}&Identity)
  | ({kind:"extractClipWav";assetId:string;sourceInTick:number;sourceOutTick:number;name?:string}&Identity)
- | ({kind:"localSpeechAlign";assetId:string;expectedText:string;placement:SpeechPlacement}&Identity)
+ | ({kind:"localSpeechAlign";selection:Exclude<SpeechAuditionSelection,{mode:"evidence"}>}&Identity)
  | ({kind:"listGeneratedVoices"}&Identity)
  | ({kind:"generateTitleCard";title:string;subtitle?:string;style?:"lower-third"|"center-title";width?:number;height?:number}&Identity);
 export type ExtraWorkerRequest =

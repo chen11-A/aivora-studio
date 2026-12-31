@@ -6,17 +6,17 @@ import {readApprovedSpeechAudio} from "../speech-align";
 import {TICKS_PER_SECOND,type TimelineDocument} from "../timeline";
 import type {MediaTools} from "../media";
 import {checkAbort,fingerprint,LOCAL_INPUT_OPTIONS,publishNew,runMedia} from "../media/process";
-import type {SpeechAuditionRequest,ReleaseSpeechAudition,SpeechAuditionResult} from "./speech-audition-contract";
+import type {SpeechAuditionRequest,SpeechAuditionSelection,ReleaseSpeechAudition,SpeechAuditionResult} from "./speech-audition-contract";
 import type {Snapshot} from "./contracts";
 
 type Repo=ProjectRepository<TimelineDocument>;
 type Job=SpeechAuditionRequest&{outputPath:string};
 const matches=(a:{projectId:string;revision:number},b:Snapshot)=>a.projectId===b.project.id&&a.revision===b.revision;
-function selectedSource(repo:Repo,snapshot:Snapshot,request:SpeechAuditionRequest){
- const sel=request.selection;
+export function selectedSpeechSource(repo:Repo,snapshot:Snapshot,sel:SpeechAuditionSelection){
  const doc=snapshot.production.subtitleDocuments.find(d=>d.episodeId===snapshot.production.activeEpisodeId)?.document;
- const variant=doc?.lines.find(l=>l.id===sel.lineId)?.variants.find(v=>v.language===sel.language);
- if(sel.episodeId!==snapshot.production.activeEpisodeId||!variant)throw Error("请选择当前分集内的字幕条目和已保存语种。");
+ const line=doc?.lines.find(l=>l.id===sel.lineId);
+ const variant=line?.variants.find(v=>v.language===sel.language);
+ if(sel.episodeId!==snapshot.production.activeEpisodeId||!line||!variant)throw Error("请选择当前分集内的字幕条目和已保存语种。");
  let {assetId,sourceInTick,sourceOutTick}=variant.voice??{assetId:"",sourceInTick:0,sourceOutTick:0};
  if(sel.mode==="candidate"){assetId=sel.assetId;sourceInTick=0;sourceOutTick=sel.sourceOutTick;}
  else if(sel.mode==="evidence"){
@@ -27,7 +27,7 @@ function selectedSource(repo:Repo,snapshot:Snapshot,request:SpeechAuditionReques
  const asset=snapshot.assets.find(a=>a.id===assetId&&a.kind==="audio");
  if(!asset||asset.durationTick===undefined||!Number.isSafeInteger(sourceInTick)||!Number.isSafeInteger(sourceOutTick)||
     sourceInTick<0||sourceOutTick<=sourceInTick||sourceOutTick>asset.durationTick)throw Error("独立配音源范围无效。");
- return {asset,sourceInTick,sourceOutTick};
+ return {asset,sourceInTick,sourceOutTick,line,variant};
 }
 
 // Preserve original PCM rate, channels and codec; no loudness/mix/resampling.
@@ -65,7 +65,7 @@ export class SpeechAuditionSession{
  async run(repo:Repo,request:Job,tools:MediaTools):Promise<SpeechAuditionResult&{path:string}>{
   const snapshot=repo.snapshot();
   if(!matches(request,snapshot))throw Error("工程已发生变化，请刷新后重试。");
-  const {asset,sourceInTick,sourceOutTick}=selectedSource(repo,snapshot,request);
+  const {asset,sourceInTick,sourceOutTick}=selectedSpeechSource(repo,snapshot,request.selection);
   this.cancel();
   const controller=new AbortController(),job={scope:request,controller},signal=controller.signal;
   this.active=job;

@@ -45,9 +45,8 @@ export async function dispatchCloudCharacterVoice(
   const { capability } = resolveActiveCapability(ctx, "voice");
 
   const lockedProfile = snapshot.project.characterVoices?.find((p) => p.entityId === binding.speakerId);
-  const allowedVoices = capability.speechVoices ?? ["Kore", "Puck", "Aoede", "Charon", "Fenrir"];
-  const requestedVoice = options.voice?.trim() || lockedProfile?.voiceName?.trim() || allowedVoices[0]!;
-  const voice = allowedVoices.includes(requestedVoice) ? requestedVoice : allowedVoices[0]!;
+  const voice = options.voice?.trim() || lockedProfile?.voiceName?.trim() || capability.speechVoices?.[0] || "";
+  // prepareGoogleSpeechRequest rejects an unavailable choice before authorization.
   const style = options.style?.trim() || lockedProfile?.stylePrompt?.trim() || "自然清晰影视对白，准确还原角色情绪";
 
   const target: Target = {
