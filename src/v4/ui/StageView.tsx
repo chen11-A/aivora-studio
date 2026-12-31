@@ -1,11 +1,12 @@
 import { Box } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
 import { sampleStageContributors, sampleStageFrame, type SceneSample } from "../stage";
 import { assertCurrentStagePlan, plannedStageBinding, stagePlanningContext } from "../stage/planning";
 import { ticksToSeconds, type RenderPlan } from "../timeline";
 import { initialStage } from "./stage-draft";
+import { editorRehearsal } from "./editor-rehearsal";
 export { StageInspector } from "./StageInspector";
 
 type Sample = SceneSample & { frame: number };
@@ -225,10 +226,14 @@ export function StageView({
   busy: boolean;
 }) {
   const contributors = sampleStageContributors(snapshot.stage, plan, frame);
+  const clipId = contributors.length === 1 ? contributors[0]?.clipId : undefined;
+  const local = useMemo(() => editorRehearsal(snapshot, plan, clipId), [snapshot, plan, clipId]);
+  const [choice, choose] = useState<{ scope:string; local:boolean }>();
+  const scope = JSON.stringify([snapshot.project.id,snapshot.revision,clipId]);
   if (contributors.length > 1) {
     return (
       <div className="stage-dissolve" data-testid="stage-dissolve">
-        <p>叠化的两个实际来源（不是最终合成画面）</p>
+        <p>叠化的两个实际来源（不是最终合成画面）{snapshot.stage.studio?.plans.length ? "。局部排练请回 03 分镜核对。" : ""}</p>
         <div className="stage-dissolve-grid">
           {contributors.map((item, index) => (
             <article key={item.clipId}>
@@ -259,6 +264,33 @@ export function StageView({
   const sceneId = sample?.sceneId ?? snapshot.shots.find((shot) => shot.id === (span?.shotId ?? span?.clipId))?.sceneId;
   const scene = sceneId ? snapshot.stage.worlds.find((item) => item.sceneId === sceneId) : undefined;
   if (!sceneId) return <div className="monitor-empty">先采用视频镜头，才有可同步的场次时间。</div>;
+  const showLocal = choice?.scope === scope ? choice.local : !sample;
+  const switchView = (toLocal:boolean) => (
+    <button type="button" style={{position:"absolute",right:8,top:8,zIndex:1}}
+      onClick={() => choose({scope,local:toLocal})}>{toLocal?"查看局部排练":"查看场次 3D"}</button>
+  );
+  const pose = typeof local === "function" && showLocal ? local(frame) : undefined;
+  if (pose) return (
+    <div className="stage-view" data-testid="editor-local-rehearsal" data-clip-id={clipId}
+      data-shot-id={pose.shotId} data-frame={frame} data-local-frame={pose.at} data-local-tick={pose.tick}>
+      <ThreePreview aspect={plan.width / plan.height} sample={pose.sample} />
+      {switchView(false)}
+      <div className="stage-overlay">
+        局部排练 · 只读简模 · 非实际回片 · {sample?"场次已绑定":"未绑定场次表演"}
+        <br/>主帧 {frame} · 镜内 {pose.at} 帧（{ticksToSeconds(pose.tick).toFixed(3)}s）· {pose.action} · {pose.phase}
+      </div>
+    </div>
+  );
+  const localHint = typeof local === "function" && !showLocal ? switchView(true) :
+    <small data-testid="editor-local-guidance">{typeof local === "string" ? local :
+      local ? "本帧无法映射局部排练。" : "本镜没有已保存的局部排练。"}请到 03 分镜「局部排练与裁后实帧核对」复核。</small>;
+  if (!sample && local && showLocal) return (
+    <div className="monitor-empty">
+      <strong>局部排练无法跟随当前剪辑</strong>
+      {localHint}
+      {switchView(false)}
+    </div>
+  );
   if (!sample && scene?.planning) {
     try {
       if (!span) throw Error("当前实际剪辑不存在");
@@ -266,6 +298,7 @@ export function StageView({
       return (
         <div className="monitor-empty">
           <strong>批准的场次调度尚未关联当前素材</strong>
+          {localHint}
           <p>当前同镜头等长 1× 源区间可关联，不证明回片动作与计划一致。其它声音与剪点不变。</p>
           <button disabled={busy} onClick={() => edit({ type: "setStageBinding", binding }, "按批准计划关联实际媒体")}>
             按批准计划关联实际媒体
@@ -276,6 +309,7 @@ export function StageView({
       return (
         <div className="monitor-empty">
           <strong>批准的 3D 调度需要核对关联</strong>
+          {localHint}
           <p>{error instanceof Error ? error.message : String(error)}</p>
         </div>
       );
@@ -285,7 +319,8 @@ export function StageView({
     return (
       <div className="monitor-empty">
         <Box size={20} strokeWidth={1.75} aria-hidden="true" />
-        <strong>此镜头没有可验证的 3D 绑定</strong>
+        <strong>此镜头没有可验证的场次 3D 绑定</strong>
+        {localHint}
         {!scene && (
           <button
             className="primary"
@@ -355,10 +390,12 @@ export function StageView({
       data-camera-x={sample.camera.position[0]}
     >
       <ThreePreview aspect={plan.width / plan.height} sample={sample} />
+      {typeof local === "function" && switchView(true)}
       <div className="stage-overlay">
         3D 本地代理 · 机位：{sample.camera.name} · FOV {sample.camera.fov}°{oldPlan ? " · 历史调度" : ""}
         <br />
         主帧 {sample.frame} · 源时刻 {ticksToSeconds(sample.sourceTick).toFixed(3)}s · 场次表演 {ticksToSeconds(sample.performanceTick).toFixed(3)}s
+        {typeof local === "string" && <><br/>{localHint}</>}
       </div>
     </div>
   );

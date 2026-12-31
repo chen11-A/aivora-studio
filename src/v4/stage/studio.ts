@@ -79,7 +79,7 @@ export function previousShot(input: Input, shot: DirectorShot, plan: Rehearsal) 
   const previous = plan.relation === "resume" ? shots.slice(0, index).find(s => s.id === plan.fromShot) : shots[index-1];
   return previous?.sceneId === shot.sceneId ? previous : undefined;
 }
-function previousEvidence(input: Input, shot: DirectorShot, plan: Rehearsal) {
+export function previousEvidence(input: Input, shot: DirectorShot, plan: Rehearsal) {
   const prior = previousShot(input, shot, plan);
   if (!prior) return;
   const cut = cutState(input, prior);
@@ -247,6 +247,20 @@ export function joinIssues(input: Input, shot: DirectorShot, p: Rehearsal, cut: 
 
 /** The caller signs basis locally, not as prompt text. A new cut invalidates added motion.
  * Absence of a local rehearsal does not force ordinary shots into the precision workflow. */
+function rehearsalMode(relation?: Rehearsal["relation"]): DirectorShot["continuityMode"] {
+  if (!relation || relation === "auto") return undefined;
+  if (relation === "match") return "same-camera";
+  return relation === "cross" || relation === "jump" ? "cross-scene" : "camera-switch";
+}
+
+/** A planned relation is not proof that an upstream frame was delivered. */
+export function plannedContinuity(input: Input, shot: DirectorShot, previous?: DirectorShot) {
+  return rehearsalMode(findPlan(input,shot)?.plan.relation) ?? shot.continuityMode ?? (
+    !previous || previous.sceneId !== shot.sceneId ? "cross-scene" :
+      shot.category === "reaction" || previous.category !== shot.category ? "camera-switch" : "same-camera"
+  );
+}
+
 export function shotStudio(input: Input, shot: DirectorShot) {
   const art = artForShot(input, shot);
   const entry = findPlan(input, shot);
@@ -260,9 +274,7 @@ export function shotStudio(input: Input, shot: DirectorShot) {
     if (entry.basis !== cut.basis || !matchesPrior(entry.previousBasis, prev))
       issues.push("空间排练依据已变化，请复核本镜和上镜的实际裁点、机位与选版。");
     issues.push(...joinIssues(input, shot, p, cut));
-    if (p.relation !== "auto") {
-      continuityMode = p.relation === "match" ? "same-camera" : p.relation === "cross" || p.relation === "jump" ? "cross-scene" : "camera-switch";
-    }
+    continuityMode = rehearsalMode(p.relation);
     motion = p.executor === "model" ? shot.cameraIntent ?? "" : "";
     basis = canonicalJson({ art: art.value, plan: p, cut: cut.basis, prior: prev?.basis });
   }

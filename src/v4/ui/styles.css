@@ -785,6 +785,7 @@ main {
 }
 
 .canvas-node {
+  overflow-wrap: anywhere;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
@@ -793,6 +794,15 @@ main {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+}
+
+.canvas-node .tabular, .canvas-node select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.canvas-node .tabular {
+  white-space: normal;
 }
 
 /* Stage 04 Above-the-Fold NLE Layout (Rules 8, 12, 13, 16) */

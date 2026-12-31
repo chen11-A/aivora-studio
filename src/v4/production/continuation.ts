@@ -3,7 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectAsset, ProjectSnapshot } from "../core";
 import { currentDirectorProposal, type DirectorShot } from "../film";
-import { findPlan, shotStudio } from "../stage/studio";
+import { findPlan, plannedContinuity, shotStudio } from "../stage/studio";
 import { rehearsalDirection } from "../stage/direction";
 import { eventPrompt } from "../film/events";
 import { activeRevisionCards } from "../film/feedback";
@@ -223,13 +223,7 @@ export async function compileShotContinuationPlan(
   const shot = proposal.shots[idx]!;
   const prevShot = idx > 0 ? proposal.shots[idx - 1] : undefined;
 
-  const continuityMode: ContinuationPlan["continuityMode"] = shotStudio(snapshot, shot).continuityMode ?? shot.continuityMode ?? (
-    !prevShot || prevShot.sceneId !== shot.sceneId
-      ? "cross-scene"
-      : shot.category === "reaction" || prevShot.category !== shot.category
-        ? "camera-switch"
-        : "same-camera"
-  );
+  const continuityMode: ContinuationPlan["continuityMode"] = plannedContinuity(snapshot,shot,prevShot);
 
   const aspectRatio: "16:9" | "9:16" =
     snapshot.project.intent?.aspectRatio ?? (snapshot.timeline.height > snapshot.timeline.width ? "9:16" : "16:9");

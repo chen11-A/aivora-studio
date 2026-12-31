@@ -4,6 +4,7 @@ import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
 import { currentDirectorProposal } from "../film";
 import { ticksToSeconds } from "../timeline";
 import { displayEndpoint } from "../app/continuity-basis";
+import { plannedContinuity } from "../stage/studio";
 
 interface Props {
   readonly snapshot: Snapshot;
@@ -49,7 +50,7 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
           场景连戏依赖与多候选对比画布
           <span>{scenes.length} 场 · {shots.length} 镜</span>
         </h2>
-        <small>自动识别同机位尾帧顺接、切机位参考锚定与跨场重置；支持单镜变体覆盖与局部重拍。</small>
+        <small>按排练和导演分镜显示计划关系。实际使用的首尾帧和参考图请在本次核价时核对。</small>
       </div>
 
       {scenes.map((scene, sceneIndex) => {
@@ -65,20 +66,19 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
                 const globalIdx = shots.findIndex((s) => s.id === shot.id);
                 const prev = globalIdx > 0 ? shots[globalIdx - 1] : undefined;
                 const next = globalIdx + 1 < shots.length ? shots[globalIdx + 1] : undefined;
-                const propShot = proposal?.shots.find((s) => s.id === shot.id);
-                const continuity = !prev
-                  ? "首镜起幅"
-                  : prev.sceneId !== shot.sceneId
-                    ? "跨场重置"
-                    : (propShot?.lines.length ?? 0) > 0
-                      ? "切机位参考锚定"
-                      : "同机位尾帧顺接";
+                const planIndex = proposal?.shots.findIndex((s) => s.id === shot.id) ?? -1;
+                const propShot = proposal?.shots[planIndex];
+                const relation = propShot ? plannedContinuity(snapshot, propShot, proposal?.shots[planIndex - 1]) : undefined;
                 const locked = snapshot.production.takeSelections.some((item) => item.shotId === shot.id && item.locked);
                 const selectedTakeId = snapshot.production.takeSelections.find((item) => item.shotId === shot.id)?.takeId;
                 const takes = snapshot.production.takes.filter((t) => t.shotId === shot.id);
                 const adoptedClip = videoClips.find((c) => (c.shotId ?? c.id) === shot.id);
                 const revisionCards = (snapshot.film.revisionCards ?? []).filter((c) => c.shotId === shot.id);
                 const mode = reshootModes[shot.id] ?? "full";
+                const continuity = mode === "shot-endpoints" ? "本镜首尾" : mode === "seam-bridge" ? "接缝桥接" :
+                  mode === "tail-extend" ? "本镜尾段" : !prev ? "首镜起幅" :
+                  !relation ? "机位待定" : relation === "cross-scene" ? "跨场重置" :
+                  relation === "camera-switch" ? "计划切机位" : "计划同机位";
                 const key=JSON.stringify([snapshot.project.id,snapshot.revision,shot.id,selectedTakeId]);
                 const splitAtFrame=Number(splits[key]||NaN);
                 let tailError="",frameCount=0;
@@ -153,7 +153,7 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
                         const isPicked = selectedTakeId === take.id;
                         return (
                           <div className="row between wrap" key={take.id}>
-                            <small className="tabular">
+                            <small className="tabular" title={asset?.name}>
                               <Film size={12} strokeWidth={1.75} aria-hidden="true" /> #{tIdx + 1} {asset?.name ?? "候选"} ({ticksToSeconds(take.sourceOutTick - take.sourceInTick).toFixed(2)}s)
                             </small>
                             <button
@@ -173,7 +173,7 @@ export function ShotCanvasView({ snapshot, busy, edit, act }: Props) {
                     {proposal && (
                       <div className="row wrap">
                         <select
-                          aria-label={`${shot.title} 生成模式`}
+                          aria-label={`第${globalIdx+1}镜 ${shot.title} 生成模式`}
                           value={mode}
                           disabled={busy || locked}
                           onChange={(e) => setReshootModes((old) => ({ ...old, [shot.id]: e.target.value as typeof mode }))}

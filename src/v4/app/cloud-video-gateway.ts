@@ -1,5 +1,5 @@
 import { planHash } from "./cloud-review";
-import { shotStudio } from "../stage/studio";
+import { plannedContinuity } from "../stage/studio";
 import { createHash, randomUUID } from "node:crypto";
 import { bindVideoReturn, stageVideoReturn, withVideoOrder, type ReturnPlan } from "./video-order";
 import { join } from "node:path";
@@ -337,7 +337,7 @@ export async function dispatchCloudVideoBatch(
     if (idx <= 0) continue;
     const shot = proposal.shots[idx]!;
     const prev = proposal.shots[idx - 1]!;
-    const mode = shotStudio(snapshot,shot).continuityMode ?? shot.continuityMode ?? (prev.sceneId !== shot.sceneId ? "cross-scene" : shot.category === "reaction" || prev.category !== shot.category ? "camera-switch" : "same-camera");
+    const mode = plannedContinuity(snapshot,shot,prev);
     if (mode === "same-camera" && prev.sceneId === shot.sceneId && batchSet.has(prev.id)) {
       depOf.set(shot.id, prev.id);
     }
