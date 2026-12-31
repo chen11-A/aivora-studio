@@ -25,14 +25,16 @@ export function prepareProductionComposition(snapshot: ProjectSnapshot<TimelineD
     if(incomplete.length)throw Error("交付字幕已失去源定位或被剪断，请逐句复核："+incomplete.map(i=>i.lineId).join("、"));
     const windows=[];
     for(const shot of currentDirectorProposal(snapshot.film)?.shots??[]){
-      const spans=plan.videoSpans.filter(s=>s.shotId===shot.id);
+      const spans=plan.videoSpans.filter(s=>(s.shotId??s.clipId)===shot.id);
       if(!spans.length)continue;
       const used=new Set<string>();
       for(const line of shot.lines){
         const anchor=subtitleDocument?.lines.find(l=>l.shotId===shot.id&&l.beatId===line.beatId&&l.sourceText===line.text&&!used.has(l.id));
         const cue=anchor&&subtitles?.cues.find(c=>c.lineId===anchor.id);
         if(anchor)used.add(anchor.id);
-        if(!cue&&subtitleDocument?.lines.length)throw Error("对白缺少对应字幕，请核对 "+shot.title+" · "+line.beatId);
+        // No subtitle document means native/independent audio still needs a source.
+        // An authored document, even if emptied, must account for every planned line.
+        if(!cue&&subtitleDocument)throw Error("对白缺少对应字幕，请核对 "+shot.title+" · "+line.beatId);
         windows.push({shotId:shot.id,lineId:cue?.lineId??line.beatId,
           startTick:cue?.startTick??spans[0]!.timelineStartTick,endTick:cue?.endTick??spans.at(-1)!.timelineEndTick});
       }

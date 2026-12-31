@@ -41,6 +41,8 @@ describe("literal action excerpt diagnostics, not narrative approval",()=>{
   validateFilmOutline(disjoint,original);expect(reviewActionText(disjoint,original)).toEqual(empty);
   const wide=outline([spoken,action("walk","她走了。",0,10)]);
   validateFilmOutline(wide,original);expect(reviewActionText(wide,original)).toEqual(empty);
+  expect(()=>validateFilmOutline(outline([action("walk","她走了。",0,10)]),original)).toThrow("逐句保留");
+  expect(()=>validateFilmOutline(outline([spoken,{...spoken,id:"again"},action("walk","她走了。",0,10)]),original)).toThrow("重复");
  });
  it("returns exact UTF-16 offsets across non-Chinese and supplementary characters",()=>{
   const raw="😀 she stopped.  then left.";

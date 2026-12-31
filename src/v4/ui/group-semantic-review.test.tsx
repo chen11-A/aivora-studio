@@ -47,12 +47,14 @@ it("actual App stage navigation preserves scoped read-only evidence and draft, n
   ff(["-f","lavfi","-i","aevalsrc=if(lt(n\\,24000)\\,0.125\\,-0.125):s=48000:d=1","-c:a","pcm_s16le",sound]);
   const asset=await importMedia(video,project,tools),other=await importMedia(alternate,project,tools),audio=await importMedia(sound,project,tools);edit({type:"addAsset",asset});edit({type:"addAsset",asset:other});edit({type:"addAsset",asset:audio});
   const rev=repo.snapshot().film.scriptRevision,one=text.indexOf("\n"),two=text.indexOf("\n",one+1);
+  const spoken=text.slice(text.indexOf("：",one)+1,two);
+  expect(spoken).toBe("你好。");
   edit({type:"setFilmOutline",outline:{id:"o",scriptRevision:rev,scenes:[{id:"s",title:"室内",episodeId:"e"}],entities:[{id:"speaker",kind:"character",name:"阿宁"}],beats:[
    {id:"start",kind:"action",sceneId:"s",sourceStart:0,sourceEnd:one,text:text.slice(0,one)},
-   {id:"dialogue",kind:"dialogue",speakerId:"speaker",sceneId:"s",sourceStart:one+1,sourceEnd:two,text:text.slice(one+1,two)},
+   {id:"dialogue",kind:"dialogue",speakerId:"speaker",sceneId:"s",sourceStart:one+1,sourceEnd:two,text:spoken},
    {id:"stop",kind:"action",sceneId:"s",sourceStart:two+1,sourceEnd:text.length,text:text.slice(two+1)}]}});
   edit({type:"addDirectorProposal",proposal:{id:"p",scriptRevision:rev,outlineId:"o",shots:[
-   {id:"shot-a",sceneId:"s",title:"第一镜",beatIds:["start","dialogue"],referenceEntityIds:["speaker"],lines:[{beatId:"dialogue",speakerId:"speaker",text:text.slice(one+1,two)}],durationTick:960000},
+   {id:"shot-a",sceneId:"s",title:"第一镜",beatIds:["start","dialogue"],referenceEntityIds:["speaker"],lines:[{beatId:"dialogue",speakerId:"speaker",text:spoken}],durationTick:960000},
    {id:"shot-b",sceneId:"s",title:"第二镜",beatIds:["stop"],referenceEntityIds:[],lines:[],durationTick:720000}]}});
   edit({type:"adoptDirectorProposal",proposalId:"p"});
   const take={id:"prior",shotId:"shot-a",assetId:asset.id,scriptRevision:rev,outlineId:"o",proposalId:"p",referenceCandidateIds:[],sourceInTick:0,sourceOutTick:240000};
@@ -92,6 +94,7 @@ it("actual App stage navigation preserves scoped read-only evidence and draft, n
   mockAdapter.mockImplementation(async(input,signal)=>{
    expect(input.modelDirectory).toBe("/native-selected-model-test-only");
    expect(input.prompt).toContain("物体向右。");expect(input.prompt).toContain("物体停下。");expect(input.prompt).not.toContain("阿宁：你好。");
+   expect(input.prompt).not.toContain(spoken);
    expect(input.sampleCount).toBe(14);expect(hash(readFileSync(input.clip))).toBe(input.inputSha256);
    const fields=(path:string,filter?:string)=>ff(["-i",path,...(filter?["-vf",filter,"-fps_mode","passthrough"]:[]),"-map","0:v:0","-an","-pix_fmt","rgb24","-f","framehash","-hash","sha256","-"]).toString().split("\n").filter(row=>row&&!row.startsWith("#")).map(row=>row.split(",").at(-1)!.trim());
    const indices=Array.from({length:14},(_,i)=>Math.floor(i*47/13));

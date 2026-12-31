@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {mkdtempSync,rmSync,readFileSync} from "node:fs";
+import {existsSync,mkdtempSync,rmSync,readFileSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {randomUUID,createHash} from "node:crypto";
@@ -83,6 +83,20 @@ describe("isolated P3M F07/F10 cross-boundary evidence",()=>{
    const scope=()=>({projectId:s.project.id,revision:s.revision});
    const edit=async(edit:RevisionEdit)=>{s=await project({kind:"edit",...scope(),edit,operationId:randomUUID()});};
    if(appliedVoice)await edit({type:"applySubtitleVoiceTracks"});
+   else{
+    // The original no-dub fixture has written dialogue over silent video and an
+    // ambience-only track. A readable subtitle must not certify audible dialogue.
+    const outputPath=join(root,"missing-dialogue.mp4");
+    await expect(request({kind:"export",...scope(),outputPath})).rejects.toThrow(/对白.*没有实际参与/);
+    expect(existsSync(outputPath)).toBe(false);
+    expect(await project({kind:"snapshot"})).toEqual(s);
+    // Independent recorded dialogue is valid without applying subtitle voices.
+    // This marker exercises timing and preservation only, not speech recognition.
+    await edit({type:"addAudio",assetId:seeded.voice.id,timelineStartTick:240000,audioRole:"dialogue",gain:1});
+    expect(s.timeline.tracks.some(t=>t.id.startsWith("subtitle-voice:"))).toBe(false);
+    expect(compileTimeline(s.timeline).audioSpans.filter(c=>c.role==="dialogue")).toMatchObject([
+     {assetId:seeded.voice.id,timelineStartTick:240000,timelineEndTick:480000,gain:1}]);
+   }
    // Simulated protocol evidence bound to actual test PCM. Never real speech recognition.
    let wordRecordId:string|undefined;
    if(appliedVoice){
@@ -168,6 +182,8 @@ describe("isolated P3M F07/F10 cross-boundary evidence",()=>{
     // V2 stays current after the audio-only edit. It may explicitly adopt, but must not apply a non-applied voice.
     await confirm(take);expect(s.timeline.tracks.some(t=>t.id.startsWith("subtitle-voice:"))).toBe(false);
     expect(doc().lines[0]!.variants).toEqual(originalDoc.lines[0]!.variants);
+    await expect(output("cleared-voice")).rejects.toThrow(/对白.*没有实际参与/);
+    expect(existsSync(join(root,"cleared-voice.mp4"))).toBe(false);
     await edit({type:"undo"});await edit({type:"undo"});exactRestore();
    }
 
@@ -208,6 +224,9 @@ describe("isolated P3M F07/F10 cross-boundary evidence",()=>{
     if(review.kind!=="speechReview")throw Error("Expected speech evidence");
     expect(review.records.find(r=>r.recordId===wordRecordId)).toMatchObject({status:"stale",lineId:"dialogue",highlight:{eligible:false,approved:false}});
     expect(review.records.some(r=>r.lineId===newLine.id)).toBe(false);
+   }else{
+    expect(adopted.timeline.tracks.some(t=>t.id.startsWith("subtitle-voice:"))).toBe(false);
+    expect(compileTimeline(adopted.timeline).audioSpans).toEqual(compileTimeline(mixed.timeline).audioSpans);
    }
    const nextMovie=await output("guided-export");
    expect((await probeMedia(nextMovie,tools)).video?.frameCount).toBe(120);

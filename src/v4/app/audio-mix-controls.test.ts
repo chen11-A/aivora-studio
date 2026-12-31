@@ -13,6 +13,7 @@ import {exportKdenliveExactAvStemPackage} from "../delivery/kdenlive-exact";
 import {compileVoiceTracks,assertAppliedSubtitleVoices,type SubtitleDocument} from "../subtitles";
 import {prepareOutline} from "../ui/outline-draft";
 import {proposeDirector} from "../director";
+import {prepareProductionComposition} from "./production-composition";
 import type {WorkerEvent,WorkerRequest,WorkerResponse,WorkerEnvelope,RevisionEdit} from "./contracts";
 
 const tools={ffmpegPath:process.env.AIVORA_V4_FFMPEG||"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE||"ffprobe"};
@@ -50,9 +51,14 @@ async function setup(root:string){
   const picture:TimelineDocument={...empty,tracks:[{id:"v",kind:"video",clips:takes.map((take,i)=>({id:"shot"+i,shotId:take.shotId,takeId:take.id,assetId:video.id,sourceInTick:0,sourceOutTick:tick(2),timelineStartTick:tick(2*i),audio:{participation:"mute"}}))},
    {id:"effects",kind:"audio",clips:[{id:"clip-a",assetId:a.asset.id,sourceInTick:0,sourceOutTick:tick(.5),timelineStartTick:0,audioRole:"sfx",gain:.5},
     {id:"clip-b",assetId:b.asset.id,sourceInTick:0,sourceOutTick:tick(.5),timelineStartTick:tick(1),audioRole:"sfx",gain:.75}]},
-   {id:"bed",kind:"audio",clips:[{id:"clip-bed",assetId:bed.asset.id,sourceInTick:0,sourceOutTick:tick(2),timelineStartTick:tick(.25),audioRole:"ambience",gain:.5}]}]};
+   {id:"bed",kind:"audio",clips:[{id:"clip-bed",assetId:bed.asset.id,sourceInTick:0,sourceOutTick:tick(2),timelineStartTick:tick(.25),audioRole:"ambience",gain:.5}]},
+   {id:"first-dialogue",kind:"audio",clips:[{id:"first-line",assetId:voice.asset.id,sourceInTick:0,sourceOutTick:tick(.5),timelineStartTick:tick(1.5),audioRole:"dialogue",gain:1}]}]};
   for(const take of takes)run({type:"adoptShotTake",takeId:take.id,timeline:picture});
-  const line=proposal.shots[1]!.lines[0]!,doc:SubtitleDocument={version:1,language:"zh-CN",lines:[{id:"voice-line",beatId:line.beatId,shotId:proposal.shots[1]!.id,takeId:takes[1]!.id,originClipId:"shot1",videoAssetId:video.id,sourceInTick:tick(.5),sourceOutTick:tick(1.5),sourceText:line.text,
+  const first=proposal.shots[0]!.lines[0]!,line=proposal.shots[1]!.lines[0]!;
+  const doc:SubtitleDocument={version:1,language:"zh-CN",lines:[
+   {id:"first-caption",beatId:first.beatId,shotId:takes[0]!.shotId,takeId:takes[0]!.id,originClipId:"shot0",videoAssetId:video.id,sourceInTick:tick(1.5),sourceOutTick:tick(2),sourceText:first.text,
+    variants:[{language:"zh-CN",text:first.text,revision:0,manual:true}]},
+   {id:"voice-line",beatId:line.beatId,shotId:proposal.shots[1]!.id,takeId:takes[1]!.id,originClipId:"shot1",videoAssetId:video.id,sourceInTick:tick(.5),sourceOutTick:tick(1.5),sourceText:line.text,
    variants:[{language:"zh-CN",text:line.text,revision:0,manual:true,voice:{assetId:voice.asset.id,sourceInTick:0,sourceOutTick:tick(.5)}}]}]};
   run({type:"setEpisodeSubtitles",episodeId:"e",document:doc});
   const timeline={...picture,tracks:[...picture.tracks,...compileVoiceTracks(doc,compileTimeline(picture),repo.snapshot().assets)]};
@@ -69,6 +75,7 @@ function expectedPcm(aGain:number,bGain:number){
   if(i<24000)sample+=.25*aGain;
   if(i>=48000&&i<72000)sample+=.5*bGain;
   if(i>=12000&&i<108000)sample+=.125*.5;
+  if(i>=72000&&i<96000)sample+=.0625;
   if(i>=120000&&i<144000)sample+=.0625;
   data.writeFloatLE(sample,i*8);data.writeFloatLE(sample,i*8+4);
  }
@@ -87,6 +94,16 @@ it("real ordinary clip/track gains and mute persist through Worker, mix, Undo an
   const track=(id:string)=>s.timeline.tracks.find(t=>t.id===id)!,effect=()=>track("effects");
   const resolveMedia=(id:string)=>join(fixture.dir,s.assets.find(a=>a.id===id)!.relativePath);
   const original=s,oldBed=track("bed"),oldVoice=track("subtitle-voice:voice-line");
+  // Sound and captions are separate contracts. Reproduce the original missing
+  // first subtitle against both audible lines, then mute only the first voice.
+  const partial={...fixture.doc,lines:fixture.doc.lines.slice(1)};
+  expect(()=>prepareProductionComposition({...s,production:{...s.production,subtitleDocuments:[{episodeId:"e",document:partial}]}},
+   {delivery:true,validateAppliedVoice:true,subtitleFontPath:font})).toThrow(/对白缺少对应字幕/);
+  await edit({type:"setAudioTrackMuted",trackId:"first-dialogue",muted:true});
+  const noFirst=join(root,"no-first.mp4");
+  await expect(send({kind:"export",...scope(),outputPath:noFirst})).rejects.toThrow(/对白.*first-caption.*没有实际参与/);
+  await expect(stat(noFirst)).rejects.toMatchObject({code:"ENOENT"});
+  await edit({type:"undo"});expect(s.timeline).toEqual(original.timeline);
   const sourceBytes=await Promise.all(fixture.originals.map(({path})=>readFile(path)));
   let i=0;
   const check=async(a:number,b:number)=>{const p=join(root,`mix-${i++}.wav`);const plan=compileTimeline(s.timeline);assertAppliedSubtitleVoices(s.timeline,fixture.doc,s.assets);
@@ -111,7 +128,8 @@ it("real ordinary clip/track gains and mute persist through Worker, mix, Undo an
   expect((await send({kind:"preview",...scope(),outputPath:preview})).kind).toBe("preview");
   expect((await send({kind:"export",...scope(),outputPath:output})).kind).toBe("export");
   for(const p of [preview,output]){const d=pcm(p);expect(d.readFloatLE(4800*8)).toBeCloseTo(0,3);
-   expect(d.readFloatLE(60000*8)).toBeCloseTo(.0625,2);expect(d.readFloatLE(132000*8)).toBeCloseTo(.0625,2);}
+   expect(d.readFloatLE(60000*8)).toBeCloseTo(.0625,2);expect(d.readFloatLE(84000*8)).toBeCloseTo(.125,2);
+   expect(d.readFloatLE(132000*8)).toBeCloseTo(.0625,2);}
   const portable=await send({kind:"portableDelivery",...scope(),languages:["zh-CN"],outputPath:join(root,"portable")});
   if(portable.kind!=="portableDelivery")throw Error("Expected actual portable delivery");
   const variant=portable.manifest.variants[0]!;

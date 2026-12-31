@@ -83,6 +83,14 @@ it("keeps one hinge under a reverse camera and detects a second push", () => {
   const front=localRehearsal("room",door,sec,5*sec),back=localRehearsal("room",reverse,sec,5*sec);
   expect(front.objects).toEqual(back.objects);
   expect(front.camera.position[2]*back.camera.position[2]).toBeLessThan(0);
+  const start=localRehearsal("room",door,0,5*sec);
+  const position=(sample:typeof start,id:string)=>sample.objects.find(part=>part.id===id)!.position;
+  for(const id of ["门楣挂点","门轴","门槛"])expect(position(front,id)).toEqual(position(start,id));
+  for(const id of ["铃","把手","跨槛"])expect(position(front,id)).not.toEqual(position(start,id));
+  const opposite=localRehearsal("room",{...door,angleOut:80},sec,5*sec);
+  expect(position(front,"把手")).not.toEqual(position(opposite,"把手"));
+  expect(position(front,"右手估位")).toEqual(position(opposite,"右手估位"));
+  expect(position(front,"右手估位")).not.toEqual(position(front,"把手"));
   put(s,a,door);
   see(s,{...emptyObservation(149),anchor:"铜铃门",phase:"door",hinge:"left",angle:48,crossing:50,visibility:"clear",bell:"hit"});
   expect(joinIssues(s,b,reverse,cutState(s,b)).join()).toMatch(/倒退.*起铃/);

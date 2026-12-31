@@ -1,4 +1,5 @@
-import { LOCAL_INPUT_OPTIONS, runMedia } from "./process";
+import { runMedia } from "./process";
+import { localInputOptions } from "./wave-input";
 import type { MediaTools } from "./types";
 
 export interface LoudnessTarget {
@@ -53,7 +54,7 @@ async function runLoudnorm(
   let invalidSamples = false, finiteCheck = false;
   await runMedia(tools.ffmpegPath, [
     "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-n",
-    ...LOCAL_INPUT_OPTIONS, "-i", source, "-map", "0:a:0",
+    ...await localInputOptions(source), "-i", source, "-map", "0:a:0",
     "-af", "aformat=sample_fmts=flt,astats=metadata=0:reset=0," + af, ...output,
   ], signal, undefined, (line) => {
     const count = /Number of (?:NaNs|Infs):\s*([0-9.]+)/.exec(line);

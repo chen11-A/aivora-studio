@@ -28,7 +28,10 @@ export function prepareOutline(source: string, scriptRevision: string, episodeId
     const turns = heading ? [] : dialogueTurns(raw, match.index!);
     if (!turns.length) beats.push({ id: id(), sceneId: current.id, kind: "action", text: line,
       sourceStart: match.index!, sourceEnd: match.index! + raw.length });
-    for (const { name, text, start, end } of turns) {
+    for (const { name, text, start, labelStart, end } of turns) {
+      const direction = source.slice(start, labelStart).trim();
+      if (direction) beats.push({id:id(), sceneId: current.id, kind:"action", text:direction,
+        sourceStart:start, sourceEnd:labelStart});
       let entity = entities.find(item => item.kind === "character" && item.name === name);
       if (!entity) {
         entity = { id: id(), kind: "character", name };

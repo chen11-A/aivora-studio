@@ -130,7 +130,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
               type="password"
               autoComplete="off"
               placeholder="输入服务商 API Key（仅加密存入系统密钥库）"
-              key={provider} autoComplete="off" value={key}
+              key={provider} value={key}
               onChange={(e) => setKey(e.target.value)}
             />
           </label>

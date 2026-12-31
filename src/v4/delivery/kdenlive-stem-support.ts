@@ -1,7 +1,8 @@
 import { basename, join } from "node:path";
 import { canonicalJson } from "../core/json";
 import { renderIndependentStem, type MediaTools } from "../media";
-import { checkAbort, LOCAL_INPUT_OPTIONS, runMedia } from "../media/process";
+import { checkAbort, runMedia } from "../media/process";
+import { localInputOptions, WAVE_INPUT_OPTIONS } from "../media/wave-input";
 import { TICKS_PER_AUDIO_SAMPLE, TICKS_PER_SECOND, ticksPerFrame, type RenderPlan } from "../timeline";
 import type { CanonicalTimeline, OriginalManifest } from "./kdenlive-exact";
 
@@ -97,7 +98,7 @@ function positiveInteger(v: unknown): number {
 }
 async function inspectPcm(path: string, tools: MediaTools, signal?: AbortSignal): Promise<NativePcmShape> {
   const data = JSON.parse(await runMedia(tools.ffprobePath, [
-    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-show_streams", "-show_format", "-of", "json", path,
+    "-v", "error", ...await localInputOptions(path), "-show_streams", "-show_format", "-of", "json", path,
   ], signal)) as { streams?: RawPcm[]; format?: { format_name?: string } };
   const a = data.streams?.[0];
   if (data.streams?.length !== 1 || data.format?.format_name !== "wav" || a?.codec_type !== "audio" ||
@@ -110,7 +111,7 @@ async function inspectPcm(path: string, tools: MediaTools, signal?: AbortSignal)
   let count = 0;
   // Stream frame metadata rather than accumulating an entire PCM file.
   await runMedia(tools.ffprobePath, [
-    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", "a:0",
+    "-v", "error", ...WAVE_INPUT_OPTIONS, "-select_streams", "a:0",
     "-show_frames", "-show_entries", "frame=best_effort_timestamp,nb_samples", "-of", "compact=p=0:nk=0", path,
   ], signal, line => {
     if (!line.trim()) return;
@@ -194,7 +195,7 @@ export async function createAvStemEvidence(root: string, original: OriginalManif
     // FFmpeg hash muxer hashes the ordered decoded f32le sample bytes.
     // No buffers proportional to the project duration.
     const hash = (await runMedia(tools.ffmpegPath, [
-      "-v", "error", "-nostdin", ...LOCAL_INPUT_OPTIONS, "-i", output, "-map", "0:a:0",
+      "-v", "error", "-nostdin", ...WAVE_INPUT_OPTIONS, "-i", output, "-map", "0:a:0",
       "-c:a", "pcm_f32le", "-f", "hash", "-hash", "sha256", "-",
     ], signal)).trim().match(/^SHA256=([a-f0-9]{64})$/)?.[1];
     if (!hash) throw invalidMapping();

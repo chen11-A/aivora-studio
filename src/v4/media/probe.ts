@@ -1,4 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
+import { localInputOptions } from "./wave-input";
 import { resolve } from "node:path";
 import {
   checkAbort, frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND, runMedia,
@@ -152,7 +153,7 @@ export async function probeMedia(
     return structuredClone(previous.probe);
   }
   const data = JSON.parse(await runMedia(tools.ffprobePath, [
-    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-show_streams", "-show_format",
+    "-v", "error", ...await localInputOptions(file), "-show_streams", "-show_format",
     "-of", "json", file,
   ], signal)) as { streams?: Stream[]; format?: { format_name?: string; duration?: string } };
   const streams = data.streams ?? [];

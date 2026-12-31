@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectAsset, ProjectSnapshot } from "../core";
@@ -241,7 +241,8 @@ export async function compileShotContinuationPlan(
     const path = await resolveMedia(basis.previous.assetId);
     if (sha256Hex(await readFile(path)) !== basis.previous.sha256) throw Error("上游采用视频内容已变化。");
     {
-      const tailPng = join(stagingDir, `relay-${prevShot.id}-to-${shot.id}.png`);
+      // Director IDs contain colons. Only use local filenames for temporary frames.
+      const tailPng = join(stagingDir, `relay-${randomUUID()}.png`);
       const tailRef = await extractExactFrameReference(
         path,
         basis.sourceTick,
@@ -371,7 +372,7 @@ export async function compilePartialReshootPlan(
       await verifiedPath(left,resolveMedia),
       left.sourceTick,
       snapshot.timeline.frameRate,
-      join(stagingDir, `seam-first-${shot.id}.png`),
+      join(stagingDir, `seam-first-${randomUUID()}.png`),
       tools,
       signal,
     );
@@ -379,7 +380,7 @@ export async function compilePartialReshootPlan(
       await verifiedPath(right,resolveMedia),
       right.sourceTick,
       snapshot.timeline.frameRate,
-      join(stagingDir, `seam-last-${shot.id}.png`),
+      join(stagingDir, `seam-last-${randomUUID()}.png`),
       tools,
       signal,
     );
@@ -418,7 +419,7 @@ export async function compilePartialReshootPlan(
     await verifiedPath(anchor,resolveMedia),
     anchor.sourceTick,
     snapshot.timeline.frameRate,
-    join(stagingDir, `tail-anchor-${shot.id}-${splitFrame}.png`),
+    join(stagingDir, `tail-anchor-${randomUUID()}.png`),
     tools,
     signal,
   );

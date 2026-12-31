@@ -6,6 +6,7 @@ import {
   publishNew, runMedia, sampleCeil,
 } from "./process";
 import { probeMedia } from "./probe";
+import { WAVE_INPUT_OPTIONS } from "./wave-input";
 import {firstNativeSample,originalSpan} from "../timeline";
 import {checkDialogueCoverage} from "./dialogue-coverage";
 import { probeHardwareH264Encoder } from "./hw-accel";
@@ -155,7 +156,7 @@ async function appendAudioGraph(
   const envelope = duckingFilter(ducking);
   for (const [i, span] of plan.audioSpans.entries()) {
     const source = await load(span.assetId);
-    args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
+    args.push(...(source.probe.container === "wav" ? WAVE_INPUT_OPTIONS : LOCAL_INPUT_OPTIONS), "-i", source.path);
     const delay = sampleCeil(span.timelineStartTick);
     filters.push(sourceAudio(input++, source, span, false) +
       `,volume=${span.gain ?? 1}:precision=float${stereoBalanceFilter(span.pan)},adelay=${delay}S:all=1,apad=whole_len=${plan.totalAudioSamples48k},atrim=end_sample=${plan.totalAudioSamples48k}${span.role === "ambience" || span.role === "music" ? envelope : ""}[a${i}]`);
@@ -230,7 +231,7 @@ export async function exportMp4(
     } else {
       await appendAudioGraph(plan, args, filters, load, nextInput, videoInputs);
     }
-    if (overlay || plan.dialogueDucking) {
+    if (overlay || plan.dialogueDucking || needsGraphFile(args,filters)) {
       // Avoid Windows command-line limits for authored keyframes and dialogue intervals.
       const script = join(staging, "render.ffgraph");
       await writeFile(script, filters.join(";"), { flag: "wx" });
@@ -269,13 +270,14 @@ export async function exportMp4(
 
 async function verifyPcm(path: string, plan: MediaRenderPlan, tools: MediaTools, signal?: AbortSignal): Promise<MediaProbe> {
   const probe = await probeMedia(path, tools, signal);
-  if (probe.kind !== "audio" || probe.audio?.sampleRate !== 48000 || probe.audio.channels !== 2 ||
+  if (probe.kind !== "audio" || probe.container !== "wav" || probe.audio?.codec !== "pcm_f32le" ||
+      probe.audio.sampleRate !== 48000 || probe.audio.channels !== 2 ||
       probe.audio.startTick !== 0 || probe.durationTick !== plan.totalAudioSamples48k * 5) {
     throw new Error("PCM 格式或时长不符，未发布输出");
   }
   let samples = 0;
   await runMedia(tools.ffprobePath, [
-    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", "a:0",
+    "-v", "error", ...WAVE_INPUT_OPTIONS, "-select_streams", "a:0",
     "-show_frames", "-show_entries", "frame=nb_samples", "-of", "compact=p=0:nk=0", path,
   ], signal, (line) => {
     const match = /(?:^|\|)nb_samples=(\d+)/.exec(line);
@@ -321,7 +323,7 @@ async function renderPcmGraph(
   await appendAudioGraph(plan, args, filters, await sourceLoader(resolveMedia, tools, signal), 0, undefined, ducking);
   let result: ExportResult | undefined;
   await publishNew(outputPath, ".wav", signal, async (temporary) => {
-    if (ducking?.ranges.length) {
+    if (ducking?.ranges.length || needsGraphFile(args,filters)) {
       const script = join(dirname(temporary), "audio.ffgraph");
       await writeFile(script, filters.join(";"), { flag: "wx" });
       args.push(...await filterGraphFileArgs(tools.ffmpegPath, script, signal));
@@ -417,4 +419,11 @@ export async function previewFrame(
     }
     await overlay?.assertCurrent();
   });
+}
+
+/** Leave room for executable, quoting, codec arguments and the final path.
+ * Local edits split spans and can exceed Windows' command-line limit even without overlays. */
+export function needsGraphFile(inputs:readonly string[], filters:readonly string[]){
+  const estimate=(values:readonly string[])=>values.reduce((sum,s)=>sum+s.length+3,0);
+  return estimate(inputs)+estimate(filters)>24000;
 }

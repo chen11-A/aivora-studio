@@ -106,19 +106,51 @@ export function localRehearsal(sceneId: string, p: Rehearsal, tick: number, dura
     add("对框", [.055, 2.4, .055], [-pivot, 1.2, 0], [0, 0, 0], "#52697d");
     add("门楣", [1.25, .05, .05], [0, 2.4, 0]);
     add("门槛", [1.25, .02, .14], [0, .01, 0]);
-    add("门扇", [1.15, 2.3, .035], leaf(.6, 1.2), [0, yaw, 0], "#467b87");
+    // Open glazing for sight lines in both views. The frame rotates around the same world hinge.
+    const sash = (id: string, w: number, h: number, r: number, y: number) =>
+      add(id, [w,h,.045], leaf(r,y), [0,yaw,0], "#478997");
+    sash("门扇", 1.15, .27, .6, .18);
+    sash("门扇顶沿", 1.15, .08, .6, 2.30);
+    sash("近轴立挺", .055, 1.95, .055, 1.29);
+    sash("门扇外沿", .075, 1.95, 1.138, 1.29);
+    for (const y of [1.05, 1.27]) add("执手支座"+y, [.12,.028,.10], leaf(1.08,y), [0,yaw,0], "#b18f4b");
     add("把手", [.04, .28, .13], leaf(1.04, 1.16), [0, yaw, 0], "#eac66f");
-    add("铃", [.095, .11, .095], leaf(1, 2.18), [0, yaw, 0], "#fac03d", "sphere");
-    add("跨槛", [.36, 1.68, .36], [.28 * sign, .84, 1.16 - state.crossing * .0232], [0, 0, 0], "#953c4d", "capsule");
+    const seconds = tick/TICKS_PER_SECOND;
+    const elapsed = p.ring === "tail" ? seconds + .55 : Math.max(0, seconds-p.startSec);
+    const swing = (p.ring === "none" ? 0 : .62) * Math.exp(-1.55*elapsed) * Math.sin(elapsed*9);
+    const hanger = (d:number):Vec3 => [.34*sign+d*Math.sin(swing),2.39-d*Math.cos(swing),.102];
+    add("门楣挂点", [.052,.04,.16], [.34*sign,2.39,.046]);
+    add("铃绳", [.012,.174,.012], hanger(.087), [0,0,swing]);
+    add("铃", [.113,.122,.113], hanger(.195), [0,0,swing], "#fac03d", "sphere");
+    const x=.26*sign, z=1.16-state.crossing*.0232;
+    add("跨槛", [.36,.70,.27], [x,1.125,z], [0,Math.PI,0], "#953c4d", "capsule");
+    add("头", [.205,.24,.21], [x,1.57,z], [0,0,0], "#d49e78", "sphere");
+    for (const side of [-1,1]) {
+      const stride=side*.13*Math.sin(state.crossing*.13);
+      add("腿"+side,[.136,.83,.145],[x+side*.084,.47,z+stride*.5],[-stride/.83,0,0],"#465770");
+      add("脚"+side,[.133,.105,.235],[x+side*.084,.055,z+stride-.04],[0,0,0],"#8da5ad");
+    }
+    // Hand is an independent reach estimate, never snapped to the handle or used as an observation.
+    const side=p.hand==="right"?-1:1;
+    const reach=.36+.21*Math.sin(Math.PI*state.f);
+    const armX=x+side*.15, dx=.15*sign;
+    add("伸臂", [.098,.10,Math.hypot(reach,dx,.18)], [armX+dx/2,1.27,z-reach/2],
+      [-Math.atan2(.18,reach),-Math.atan2(dx,Math.hypot(reach,.18)),0], "#c45852");
+    add(p.hand==="right"?"右手估位":"左手估位",[.102,.138,.12],[armX+dx,1.18,z-reach],[0,0,0],"#edaa75","sphere");
   } else if (p.action === "ticket") {
     const x = -.2 + .133 * clamp(state.f / .6);
     const yaw = -.44 * (1 - clamp((state.f - .6) / .4));
+    add("桌面", [.63,.032,.34], [-.03,.73,0], [0,0,0], "#654937");
+    add("垫板", [.29,.011,.16], [-.157,.7515,0], [0,0,0], "#80664f");
     add("手记", [.16, .008, .2], [.07, .75, 0], [0, 0, 0], "#ddc79f");
     add("票", [.106, .002, .061], [x, .758, 0], [0, yaw, 0], "#72b6c2");
     add("车次区", [.07, .001, .014], [x, .76, 0], [0, yaw, 0], "#303a50");
     add("手记车次区", [.08, .001, .014], [.07, .755, 0], [0, 0, 0], "#303a50");
     add("落笔区", [.05, .001, .014], [.07, .755, .032], [0, 0, 0], "#793442");
-    add("指腹", [.019, .015, .026], [x - .042, .77, .022], [0, 0, 0], "#df9d77", "sphere");
+    const tip=x-.041*Math.cos(yaw)+.021*Math.sin(yaw), z=.041*Math.sin(yaw)+.021*Math.cos(yaw);
+    add("指腹", [.018,.015,.022], [tip,.7665,z], [0,yaw,0], "#df9d77", "sphere");
+    add("手掌", [.041,.022,.064], [tip-.011,.772,z+.037], [0,-.3,0], "#cc926b", "sphere");
+    add("袖口", [.063,.035,.066], [tip-.024,.778,z+.091], [0,-.15,0], "#80324a");
   } else if (p.action !== "still") {
     const side = p.edge === "left" ? -1 : 1;
     const outer = side * .136;
@@ -146,7 +178,7 @@ export function localRehearsal(sceneId: string, p: Rehearsal, tick: number, dura
     target = [side * (p.camera === "close" ? .13 : .04), .755, 0];
   }
   const offset: Vec3 = door
-    ? (p.camera === "back" ? [-1.3, .3, -3.9] : p.camera === "overhead" ? [.04, 4.4, .4] :
+    ? (p.camera === "back" ? [2.6*(p.hinge==="left"?1:-1), .74, -3.7] : p.camera === "overhead" ? [.04, 4.4, .4] :
       p.camera === "close" ? [.28, .05, 1.8] : [1.3, .3, 3.9])
     : (p.camera === "back" ? [-.08, .34, -.29] : p.camera === "overhead" ? [0, .45, .1] :
       p.camera === "close" ? [.02, .22, .08] : [.08, .34, .29]);

@@ -177,6 +177,8 @@ describe("source ingest and local structured director contract", () => {
     expect(() => confirmOutlineSpeakers(candidate, [])).toThrow("需要确认");
     expect(confirmOutlineSpeakers(candidate, [{ beatId: "two", speakerId: "a" }]).beats[1]?.speakerId).toBe("a");
     expect(confirmOutlineSpeakers(candidate, [{ beatId: "two", speakerId: "b" }]).beats[1]?.speakerId).toBe("b");
+    expect(confirmOutlineSpeakers(candidate, [{ beatId: "two", speakerId: "b" }]).beats[1]?.characterIds).toEqual(["b"]);
+    expect(candidate.outline.beats[1]?.characterIds).toEqual(["a"]);
   });
   it("director response rejects missing/reordered beats, wrong speaker, stale outline or reference digest, invented reference and unaligned duration", () => {
     const { source, request, response } = fixture();

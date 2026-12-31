@@ -12,6 +12,54 @@ import { compileDirectorRequest } from "./director";
 const rate = { num: 30, den: 1 };
 let n = 0;
 const id = () => "draft-" + ++n;
+it("preserves the full row but speaks only the entire labelled part after a direction",()=>{
+  const line="小晚，你终于回来了。那本夹着银杏叶的书，我替你留了整整三年。";
+  const source="柜台后，陈伯整理旧书。 陈伯："+line;
+  for(const outline of [prepareOutline(source,"r","ep",id),prepareProseOutline(source,"r","ep",id).outline]){
+    const spoken=outline.beats.at(-1)!;
+    expect(spoken).toMatchObject({kind:"dialogue",sourceStart:0,sourceEnd:source.length,text:line});
+    expect(outline.entities.find(e=>e.id===spoken.speakerId)?.name).toBe("陈伯");
+    expect(outline.beats[0]!.text).toBe("柜台后，陈伯整理旧书。");
+    validateFilmOutline(outline,source);
+    const single={...outline,beats:[spoken]};
+    validateFilmOutline(single,source);
+    spoken.text="小晚，你终于回来了。";
+    expect(()=>validateFilmOutline(single,source)).toThrow("逐句批准");
+    spoken.text=line;
+    spoken.sourceStart=source.indexOf("陈伯：");
+    validateFilmOutline(outline,source);
+  }
+});
+
+it("keeps unlabelled delivery cues separate from complete speech and protects every explicitly named line", () => {
+  const source = "甲：“终句：等等。”\r\n低声说再见";
+  const o = prepareOutline(source, "r", "ep", id);
+  const [first, second] = o.beats;
+  expect(first!.text).toBe("终句：等等。");
+  Object.assign(second!, {kind:"dialogue", speakerId:first!.speakerId, text:"再见"});
+  validateFilmOutline(o,source);
+  second!.text="见";
+  expect(()=>validateFilmOutline(o,source)).toThrow("逐句批准");
+  second!.text="再见";
+  o.entities.push({id:"other",kind:"character",name:"乙"});
+  first!.speakerId="other";
+  expect(()=>validateFilmOutline(o,source)).toThrow("说话人");
+});
+
+it("deduplicates only an exact input state and retains other carried facts in a bounded unit", () => {
+  const o=prepareOutline("甲：等等。\n甲：走吧。","r","ep",id);
+  const person=o.entities[0]!.id;
+  o.beats[0]!.stateAfter={[person]:"穿红袖"};
+  o.beats[0]!.knowledge={characterId:person,channel:"heard",fact:"收到来信"};
+  o.beats[1]!.stateBefore={[person]:"穿红袖"};
+  const plan=compileDirectorUnits(o,[],rate,"test",{maxBeats:1,maxInputBytes:65536,maxReplyBytes:32768});
+  const second=plan.units[1]!.request;
+  const carried=second.data.unit!.inherited!.flatMap(item=>item.facts).join("");
+  expect(carried).not.toContain("穿红袖");
+  expect(carried).toContain("收到来信");
+  expect(second.data.outline.beats[0]!.stateBefore).toEqual({[person]:"穿红袖"});
+});
+
 it("splits repeated speakers in a single source row, guards literal text and strips rejected text from the approved plan", () => {
   const source = "林晚：哪一本？沈叔：没有走。沈叔：没有走。";
   for (const o of [prepareOutline(source,"r","ep",id),prepareProseOutline(source,"r","ep",id).outline]) {

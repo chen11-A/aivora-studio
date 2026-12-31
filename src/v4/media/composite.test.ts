@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, stat } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -7,6 +7,9 @@ import { compileTimeline } from "../timeline";
 import { compileOverlay } from "../overlay";
 import { compileSubtitles, type SubtitleDocument } from "../subtitles";
 import { exportMp4, importMedia, previewFrame, renderPcm, type ImportedMedia, type MediaTools } from "./index";
+import { localInputOptions, WAVE_INPUT_OPTIONS } from "./wave-input";
+import { LOCAL_INPUT_OPTIONS } from "./process";
+import { probeMedia } from "./probe";
 
 const tools: MediaTools = {
   ffmpegPath: process.env.AIVORA_FFMPEG_PATH || process.env.FFMPEG_PATH || "ffmpeg",
@@ -59,7 +62,7 @@ function decodedFrames(path: string, frames: number[], pix: "rgb24" | "yuv420p")
     "-fps_mode", "passthrough", "-pix_fmt", pix, "-f", "rawvideo", "pipe:1"]);
 }
 function pcm(path: string): Buffer {
-  return ffmpeg(["-i", path, "-map", "0:a", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", "-f", "f32le", "pipe:1"]);
+  return ffmpeg([...(path.endsWith(".wav") ? ["-f", "wav"] : []), "-i", path, "-map", "0:a", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", "-f", "f32le", "pipe:1"]);
 }
 function mask(buffer: Buffer): Set<number> {
   const result = new Set<number>();
@@ -93,6 +96,16 @@ describe("single production graph: dissolve → V2 → actual subtitles → AAC"
     for (const entry of [a,b,overlaySource,marker]) inventory.set(entry.id, entry);
   }, 30000);
   afterAll(async () => { if (root) await rm(root, { recursive: true, force: true }); });
+
+  it("reads WAVE content without trusting a renamed MOV or changing its stream selection", async () => {
+    const movie = join(root, "wrong-name.wav"), wave = join(root, "no-extension");
+    await copyFile(pathFor(a.id), movie);
+    await copyFile(pathFor(marker.id), wave);
+    expect(await localInputOptions(movie)).toEqual(LOCAL_INPUT_OPTIONS);
+    expect(await localInputOptions(wave)).toEqual(WAVE_INPUT_OPTIONS);
+    expect((await probeMedia(movie, tools)).kind).toBe("video");
+    expect(await probeMedia(wave, tools)).toMatchObject({ kind: "audio", container: "wav", audio: { codec: "pcm_f32le" } });
+  });
 
   it("single export decodes true transition and overlay pixels with subtitles above V2; AAC equals audio-only control", async () => {
     const p = plan(), options = renderOptions(p);
@@ -130,7 +143,8 @@ describe("single production graph: dissolve → V2 → actual subtitles → AAC"
     // Same audio graph, despite shifted FFmpeg input indexes and V2 source audio.
     expect(pcm(path)).toEqual(pcm(control));
     const master = join(root,"master.wav");
-    await renderPcm(p,pathFor,master,tools);
+    const working = await renderPcm(p,pathFor,master,tools);
+    expect(working.probe).toMatchObject({ container: "wav", audio: { codec: "pcm_f32le", sampleRate: 48000, channels: 2, durationTick: 960000 } });
     const raw = pcm(master);
     expect(raw.length).toBe(192000*8);
     expect(raw.readFloatLE(94428*8)).toBeCloseTo(.08,5);

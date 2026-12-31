@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
-import { LOCAL_INPUT_OPTIONS, runMedia } from "./process";
+import { runMedia } from "./process";
+import { WAVE_INPUT_OPTIONS } from "./wave-input";
 import { completeLoudnessReport, measureLoudness, normalizeMaster, type LoudnessReport, type LoudnessTarget } from "./loudness";
 import type { MediaTools } from "./types";
 
@@ -49,7 +50,7 @@ export async function prepareLoudnessDelivery(
     await verifyPcm(pcmPath);
     const path = join(staging, `loudness-candidate-${count}.m4a`);
     await runMedia(tools.ffmpegPath, ["-hide_banner", "-nostdin", "-loglevel", "error", "-n",
-      ...LOCAL_INPUT_OPTIONS, "-i", pcmPath, "-map", "0:a:0", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+      ...WAVE_INPUT_OPTIONS, "-i", pcmPath, "-map", "0:a:0", "-c:a", "aac", "-ar", "48000", "-ac", "2",
       "-b:a", "192k", "-movie_timescale", "240000", "-f", "mp4", path], signal);
     const delivery = await measureLoudness(path, target, tools, signal);
     return { path, pcmPath, report: completeLoudnessReport({ ...master, target, effectiveTarget }, delivery) };
@@ -82,7 +83,7 @@ export async function prepareLoudnessDelivery(
     // is satisfied if safety forces it lower. Re-measure the actual AAC again.
     const reduction = Math.max(best.report.delivery.truePeakDb!, best.report.normalizedPcm.truePeakDb!) - target.truePeakDb + .5;
     const pcmPath = join(staging, "peak-safe-master.wav");
-    await runMedia(tools.ffmpegPath, ["-hide_banner", "-nostdin", "-loglevel", "error", "-n", ...LOCAL_INPUT_OPTIONS,
+    await runMedia(tools.ffmpegPath, ["-hide_banner", "-nostdin", "-loglevel", "error", "-n", ...WAVE_INPUT_OPTIONS,
       "-i", best.pcmPath, "-map", "0:a:0", "-af", `volume=-${reduction}dB`, "-c:a", "pcm_f32le",
       "-f", "wav", pcmPath], signal);
     const pcm = await measureLoudness(pcmPath, target, tools, signal);

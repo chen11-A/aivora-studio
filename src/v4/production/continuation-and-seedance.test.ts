@@ -283,6 +283,7 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
     await makeColorPng(refPath, "0x446688");
 
     const runtimeStore = new RuntimeStore(join(root, "runtime.v4.sqlite"),fixtureGrant);
+    try {
     const providerSettings = new ProviderSettingsStore(runtimeStore, {
       secureStorageAvailable: () => true,
       encryptSecret: (p: string) => `enc:${p}`,
@@ -315,6 +316,7 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
       episodes: [{ id: "ep-1", title: "第 1 集" }],
     }, (tl) => { compileTimeline(tl); });
 
+    try {
     let snap = repo.execute({
       expectedRevision: repo.snapshot().revision,
       operationId: randomUUID(),
@@ -324,7 +326,8 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
       },
     });
     let seq = 0;
-    const { outline } = prepareProseOutline(snap.project.scriptText, snap.film.scriptRevision, "ep-1", () => `s-${++seq}`);
+    const { outline: parsed } = prepareProseOutline(snap.project.scriptText, snap.film.scriptRevision, "ep-1", () => `s-${++seq}`);
+    const outline = {...parsed, beats:parsed.beats.map(beat=>({...beat,separateShot:true}))};
     snap = repo.execute({ expectedRevision: snap.revision, operationId: randomUUID(), command: { type: "setFilmOutline", outline } });
     const linWan = outline.entities.find((e) => e.name === "林晚")!;
     const impRef = await importMedia(refPath, repo.projectDir, tools);
@@ -365,7 +368,11 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
     ).rejects.toThrow(/拒绝伪装/);
 
     // Batch eligibility check reports Tier 2 grant readiness and ceiling!
-    const targetShots = [prop.shots[1]!, prop.shots[2]!, prop.shots.at(-1)!];
+    const targetShots = ["林晚走向书架", "林晚翻开书页", "第二场"].map(prefix=>{
+      const beat = outline.beats.find(b=>b.text.startsWith(prefix))!;
+      return prop.shots.find(s=>s.beatIds.includes(beat.id))!;
+    });
+    expect(targetShots.map(s=>s.continuityMode)).toEqual(["camera-switch","same-camera","cross-scene"]);
     const baseReview = prepareBatchReview(snap, targetShots.map((s) => s.id));
     const eligible = inspectBatchDispatchEligibility(
       { runtimeStore, providerSettings, stagingRoot: join(root, "stage") },
@@ -378,9 +385,11 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
 
     // Out-of-order 3-shot DAG: Cross-scene shot finishes FIRST while shot 1 takes 2 polls, and user adds a revision card on middle shot concurrently!
     let taskCounter = 0;
+    const postBodies: string[] = [];
     const pollCounts = new Map<string, number>();
     const fakeTransport = async (url: string, init: RequestInit): Promise<Response> => {
       if (init.method === "POST") {
+        postBodies.push(String(init.body));
         const id = `task_${++taskCounter}`;
         return Response.json({ id });
       }
@@ -430,7 +439,28 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
 
     const outcomes = await batchPromise;
     expect(outcomes).toHaveLength(3);
-    expect(outcomes.every((o) => o.status === "succeeded")).toBe(true);
+    const mid = targetShots[1]!.id;
+    expect(outcomes.find(o=>o.shotId===mid)).toMatchObject({
+      status:"failed", requestId:"", error:expect.stringContaining("未采用"),
+    });
+    const independent = outcomes.filter(o=>o.shotId!==mid);
+    expect(independent.map(o=>o.status)).toEqual(["succeeded","succeeded"]);
+    expect(taskCounter).toBe(2);
+    const pending = runtimeStore.listUnclaimedReceipts(snap.project.id);
+    expect(pending).toHaveLength(2);
+    expect(await ingestProjectReceipts(repo,pending,tools)).toHaveLength(2);
+    const received = repo.snapshot();
+    const prior = received.production.takes.find(t=>t.shotId===targetShots[0]!.id)!;
+    expect(received.production.takeSelections.some(s=>s.takeId)).toBe(false);
+    const adopt = await compileRevisionCommand(repo,received,{type:"adoptShotTake",takeId:prior.id});
+    const adopted = repo.execute({expectedRevision:received.revision,operationId:randomUUID(),command:adopt});
+    const resumed = await dispatchCloudVideoBatch(
+      { runtimeStore, providerSettings, stagingRoot:join(root,"stage"), transport:fakeTransport },
+      adopted, id=>repo.resolveAssetPath(id), tools, [mid], {pollIntervalMs:15},
+    );
+    expect(resumed).toMatchObject([{shotId:mid,status:"succeeded"}]);
+    expect([...independent,...resumed].every(o=>o.status==="succeeded")).toBe(true);
+    expect(taskCounter).toBe(3);
 
     // Replay staged receipts into repo: neither the revision card nor existing timeline/selections are overwritten!
     const unclaimed = runtimeStore.listUnclaimedReceipts(snap.project.id);
@@ -445,11 +475,20 @@ describe("R3 Step 3: Volcengine Seedance Adapter, Continuation Compiler, Auto Cu
     // A legacy card without current evidence stays local.
     const fullCap: ModelCapability = { ...textOnlyCap, seedance: { modes: ["text", "first-frame", "first-last", "references"], resolutions: ["720p"], maxDurationSec: 12 } };
     const retakePlan = await compileShotContinuationPlan(after, targetShots[1]!.id, fullCap, (id) => repo.resolveAssetPath(id), join(root, "stage2"), tools);
+    expect(retakePlan.mode).toBe("first-frame");
+    expect(retakePlan.dependsOnShotId).toBe(prior.shotId);
+    expect(retakePlan.references).toHaveLength(1);
+    const frame = retakePlan.references[0]!;
+    expect(JSON.parse(postBodies[2]!).content).toContainEqual({
+      type:"image_url",role:"first_frame",
+      image_url:{url:`data:image/png;base64,${Buffer.from(frame.bytes).toString("base64")}`},
+    });
+    expect(after.production.takeSelections.find(s=>s.shotId===prior.shotId)?.takeId).toBe(prior.id);
     expect(retakePlan.prompt).not.toContain("翻书时手指停在夹层信封上");
     expect(retakePlan.prompt).not.toContain("书页夹层细节未突出");
     expect(retakePlan.revisionCardIds).toEqual([]);
 
-    repo.close();
-    runtimeStore.close();
+    } finally { repo.close(); }
+    } finally { runtimeStore.close(); }
   });
 });

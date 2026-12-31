@@ -221,6 +221,9 @@ export function prepareProseOutline(
     if (screenplay.length && screenplay.every(turn => !SPEECH_VERB_SUFFIX_RE.test(turn.name))) {
       for (const turn of screenplay) {
         const speaker = ensureEntity("character", turn.name);
+        const direction = source.slice(turn.start, turn.labelStart).trim();
+        if (direction) beats.push({id:id(),sceneId:scene.id,kind:"action",text:direction,
+          sourceStart:turn.start,sourceEnd:turn.labelStart,...extractCausalTags(direction)});
         lastSpeakerId = speaker.id;
         beats.push({ id: id(), sceneId: scene.id, kind: "dialogue", text: turn.text,
           sourceStart: turn.start, sourceEnd: turn.end, speakerId: speaker.id, characterIds: [speaker.id] });

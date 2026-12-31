@@ -12,7 +12,8 @@ import { compileTimeline, type TimelineDocument } from "../timeline";
 it.each([
     ["unsupported explicit", undefined, "NeverAvailable", false, ""],
     ["unsupported lock", "RetiredVoice", undefined, false, ""],
-    ["no choice", undefined, undefined, true, "Kore"],
+    ["no choice", undefined, undefined, false, ""],
+    ["explicit available", undefined, "Kore", true, "Kore"],
     ["supported lock", "Aoede", undefined, true, "Aoede"],
 ] as const)("unavailable choice cannot silently post or reserve: %s", async (name, locked, explicit, permit, expected) => {
     const root = mkdtempSync(join(tmpdir(), "aivora-independent-voice-")), stagingRoot = join(root, "stage");

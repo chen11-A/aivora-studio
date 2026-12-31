@@ -194,7 +194,7 @@ export function ShotGroupPanel({
                     </label>
                     {range.start !== "" && range.end !== "" && (
                       <small className="tabular">
-                        入点 · {provenance(shot.id,"start",range.start)}　出点 · {provenance(shot.id,"end",range.end)}　
+                        入点 · {provenance(shot.id,"start",range.start)} 出点 · {provenance(shot.id,"end",range.end)} 
                         {ticksToSeconds(Number(range.start) * frameTick).toFixed(3)}–{ticksToSeconds(Number(range.end) * frameTick).toFixed(3)}s
                       </small>
                     )}

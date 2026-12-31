@@ -85,12 +85,14 @@ export function visitStory(outline: FilmOutline, visit?: (beat: FilmBeat, state:
   }
 }
 
-export function stateDescriptions(outline: FilmOutline, state: StoryState, ids?: ReadonlySet<string>) {
+export function stateDescriptions(outline: FilmOutline, state: StoryState, ids?: ReadonlySet<string>,
+  explicitBefore?: Readonly<Record<string,string>>) {
   const catalog = new Map(outline.entities.map(e => [e.id, labelFor(e)]));
   const who = (id: string) => catalog.get(id) ?? id;
   const relevant = (id: string) => !ids || ids.has(id);
   return [
-    ...Array.from(state.states, ([id, entry]) => relevant(id) ? who(id) + " · " + entry.value + "（" + entry.beatId + "）" : ""),
+    ...Array.from(state.states, ([id, entry]) => relevant(id) && explicitBefore?.[id] !== entry.value
+      ? who(id) + " · " + entry.value + "（" + entry.beatId + "）" : ""),
     ...Array.from(state.hands, ([id, entry]) => relevant(id) ? who(id) + " · " + gripText(entry.value, who) + "（" + entry.beatId + "）" : ""),
     ...Array.from(state.known.values(), ({ value, beatId }) => relevant(value.characterId) ?
       who(value.characterId) + knowledgeText(value) + "（" + beatId + "）" : ""),

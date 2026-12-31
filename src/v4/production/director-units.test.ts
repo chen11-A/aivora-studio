@@ -20,7 +20,10 @@ import type {OutlineAuthority,OutlinePreparedReview} from "./outline-session";
 
 const tools:MediaTools={ffmpegPath:process.env.AIVORA_V4_FFMPEG??"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE??"ffprobe"};
 const timeline:TimelineDocument={version:1,width:320,height:180,frameRate:{num:30,den:1},audioMode:"native",tracks:[]};
-const lines=["甲拿钥匙。","下楼🚪。","别松手。","甲到街道。","终句：等等。"],text=lines.join("\r\n");
+// The colon in the last utterance belongs to what 甲 says. Include the actual
+// speaker and quotation marks in the source, never as part of the spoken line.
+const lines=["甲拿钥匙。","下楼🚪。","别松手。","甲到街道。","终句：等等。"];
+const sourceRows=lines.map((value,i)=>i===2||i===4?"甲：“"+value+"”":value),text=sourceRows.join("\r\n");
 const bounds={...DIRECTOR_UNIT_BOUNDS,maxBeats:2};
 type Repo=ProjectRepository<TimelineDocument>;
 type Prompt=Omit<DirectorRequestData,"scope">&{requestId:string;scriptRevision:string;outlineId:string};
@@ -31,7 +34,7 @@ function outlineFor(scriptRevision:string):FilmOutline{
  return {id:"o",scriptRevision,scenes,entities:[{id:"a",kind:"character",name:"甲"},{id:"key",kind:"prop",name:"钥匙"},
   {id:"stairs",kind:"location",name:"楼梯"},{id:"street",kind:"location",name:"街道"},{id:"court",kind:"location",name:"院子"}],
   beats:lines.map((value,i):FilmBeat=>({id:"b"+(i+1),sceneId:i<3?"s1":i===3?"s2":"s3",kind:i===2||i===4?"dialogue":"action",
-   text:value,sourceStart:text.indexOf(value),sourceEnd:text.indexOf(value)+value.length,
+   text:value,sourceStart:text.indexOf(sourceRows[i]!),sourceEnd:text.indexOf(sourceRows[i]!)+sourceRows[i]!.length,
    ...(i===2||i===4?{speakerId:"a"}:{characterIds:["a"]}),...(i===0?{props:["key"],stateAfter:held}:i<3?{stateBefore:held}:{})}))};
 }
 function output(p:Prompt):DirectorResponse{

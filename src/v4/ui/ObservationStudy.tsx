@@ -91,8 +91,8 @@ export function ObservationStudy({snapshot,edit}:ReviewProps) {
       const allowed=techniqueUsable(snapshot,t);
       return <details key={t.id}>
         <summary>{allowed?"可供提案":"已停用"} · {t.title} v{t.version} · {t.digest?.slice(0,12)}</summary>
-        <p>适用 · {t.applies}　禁用 · {t.exclude}</p>
-        <p>正例 · {t.example}　反例 · {t.counterexample}</p>
+        <p>适用 · {t.applies} 禁用 · {t.exclude}</p>
+        <p>正例 · {t.example} 反例 · {t.counterexample}</p>
         {allowed && <button onClick={()=>{select(t.id);setTarget("");setAssessment("");setInstruction("");setAccept(false);}}>给一镜提案</button>}
         {!t.revoked && <button onClick={()=>edit({type:"directorDecision",decision:{kind:"withdraw",target:"technique",id:t.id}},"停用本剧技法")}>停用本版本和关联指令</button>}
         {allowed && selected===t.id && <>

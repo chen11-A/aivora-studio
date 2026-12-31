@@ -58,6 +58,10 @@ const DIRECTOR_RULES = [
   "输出为候选计划，未采用、未生成、未观察真实音画。"
 ];
 
+function directorRules(unit: DirectorUnitContext | undefined) {
+  return unit ? [...DIRECTOR_RULES, "仅拍本单元 outline.beats。continuation 仅供同场承接，勿重拍或另开场。换 sceneId 不套旧场址。"] : DIRECTOR_RULES;
+}
+
 export function compileDirectorRequest(options: {
   outline: FilmOutline;
   scriptRevision: string;
@@ -93,12 +97,13 @@ export function compileDirectorRequest(options: {
   const data = detached({ scope: directorScope(outline, selectedReferences), outline, selectedReferences: [...selectedReferences],
     planId, frameRate, targetSeconds, maximumShotSeconds, beatDurationSeconds, minimumBeatFrames, ...(unit?{unit}:{}) });
   const schema = transportSchema(directorResponseSchema);
-  const requestId = storyDigest([data, schema, maxOutputTokens, DIRECTOR_RULES]);
+  const rules = directorRules(unit);
+  const requestId = storyDigest([data, schema, maxOutputTokens, rules]);
   const sentOutline = detached(outline);
   for (const beat of sentOutline.beats) delete beat.lineApproval;
   const sentUnit = unit && detached(unit);
   if (sentUnit?.continuation) delete sentUnit.continuation.previousBeat.lineApproval;
-  const prompt = [...DIRECTOR_RULES, ...(unit?["当前只是完整已确认纲要的有序单元。continuation 是同一真实场次前一已确认节拍及状态资料，不是待拍节拍；只编排 outline.beats，不重复前文，不因分单元而换场。进入另一个真实 sceneId 后不自动沿用旧场状态和地点。"] : []), "精确回显 requestId、scriptRevision、outlineId、planId。仅返回规定 JSON。",
+  const prompt = [...rules, "精确回显 requestId、scriptRevision、outlineId、planId。仅返回规定 JSON。",
     canonicalJson({ requestId, scriptRevision, outlineId: outline.id, planId, outline:sentOutline,
       frameRate, selectedReferences, targetSeconds, maximumShotSeconds, beatDurationSeconds, minimumBeatFrames, ...(sentUnit?{unit:sentUnit}:{}) })].join("\n");
   return { requestId, data, job: { task: "director", prompt, schema, maxOutputTokens } };
@@ -108,7 +113,7 @@ export function decodeDirectorResponse(request: DirectorRequest, value: unknown,
   const { data } = request;
   if (canonicalJson(data.scope) !== canonicalJson(current) ||
       canonicalJson(data.scope) !== canonicalJson(directorScope(data.outline, data.selectedReferences)) ||
-      request.requestId !== storyDigest([data, request.job.schema, request.job.maxOutputTokens, DIRECTOR_RULES])) {
+      request.requestId !== storyDigest([data, request.job.schema, request.job.maxOutputTokens, directorRules(data.unit)])) {
     throw new Error("导演计划的原文、提纲或参考版本已变化。");
   }
   const result = directorResponseSchema.parse(value);

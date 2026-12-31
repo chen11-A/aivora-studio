@@ -42,7 +42,9 @@ export function compileDirectorUnits(outline:FilmOutline,selectedReferences:Refe
  const inherited = new Map<string,string[]>();
  visitStory(outline, (beat,state) => {
   if (!state.states.size && !state.known.size && !state.hands.size) return;
-  const facts = stateDescriptions(outline, state, new Set(beatEntities(beat)));
+  // A state explicitly repeated in this beat is already in the request. Keep
+  // carry-over knowledge, grips and genuinely implicit states in full.
+  const facts = stateDescriptions(outline, state, new Set(beatEntities(beat)), beat.stateBefore);
   if (facts.length) inherited.set(beat.id, facts);
  });
  let state:Record<string,string>=Object.create(null),lastScene:string|undefined,stateCursor=0;

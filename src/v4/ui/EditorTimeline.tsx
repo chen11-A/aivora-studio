@@ -7,6 +7,7 @@ import { ObservationHistory, ObservationPanel } from "./ObservationPanel";
 import { OverlayPanel } from "./OverlayPanel";
 import { PortableDelivery } from "./PortableDelivery";
 import { StageGuidePanel } from "./StageGuidePanel";
+import { SequenceReview } from "./SequenceReview";
 import { SubtitlePanel } from "./SubtitlePanel";
 
 type DraggedClip = {
@@ -150,6 +151,8 @@ export function EditorTimelineAndDrawers(props: Props) {
             {plan.frameRate.num}/{plan.frameRate.den} FPS · {plan.width} × {plan.height} · 共 {plan.totalFrames} 帧
           </small>
         </div>
+        <SequenceReview snapshot={snapshot} plan={plan} disabled={props.busy || Boolean(props.rendering)}
+          show={(id, n) => {props.pauseVideo(); props.setSelectedClip(id); props.locate(n);}} />
         <div className="timeline-scale" aria-hidden="true">
           {markers.map((marker, i) => (
             <span key={i}>{marker.toFixed(2)}s</span>

@@ -6,7 +6,7 @@ import {TakePanel} from "./TakePanel";
 import type {RevisionEdit,Snapshot} from "../app/contracts";
 
 it("a guided candidate with a current subtitle offers one explicit reanchor confirmation; cancelling sends no edit",async()=>{
- const shot={id:"shot",referenceEntityIds:[]},outline={id:"o",scriptRevision:"r"};
+ const shot={id:"shot",durationTick:960000,referenceEntityIds:[]},outline={id:"o",scriptRevision:"r"};
  const base={shotId:"shot",proposalId:"p",scriptRevision:"r",outlineId:"o",referenceCandidateIds:[],sourceInTick:0,sourceOutTick:960000};
  const old={...base,id:"old",assetId:"old-picture"},next={...base,id:"new",assetId:"new-picture",stageGuide:{range:{startFrame:0,endFrame:96},options:{width:640,height:360,revision:"review"},basisSha256:"a".repeat(64)}};
  const snapshot={project:{id:"fixture"},revision:4,assets:[{id:"old-picture",kind:"video",name:"old"},{id:"new-picture",kind:"video",name:"new"}],

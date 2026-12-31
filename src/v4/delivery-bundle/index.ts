@@ -3,6 +3,7 @@ import { copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, u
 import { dirname, join, resolve } from "node:path";
 import { exportMp4, probeMedia, renderPcm, renderIndependentStem, type MediaTools, type ResolveMedia } from "../media";
 import { checkAbort, fingerprint, flushFile, LOCAL_INPUT_OPTIONS, runMedia } from "../media/process";
+import { WAVE_INPUT_OPTIONS } from "../media/wave-input";
 import { compileSubtitles, compileVoiceTracks, exportAss, exportSrt, parseAss, parseSrt } from "../subtitles";
 import { compileDialogueDucking, originalSpan, ticksPerFrame, type RenderPlan } from "../timeline";
 import type { OverlayPlan } from "../overlay/domain";
@@ -75,12 +76,12 @@ async function checkPcm(path: string, samples: number, tools: MediaTools, signal
   if (probe.kind !== "audio" || probe.video || probe.audio?.sampleRate !== 48000 || probe.audio.channels !== 2 ||
       probe.audio.startTick !== 0 || probe.durationTick !== samples * 5) throw new Error("交付 PCM 音轨格式不一致。");
   const streams = JSON.parse(await runMedia(tools.ffprobePath, [
-    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-show_entries", "stream=codec_name", "-of", "json", path,
+    "-v", "error", ...WAVE_INPUT_OPTIONS, "-show_entries", "stream=codec_name", "-of", "json", path,
   ], signal)) as { streams?: { codec_name?: string }[] };
   if (streams.streams?.length !== 1 || streams.streams[0]?.codec_name !== "pcm_f32le") throw new Error("交付 WAV 不是无损浮点 PCM。");
   let count = 0;
   await runMedia(tools.ffprobePath, [
-    "-v", "error", ...LOCAL_INPUT_OPTIONS, "-select_streams", "a:0", "-show_frames", "-show_entries", "frame=nb_samples",
+    "-v", "error", ...WAVE_INPUT_OPTIONS, "-select_streams", "a:0", "-show_frames", "-show_entries", "frame=nb_samples",
     "-of", "compact=p=0:nk=0", path,
   ], signal, line => {
     const match = /(?:^|\|)nb_samples=(\d+)/.exec(line);
@@ -113,7 +114,7 @@ function pictureBasis(plan: RenderPlan, assets: Map<string, { sha256: string }>,
 async function muxLanguage(picturePath:string, pcmPath:string, outputPath:string, tools:MediaTools, signal?:AbortSignal):Promise<void>{
   await runMedia(tools.ffmpegPath,[
     "-hide_banner","-nostdin","-loglevel","error","-n",...LOCAL_INPUT_OPTIONS,"-i",picturePath,
-    ...LOCAL_INPUT_OPTIONS,"-i",pcmPath,"-map","0:v:0","-map","1:a:0","-c:v","copy",
+    ...WAVE_INPUT_OPTIONS,"-i",pcmPath,"-map","0:v:0","-map","1:a:0","-c:v","copy",
     "-c:a","aac","-ar","48000","-ac","2","-b:a","192k","-video_track_timescale","240000","-movie_timescale","240000",
     "-movflags","+faststart","-f","mp4",outputPath,
   ],signal);

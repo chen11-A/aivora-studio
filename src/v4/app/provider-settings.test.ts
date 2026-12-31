@@ -38,11 +38,13 @@ describe("provider route preferences are listed-only, restricted to implemented 
   expect(listedRouteChoices(accounts,"video").map(item=>item.account.scope.accountId)).toEqual(["g"]);
   expect(listedRouteChoices(accounts,"speech-alignment").map(item=>item.account.scope.accountId)).toEqual(["g"]);
   expect(listedRouteChoices(accounts,"image").every(item=>item.model.status==="listed-only")).toBe(true);
-  expect(routeDraftReason(accounts,draft("vision",google))).toContain("尚无该任务适配器");
-  expect(routeDraftReason(accounts,draft("vision",openai))).toBeNull();
-  expect(routeDraftReason(accounts,{...draft("director",google),credentialRevision:"old"})).toContain("修订");
-  expect(routeDraftReason(accounts,{...draft("director",google),modelId:"removed-from-list"})).toContain("未列出");
-  expect(routeDraftReason(accounts,{...draft("director",google),accountId:"missing"})).toContain("不存在");
+  expect(routeDraftReason(accounts,draft("vision",google),101)).toContain("尚无该任务适配器");
+  expect(routeDraftReason(accounts,draft("vision",openai),101)).toBeNull();
+  expect(routeDraftReason(accounts,draft("vision",openai),100+1_800_000)).toContain("过期");
+  expect(routeDraftReason(accounts,draft("vision",openai),99)).toContain("过期");
+  expect(routeDraftReason(accounts,{...draft("director",google),credentialRevision:"old"},101)).toContain("修订");
+  expect(routeDraftReason(accounts,{...draft("director",google),modelId:"removed-from-list"},101)).toContain("未列出");
+  expect(routeDraftReason(accounts,{...draft("director",google),accountId:"missing"},101)).toContain("不存在");
  });
  it("preserves incompatible saved drafts, rejects unimplemented route selection, and changes only the explicitly selected route",async()=>{
   const root=await mkdtemp(join(tmpdir(),"aivora-provider-settings-"));
