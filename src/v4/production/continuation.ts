@@ -9,6 +9,7 @@ import { shotSecrets } from "./shot-secrets";
 import { stagedDraft } from "../story/staging-notes";
 import { writerArt } from "../story/writers-room";
 import { replaceLegacyTiming } from "../story/shot-cues";
+import { propContinuity } from "../stage/prop-continuity";
 import { roomDirection } from "../stage/room-direction";
 import { eventPrompt } from "../film/events";
 import { activeRevisionCards } from "../film/feedback";
@@ -152,6 +153,7 @@ function buildShotNarrativePrompt(
   shot: DirectorShot,
   continuityNote: string,
   offset = 0,
+  fullShot = false,
 ): { prompt: string; revisionCardIds: string[] } {
   const outline = snapshot.film.outline!;
   const scene = outline.scenes.find((s) => s.id === shot.sceneId);
@@ -191,6 +193,7 @@ function buildShotNarrativePrompt(
     look ? "本镜造型与光线："+look+"。" : "",
     continuityNote, source ? shotSecrets(outline,beats,direction) : direction,
     roomDirection(snapshot,shot,offset),
+    fullShot && !offset ? propContinuity(snapshot,shot.id).direction : "",
     rehearsal ? rehearsalDirection(rehearsal.plan, offset) : "",
     (offset ? "整镜背景（仅续接锚点后尚未完成的动作）" : "必演叙事节拍") + "：\n" + beatLines.join("\n"),
     cards.length
@@ -276,7 +279,7 @@ export async function compileShotContinuationPlan(
       const { prompt, revisionCardIds } = buildShotNarrativePrompt(
         snapshot,
         shot,
-        "连戏模式：同机位顺接上一镜头末帧状态，保持人物站位、朝向、服饰与光线严格连续。",
+        "连戏模式：同机位顺接上一镜头末帧状态，保持人物站位、朝向、服饰与光线严格连续。", 0, true,
       );
       const durationSeconds = clampProviderDuration(ticksToSeconds(shot.durationTick), capability, "first-frame");
       return {
@@ -321,7 +324,7 @@ export async function compileShotContinuationPlan(
   const continuityNote = continuityMode === "camera-switch"
     ? "连戏模式：同场切机位（正反打/景别切换），保持同一场景空间、角色服装道具与视线轴线一致，不锁定上一镜头尾帧构图。"
     : "连戏模式：跨场空间建立，按新场次环境与当前镜头变体参考建立画面。";
-  const { prompt, revisionCardIds } = buildShotNarrativePrompt(snapshot, shot, continuityNote);
+  const { prompt, revisionCardIds } = buildShotNarrativePrompt(snapshot, shot, continuityNote, 0, true);
   const durationSeconds = clampProviderDuration(ticksToSeconds(shot.durationTick), capability, mode);
 
   return {

@@ -44,7 +44,17 @@ function windowOf(pcm:Buffer, fps:number, first:number, end:number) {
   return unknown;
 }
 
-function samples(first:number,end:number,source:number) {
+export function samples(first:number,end:number,source:number,focus?:{risk:number;fps:number}) {
+  // Keep the 4+8 image budget. For a possible handoff, bracket the suspect
+  // change and the final full-frame image rather than sampling past both.
+  if(source===1&&focus&&Number.isSafeInteger(focus.risk)&&focus.risk>first&&focus.risk<end-1){
+    const {risk,fps}=focus;
+    const before=risk-Math.max(1,Math.round(.2*fps))-1;
+    const near=before-Math.max(1,Math.round(fps/3));
+    const indices=[first,first+Math.round((near-first)*.44),first+Math.round((near-first)*.77),
+      near,before,risk,Math.round((risk+end-1)/2),end-1];
+    if(indices.every((v,i)=>Number.isSafeInteger(v)&&(i===0||v>indices[i-1]!)))return indices;
+  }
   // Keep both sides of the join and denser samples around the outgoing
   // handoff / incoming contact than an interval-centred contact sheet.
   const points=source===0 ? [0,.55,.86,1] : [0,.1,.24,.42,.6,.75,.9,1];
@@ -53,7 +63,8 @@ function samples(first:number,end:number,source:number) {
 
 /** Absolute zero-based frames, exclusive out. tracks.frames is the untrimmed
  * source count. Speech bounds are estimates in the same frame coordinates. */
-export async function cutEvidence(input:{tools:MediaTools;sources:readonly Source[];signal?:AbortSignal}):
+export async function cutEvidence(input:{tools:MediaTools;sources:readonly Source[];signal?:AbortSignal;
+  focusSecond?:(track:Omit<Track,"speechStart"|"speechEnd">)=>Promise<number|undefined>}):
 Promise<{images:Image[];tracks:Track[]}> {
   const {tools,sources,signal}=input;
   checkAbort(signal);
@@ -72,7 +83,9 @@ Promise<{images:Image[];tracks:Track[]}> {
     if (!Number.isInteger(fps) || fps<=0 || !Number.isInteger(step) || start%step || out%step ||
         out/step>video.frameCount || video.frameCount>60*fps) throw Error("仅支持一分钟以内的整帧裁窗、整数恒定帧率原片。");
     const first=start/step,end=out/step;
-    const frames=samples(first,end,source);
+    const risk=source===1&&first===0&&end===video.frameCount
+      ?await input.focusSecond?.({fps,frames:video.frameCount,width:video.width,height:video.height}):undefined;
+    const frames=samples(first,end,source,risk===undefined?undefined:{risk,fps});
     const dir=await mkdtemp(join(tmpdir(),"aivora-cut-"));
     try {
       const select=frames.map(f=>"eq(n,"+f+")").join("+");

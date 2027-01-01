@@ -1,4 +1,6 @@
-import {useState} from "react";
+import {HandoffEditor} from "./HandoffEditor";
+import {PropContinuity} from "./PropContinuity";
+import {useRef,useState} from "react";
 import type {Snapshot,DesktopRequest} from "../app/contracts";
 import type {FineRequest,FineInspection,FineQuote,FineArchive,FinePreview,FineFeedback} from "../app/fine-contract";
 import {finePairs,fineBrief} from "../app/fine-sources";
@@ -8,7 +10,7 @@ const usd=(m:number)=>"$"+(m/1e6).toFixed(6);
 export function FinePanel(props:Props){
   const [open,setOpen]=useState(false);
   return <details className="panel" onToggle={e=>setOpen(e.currentTarget.open)} data-testid="fine-panel">
-    <summary>AI 导演精剪 · 相邻两镜原片</summary>
+    <summary>AI 导演精剪 · 相邻两镜</summary>
     {open&&<PairPicker {...props}/>}
   </details>;
 }
@@ -20,7 +22,7 @@ function PairPicker(props:Props){
   if(!pair)return <p>请先采用本集导演计划，至少需要两镜。</p>;
   const warnings=fineBrief(props.snapshot,pair).warnings;
   return <div className="stack-8">
-    <p className="hint">从原始回片看片。前镜原样保留，后镜用原声等长试排。试剪不替换现有时间线。</p>
+    <p className="hint">审片用两条原始回片。本机连看优先用前镜的时间线选版，后镜等长试排。试剪不替换现有时间线。</p>
     <label>连续镜头 <select value={index} disabled={running||props.busy} onChange={e=>setIndex(Number(e.target.value))}>
       {pairs.map((p,i)=><option key={p.current.shot.id} value={i}>{p.label}{p.problem?" · 缺原片或待核":""}</option>)}
     </select></label>
@@ -28,8 +30,9 @@ function PairPicker(props:Props){
       {pairs.map((p,i)=><p key={i}>{p.label} · {p.problem||"两条原片可核对"}</p>)}
       {warnings.map((w,i)=><p key={i}>{w}</p>)}
     </details>
+    <PropContinuity snapshot={props.snapshot} shotId={pair.current.shot.id}/>
     {pair.problem?<p role="status">{pair.problem}。可先在场次 3D 调度中排练，缺镜不能跳接。</p>:
-      <Session key={pair.current.shot.id} {...props} shotId={pair.current.shot.id} running={running} lock={setRunning}/>}
+      <Session key={JSON.stringify([props.snapshot.project.id,props.snapshot.revision,pair.current.shot.id])} {...props} shotId={pair.current.shot.id} running={running} lock={setRunning}/>}
   </div>;
 }
 function Session({snapshot,shotId,act,running,lock,busy}:Props&{shotId:string;running:boolean;lock:(b:boolean)=>void}){
@@ -37,6 +40,8 @@ function Session({snapshot,shotId,act,running,lock,busy}:Props&{shotId:string;ru
   const [bill,setBill]=useState<FineQuote>();
   const [archive,setArchive]=useState<FineArchive>();
   const [preview,setPreview]=useState<FinePreview>();
+  const viewer=useRef<HTMLVideoElement>(null);
+  const [reviewed,setReviewed]=useState(false);
   const [approved,setApproved]=useState(false);
   const [message,setMessage]=useState("");
   const [attribute,attributeSet]=useState<FineFeedback["attribute"]>("动作");
@@ -46,7 +51,8 @@ function Session({snapshot,shotId,act,running,lock,busy}:Props&{shotId:string;ru
   const basis=inspection?.basis??"";
   const run=async(r:FineRequest)=>{
     if(disabled)return;
-    lock(true);setMessage("");setBill(undefined);setApproved(false);
+    if(r.action!=="feedback"&&r.action!=="quote")setPreview(undefined);
+    lock(true);setReviewed(false);setMessage("");setBill(undefined);setApproved(false);
     try{
       let result=await window.aivoraV4.request(r);
       if(result.kind==="fineOpinion"){
@@ -62,19 +68,26 @@ function Session({snapshot,shotId,act,running,lock,busy}:Props&{shotId:string;ru
     finally{lock(false);}
   };
   const feedback=(decision:FineFeedback["decision"])=>preview&&run({...base,action:"feedback",
-    basis,local:preview.local,sha256:preview.sha256,attribute,note,decision});
+    basis,local:preview.local,framing:preview.framing,sha256:preview.sha256,attribute,note,decision});
   const opinion=archive?.opinion;
   const latest=preview?.feedback.filter(item=>item.attribute===attribute).at(-1);
   return <div className="stack-8">
     <div className="row wrap">
       <button type="button" disabled={disabled} onClick={()=>run({...base,action:"inspect"})}>读取原片与声窗</button>
-      {inspection&&!bill&&<button type="button" disabled={disabled} onClick={()=>run({...base,action:"baseline",basis})}>本机运动与声音试剪 · 不外发</button>}
+      {inspection&&!bill&&!inspection.handoff?.draft&&<button type="button" disabled={disabled} onClick={()=>run({...base,action:"baseline",basis})}>本机运动与声音试剪 · 不外发</button>}
       {inspection&&!archive&&!bill&&<button type="button" disabled={disabled} onClick={()=>run({...base,action:"quote",basis})}>核对 GPT 精剪费用</button>}
       {archive&&(!preview||preview.local)&&<button type="button" disabled={disabled} onClick={()=>run({...base,action:"render",basis})}>按原意见本地试剪</button>}
     </div>
     {running&&<p role="status">正在处理，请勿重复提交…</p>}
     {message&&<p role="alert">{message}</p>}
-    {inspection&&<details><summary>查看 12 张送审画面及本地声音估计</summary>
+    {inspection&&<>
+      <strong>实际连看与原声接缝</strong>
+      <p>{inspection.leadNote}</p>
+      {inspection.seam.map((n,i)=><p className="hint" key={i}>{n}</p>)}
+      {inspection.handoff&&!bill&&<HandoffEditor key={inspection.handoff.url} input={inspection.handoff}
+        disabled={disabled} invalidate={()=>{setReviewed(false);if(preview?.framing)setPreview(undefined);}} rendered={preview?.framing} render={framing=>run({...base,action:"handoff",basis,framing})}/>}
+    </>}
+    {inspection&&<details><summary>查看 12 张原片送审画面及本地声音估计</summary>
       {inspection.sources.map((s,i)=><div key={s.sha256}>
         <p>{s.title} · {s.frames} 帧 · {s.fps} fps · 有声估计 {s.speechStart===null?"待核":s.speechStart+" 至 "+s.speechEnd+" 帧（不含末端）"} · {s.sha256.slice(0,12)}</p>
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:8}}>
@@ -95,7 +108,8 @@ function Session({snapshot,shotId,act,running,lock,busy}:Props&{shotId:string;ru
       <button type="button" disabled={disabled} onClick={()=>{setBill(undefined);setApproved(false);}}>取消本次核价</button>
     </div>}
     {archive&&opinion&&!preview?.local&&<div>
-      <strong>{archive.model} · {opinion.strategy==="keep"?"保留原剪":opinion.strategy==="missing"?"缺必要素材":"建议重排"}</strong>
+      <strong>{archive.model} · {opinion.transfer?"保留时序，调整取景":opinion.strategy==="keep"?"保留原剪":opinion.strategy==="missing"?"缺必要素材":"建议重排"}</strong>
+      {opinion.transfer&&<p>道具疑点 · {opinion.transfer.risk} · {opinion.transfer.riskDescription}</p>}
       <p>{opinion.issue}</p><p>{opinion.edit}</p>
       <details><summary>画面事实、连续性与未解决项</summary>
         {opinion.observations.map((o,i)=><p key={i}>{o.frameId} · {o.fact}</p>)}
@@ -104,16 +118,29 @@ function Session({snapshot,shotId,act,running,lock,busy}:Props&{shotId:string;ru
       </details>
     </div>}
     {preview&&<>
-      <strong>{preview.local?"本机对照 · 运动与声音估计，未使用模型意见":"GPT 看片建议 · 自动精剪"}</strong>
+      <strong>{preview.framing?(preview.local?"本机保声取景":"GPT 建议 · 本镜原速取景"):
+        preview.local?"本机对照 · 运动与声音估计，未使用模型意见":"GPT 看片建议 · 自动精剪"}</strong>
       {!preview.local&&preview.notes.filter(n=>n.startsWith("原建议")).map(n=><p role="status" key={n}>{n}</p>)}
-      <video key={preview.url} controls src={preview.url} style={{width:"100%",maxHeight:"52vh",background:"#111"}}/>
-      <p>连看前镜原片和本镜精剪。只把后镜加入候选，原有选版保留。</p>
+      <video data-testid="fine-output" ref={viewer} key={preview.url} controls src={preview.url} style={{width:"100%",maxHeight:"52vh",background:"#111"}}/>
+      <div className="row wrap">
+        <button type="button" onClick={()=>{
+          if(!viewer.current||!inspection)return;
+          const lead=inspection.sources[0]!;
+          viewer.current.currentTime=Math.max(0,lead.frames/lead.fps-1);
+          void viewer.current.play().catch(()=>setMessage("请在播放器中点播放。"));
+        }}>从接缝前一秒复听</button>
+        <small>{preview.leadNote}</small>
+      </div>
+      {preview.notes.filter(n=>n.startsWith("试剪接缝")||n.startsWith("近景放大")||n.startsWith("原片第")).map(n=><p className="hint" key={n}>{n}</p>)}
+      <p>只把后镜加入候选，原有选版保留。要保留现有素材原声，请在剪辑页使用「原速选段 · 保声换画」。</p>
       <details><summary>画面与声音来源 · 零基帧，右端不含</summary>
         {preview.mapping.video.map((v,i)=><p key={i}>{v.role==="reaction"?"反应":v.role==="dialogue"?"对白":"动作"} · {v.source?"本":"前"}镜 {v.start}–{v.end} → 输出 {v.outputStartFrame}–{v.outputEndFrame} {v.crop&&"取景 "+[v.crop.x,v.crop.y,v.crop.width,v.crop.height].join(", ")} {v.reuseReason}</p>)}
         {preview.mapping.audio.map((a,i)=><p key={i}>原声 {a.start}–{a.end} → 48 kHz 采样 {a.outputStartSample}–{a.outputEndSample}</p>)}
         {preview.notes.map((n,i)=><small key={i}>{n}<br/></small>)}
       </details>
-      <button type="button" disabled={disabled||preview.added} onClick={()=>act({...base,action:"add",basis,local:preview.local,sha256:preview.sha256},"精剪加入候选")}>{preview.added?"已在候选中":"把精剪加入本镜候选"}</button>
+      {preview.framing&&!preview.added&&<label><input type="checkbox" checked={reviewed}
+        onChange={e=>setReviewed(e.target.checked)}/> 已看片核对两件事 · 接触到承接连续可见，物件和原声能接上</label>}
+      <button type="button" disabled={disabled||preview.added||!!preview.framing&&!reviewed} onClick={()=>act({...base,action:"add",basis,local:preview.local,framing:preview.framing,reviewed:reviewed?true:undefined,sha256:preview.sha256},"精剪加入候选")}>{preview.added?"已在候选中":"把精剪加入本镜候选"}</button>
       <details><summary>本版取舍记录 · 仅本工程</summary>
         <select value={attribute} aria-label="取舍维度" onChange={e=>attributeSet(e.target.value as FineFeedback["attribute"])}>
           {["节奏","动作","声音","物件","美术"].map(a=><option key={a}>{a}</option>)}

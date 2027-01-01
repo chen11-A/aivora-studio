@@ -1,4 +1,5 @@
 import {ManualReturn} from "./ManualReturn";
+import {PropContinuity} from "./PropContinuity";
 import {ContinuityReference} from "./ContinuityReference";
 import {ComfyShotPanel} from "./ComfyShotPanel";
 import type {DesktopRequest,DesktopResponse} from "../app/contracts";
@@ -45,6 +46,7 @@ export function TakePanel({snapshot,shotId,busy,edit,onProject}:{snapshot:Snapsh
     add={id=>edit({type:"addShotTake",shotId,assetId:id},"手工认领为视频候选")}/>
   <div className="row wrap"><select aria-label="新增视频候选素材" value={assetId} onChange={e=>setAsset(e.target.value)}><option value="">选择已导入视频</option>{snapshot.assets.filter(item=>item.kind==="video").map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select><button disabled={!assetId||busy} onClick={()=>edit({type:"addShotTake",shotId,assetId},"加入视频候选")}>加入视频候选</button></div>
   {takes.map(take=>{const current=take.proposalId===proposal.id&&take.scriptRevision===snapshot.film.scriptRevision&&!take.staleReason;const fixed=!!selection?.takeId&&selection.takeId!==take.id&&current&&!take.stageGuide,reason=fixed?fixedReason(take):"";return <div className="candidate-row" key={take.id}><small>{snapshot.assets.find(item=>item.id===take.assetId)?.name} · {current?"本稿候选":"历史候选"}{selection?.takeId===take.id?" · 已采用":""}{take.group?` · 人工组 ${take.group.id.slice(0,8)} · ${ticksToSeconds(take.sourceInTick).toFixed(3)}–${ticksToSeconds(take.sourceOutTick).toFixed(3)}s`:""}</small>{take.stageGuide&&usesNative&&current&&selection?.takeId!==take.id&&<small>此镜头启用了素材原声。采用会改用回片原声，不会复制旧声音；若会丢失已启用的原声，软件将阻止采用。独立音轨不变。</small>}<button disabled={busy||!current||selection?.locked||selection?.takeId===take.id} onClick={()=>adopt(take)}>{take.stageGuide&&currentSubtitleLines.length?"采用并重新定位字幕":"采用候选视频"}</button>{fixed&&<><button disabled={busy||selection?.locked||!!reason} onClick={()=>adopt(take,true)}>固定窗口换用（保留声音与剪点）</button><small>候选源区间 {ticksToSeconds(take.sourceInTick).toFixed(3)}–{ticksToSeconds(take.sourceOutTick).toFixed(3)}s，不变更剪辑窗口。</small>{reason&&<small>{reason}</small>}</>}</div>;})}
+  <PropContinuity snapshot={snapshot} shotId={shotId}/>
   <ContinuityReference snapshot={snapshot} shotId={shotId} busy={busy}/>
   <ComfyShotPanel snapshot={snapshot} shotId={shotId} busy={busy} locked={!!selection?.locked} onProject={onProject}/>
   <ObservationPanel snapshot={snapshot} busy={busy} choices={takes.flatMap(take=>{const name=snapshot.assets.find(asset=>asset.id===take.assetId)?.name??take.id;const review={label:`观察 ${name}`,selection:{purpose:"take-review",takeId:take.id} as ObservationSelection};return selection?.takeId&&selection.takeId!==take.id?[review,{label:`与已采用对比 ${name}`,selection:{purpose:"comparison",alternateTakeId:take.id} as ObservationSelection}]:[review];})}/>

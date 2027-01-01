@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect,it } from "vitest";
-import { cutEvidence } from "./cut-evidence";
+import { cutEvidence,samples } from "./cut-evidence";
 import { fingerprint, MEDIA_TICKS_PER_SECOND, runMedia } from "./process";
 
 const tools={
@@ -11,6 +11,14 @@ const tools={
   ffprobePath:process.env.AIVORA_FFPROBE_PATH || process.env.FFPROBE_PATH || "ffprobe",
 };
 const step=MEDIA_TICKS_PER_SECOND/24;
+
+it("保持原有抽帧数量，在疑点之前看清接触与最后一个全景帧",()=>{
+  const focus={risk:66,fps:24};
+  expect(samples(0,96,1,focus)).toEqual([0,23,40,52,60,66,81,95]);
+  expect(samples(0,96,0,focus)).toEqual(samples(0,96,0));
+  expect(samples(0,96,1)).toEqual([0,10,23,40,57,71,86,95]);
+  for(const risk of [0,8,94,95,120,4.2])expect(samples(0,96,1,{...focus,risk})).toEqual(samples(0,96,1));
+});
 
 it("keeps original frame indices and estimates the first sustained sound without treating silence as speech",async()=>{
   const dir=await mkdtemp(join(tmpdir(),"aivora-cut-test-"));

@@ -1,3 +1,4 @@
+import {transferOpinion,transferSchema,type handoffIntent} from "./handoff-review";
 import {randomUUID} from "node:crypto";
 import {z} from "zod";
 import {canonicalJson} from "../core/json";
@@ -13,7 +14,7 @@ import type {cutEvidence} from "../media/cut-evidence";
 
 type Evidence=Awaited<ReturnType<typeof cutEvidence>>;
 type Input={snapshot:Snapshot;basis:string;sources:{shotId:string;sha256:string}[];brief:string;
-  evidence:Evidence;owns:(id:string)=>boolean;verify:()=>Promise<void>};
+  guide?:NonNullable<ReturnType<typeof handoffIntent>>["guide"];evidence:Evidence;owns:(id:string)=>boolean;verify:()=>Promise<void>};
 const integer=z.number().int().nonnegative(), fraction=z.number().min(0).max(1), text=z.string().min(1).max(1000);
 const opinion=z.object({
   observations:z.array(z.object({frameId:text,fact:text}).strict()).min(2).max(12),
@@ -24,17 +25,18 @@ const opinion=z.object({
 function strict(properties:Record<string,unknown>){
   return {type:"object",additionalProperties:false,required:Object.keys(properties),properties};
 }
-export function fineSchema(ids:string[]){
+export function fineSchema(ids:string[],transferIds?:string[]){
   const num={type:"integer",minimum:0}, pos={type:"number",minimum:0,maximum:1}, string={type:"string"};
   return strict({
+    ...(transferIds?{transfer:transferSchema(transferIds)}:{}),
     observations:{type:"array",minItems:2,maxItems:12,items:strict({frameId:{type:"string",enum:ids},fact:string})},
     continuity:string,issue:string,edit:string,unresolved:string,strategy:{type:"string",enum:["reorder","keep","missing"]},
     actionStart:num,actionEnd:num,reactionStart:num,reactionEnd:num,dialogueStart:num,dialogueEnd:num,
     reactionX:pos,actionX:pos,faceX:pos,objectY:pos,
   });
 }
-export function parseFine(raw:unknown,evidence:Pick<Evidence,"tracks"|"images">):FineOpinion {
-  const p=opinion.parse(raw);
+export function parseFine(raw:unknown,evidence:Pick<Evidence,"tracks"|"images">,handoff=false):FineOpinion {
+  const p=(handoff?opinion.extend({transfer:transferOpinion.nullable()}):opinion).parse(raw);
   const refs=p.observations.map(o=>evidence.images.find(image=>image.id===o.frameId)?.source);
   if(refs.includes(undefined)||!refs.includes(0)||!refs.includes(1))throw Error("缺两镜真实抽帧依据。");
   return p;
@@ -56,12 +58,18 @@ export function quoteFine(ctx:CloudGatewayContext,input:Input){
     "strategy 选 reorder（素材足以试排，局部穿帮仍列出），keep（已合适），missing（必要动作或对白缺失，连试排也不可行）。",
     "reactionStart/End 给 s0 尽可能宽、已交接后能裁出听者独立反应的无对白范围。actionStart/End 给 s1 展现关键动作的连续区间，尽量从道具初露到展示完成。dialogueStart/End 给 s1 对白区间。动作与对白若需复用，以不同景别最多重叠 0.25 秒。描述图中出现的结果时，动作窗须包含展示结果的图帧，不能以刚开始露出的帧为结束。不要把已估计的对白区间再次填为动作窗。静帧不能证明说话、同步或动作完成。无证据项填0。",
     "归一化画幅坐标 0 到 1，左上为原点。reactionX 为前镜反应脸横坐标，actionX 为后镜关键动作中心横坐标，faceX 为后镜说话脸横坐标，objectY 为后镜动作开始时道具的纵坐标。",
+    ...(input.guide?[
+      "本镜涉及交接。检查原物件的轮廓、装饰、附件和手别是否突然变化。区分真实新增与疑似高光。不要用没拍到的松手证明已经完成。",
+      "优先保留本镜自身时序和完整同期声。若动作顺序正确、接稳之后出现道具疑点，且本镜同时能看到接收者的反应，strategy 选 keep，并填 transfer。其余情况填 null。必要动作缺失选 missing。不要拿前镜反应掩盖交接。",
+      "transfer 的 contact 是接触帧，supported 是之后已托住的帧，risk 是再之后出现疑点的首个可见帧，listener 是疑点时或稍后接收者可见的帧。四者只用 s1 的 frameId，都写入 observations。riskDescription 写物件变化与不确定性，勿擅断。detailX/Y、listenerX/Y 分别给本镜起幅道具及末段接收者面部的归一化中心坐标。没证据填 null。",
+      canonicalJson(input.guide)
+    ]:[]),
     brief,canonicalJson({tracks,frames:images.map(({id,source,frame})=>({id,source,frame}))}),
   ].join("\n");
   const target={projectId,targetId:"cut:"+basis,revision:basis};
   const maxOutputTokens=1900;
   const req=prepareOpenAiRequest(capability,target,"director-cut-v1",{task:"vision",prompt,images,
-    schema:fineSchema(images.map(i=>i.id)),maxOutputTokens},now);
+    schema:fineSchema(images.map(i=>i.id),input.guide?images.filter(i=>i.source===1).map(i=>i.id):undefined),maxOutputTokens},now);
   const params={maxInputChars:prompt.length,maxOutputTokens,referenceImageCount:images.length};
   const price=quoteMaxCostCeiling("openai",scope.model,"vision",params,now);
   if(!price||store.ledger.find(req.id))throw Error("未取得新报价，或本单已有记录。请核对原单，禁止重复发送。");
@@ -97,7 +105,7 @@ export function quoteFine(ctx:CloudGatewayContext,input:Input){
       transport:guardedTransport({...ctx,assertCurrent:async()=>{
         await verify();assertIndependentSubmission(store.ledger.database,ticket);
       }},"vision",seal,expires),
-    },raw=>parseFine(raw,{images,tracks}));
+    },raw=>parseFine(raw,{images,tracks},!!input.guide));
     if(result.kind!=="candidate"||!result.responseId)throw Error("本次未取得有效两镜意见。请核原单，不会自动重发。");
     const archive:FineArchive={basis,requestId:req.id,responseId:result.responseId,model:scope.model,opinion:result.candidate};
     const receipt=store.stageCompletedReceipt({requestId:req.id,projectId,responseId:result.responseId,
