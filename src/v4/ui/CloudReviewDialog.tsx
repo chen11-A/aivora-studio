@@ -19,13 +19,15 @@ export function CloudReviewDialog({review,decide}:{
 }) {
   const [value,setValue] = useState("");
   const [consent,setConsent] = useState(false);
+  const [preserve,setPreserve] = useState(false);
+  const prior = review.separateReview;
   const [expired,setExpired] = useState(Date.now() >= review.expiresAt);
   useEffect(() => {
     const timer = window.setTimeout(()=>setExpired(true),Math.max(0,review.expiresAt-Date.now()));
     return () => window.clearTimeout(timer);
   },[review.expiresAt]);
   const limit = parseUsd(value);
-  const valid = !review.paid || limit >= review.ceilingMicrosUsd;
+  const valid = (!review.paid || limit >= review.ceilingMicrosUsd) && (!prior || preserve);
   const reason = review.reason || (expired ? "核价已过期。请取消后重新核价。" : "");
   return <section className="stack-8" data-testid="cloud-review" style={{overflowWrap:"anywhere"}}>
     <h2 id="single-cloud-title">{actions[review.action]} · 本地核价</h2>
@@ -55,11 +57,19 @@ export function CloudReviewDialog({review,decide}:{
       {review.paid && <>
         <label className="field">本次允许的实付上限（美元，最多六位小数）
           <input data-testid="cloud-limit" inputMode="decimal" autoComplete="off" value={value}
-            onChange={event=>{setValue(event.target.value);setConsent(false);}}/>
+            onChange={event=>{setValue(event.target.value);setConsent(false);setPreserve(false);}}/>
         </label>
-        <p className="hint">{!valid && value ? "请输入不低于本笔报价的有效金额。" : ""}
+        <p className="hint">{limit < review.ceilingMicrosUsd && value ? "请输入不低于本笔报价的有效金额。" : ""}
           可能扣实付。上限仅用于本地核价，供应商未承诺硬封顶。</p>
       </>}
+      {prior && <section className="stack-8">
+        <strong>OpenAI 审片仍预留 USD {(prior.heldMicrosUsd/1_000_000).toFixed(6)}</strong>
+        <small>原单 {prior.oldId.slice(0,12)} 待核，跨镜审片 {prior.visionId.slice(0,12)} 已收。两家合计预留上限
+          USD {((prior.heldMicrosUsd+review.ceilingMicrosUsd)/1_000_000).toFixed(6)}，实付分别核对。</small>
+        <label><input data-testid="cloud-preserve" type="checkbox" checked={preserve}
+          onChange={event=>{setPreserve(event.target.checked);setConsent(false);}}/>
+          保留两笔审片预占，不重发也不结算。本次只向 Google 发送这一个镜头。</label>
+      </section>}
       <label><input data-testid="cloud-consent" type="checkbox" disabled={!valid} checked={consent}
         onChange={event=>setConsent(event.target.checked)} />
         我有权发送上述内容，已核对账户与费用，仅授权本次请求。</label>
@@ -91,7 +101,8 @@ async function choose(review:SingleCloudReview):Promise<CloudDecision> {
       dialog.showModal();
     });
     return limit === undefined ? {...basis,kind:"cancelCloud"} : {...basis,kind:"confirmCloud",consent:true,
-      ...(review.paid ? {paidLimitMicrosUsd:limit} : {})};
+      ...(review.paid ? {paidLimitMicrosUsd:limit} : {}),
+      ...(review.separateReview ? {preserveReviewStamp:review.separateReview.stamp} : {})};
   } finally {
     if (dialog.open) dialog.close();
     root.unmount();

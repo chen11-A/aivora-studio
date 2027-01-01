@@ -115,7 +115,7 @@ export type SingleCloudRequest =
   | { kind: "cloudVoice"; projectId: string; revision: number; shotId: string; beatId: string; subtitle?: { lineId: string; language: string }; voice?: string; style?: string }
   | { kind: "cloudSpeechAlign"; projectId: string; revision: number; lineId: string; language: string; audioClipId: string; diarization?: boolean };
 export type CloudDecision = {projectId:string; revision:number; digest:string} & (
-  | {kind:"confirmCloud"; consent:true; paidLimitMicrosUsd?:number}
+  | {kind:"confirmCloud"; consent:true; paidLimitMicrosUsd?:number; preserveReviewStamp?:string}
   | {kind:"cancelCloud"}
 );
 export interface SingleCloudReview {
@@ -125,6 +125,7 @@ export interface SingleCloudReview {
   remoteProjectId: string; billingScope: string; model: string; modelVersion: string;
   checkedAt: number; expiresAt: number;
   paid: boolean; ceilingMicrosUsd: number; priceSource: string; reason?: string;
+  separateReview?: {oldId:string;visionId:string;heldMicrosUsd:number;stamp:string};
   bodySha256: string; requestText: string; details: string;
   media: {role:string; mimeType:string; sha256:string; byteLength:number}[];
 }

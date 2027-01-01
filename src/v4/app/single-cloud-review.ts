@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { canonicalJson, detached } from "../core/json";
 import { digest } from "../providers/contracts";
+import { activeRevisionCards } from "../film/feedback";
+import { bindRetake, reviewedRetake } from "../providers/reviewed-retake";
 import { quoteMaxCostCeiling, type PreparedRequest, type QuoteParameters, type RuntimeStore, type RuntimeTask } from "../providers";
 import type { CloudDecision, SingleCloudRequest, SingleCloudResponse, SingleCloudReview, Snapshot } from "./contracts";
 
@@ -18,6 +20,7 @@ interface Host {
   readonly instanceKey?: string;
   readonly sessionEpoch?: number;
   readonly currentInstance?: () => string;
+  readonly ownsRequest?: (id:string) => boolean;
 }
 interface Ticket {
   request: SingleCloudRequest;
@@ -81,7 +84,7 @@ function requestSummary(source: SingleCloudRequest, prepared: PreparedRequest, p
 function compileReview(
   host: Host, ticket: Ticket, snapshot: Snapshot, request: PreparedRequest, task: RuntimeTask,
   params: QuoteParameters, seal: string, inputBasis?: string,
-): SingleCloudReview {
+) {
   const {runtimeStore:store} = host;
   const {scope} = request;
   const now = Date.now();
@@ -96,9 +99,23 @@ function compileReview(
   if (!quote && !zero) throw Error("此模型暂无可核实的费用上界，禁止提交。");
   const amount = zero ? 0 : quote!.maxMicrosUsd;
   const usage = store.ledger.scopeUsage(scope.billingScope);
+  const pending = store.ledger.pendingForApproval(scope.billingScope,provider);
+  const draft = ticket.request;
+  const cards = paid && pending.pending===1 && !store.getPolicy().grantOnlyMode && provider==="google" &&
+    draft.kind==="cloudVideo" && draft.reshootMode==="shot-endpoints" && params.referenceImageCount===2
+    ? activeRevisionCards(snapshot,draft.shotId).filter(c=>c.scope==="performance" &&
+      c.evidence?.targetIndex===1 && c.evidence.basis.purpose==="seam") : [];
+  const card = cards.length===1 ? cards[0] : undefined;
+  const summary = requestSummary(ticket.request,request,params);
+  const link = card?.evidence && summary.media.length===2 &&
+    summary.media[0]?.role==="首帧" && summary.media[1]?.role==="尾帧" &&
+    summary.requestText.includes(card.actionInstruction)
+    ? {shotId:card.shotId,evidenceDigest:card.evidence.evidenceDigest,basis:canonicalJson(card.evidence.basis)} : undefined;
+  const separateReview = link && host.ownsRequest ?
+    reviewedRetake(store.ledger.database,pending,request,link,host.ownsRequest) : undefined;
   const reason = paid && store.getPolicy().grantOnlyMode ? "仅赠金已启用，此账户不能保证仅扣赠金。" :
     !paid && !proof ? "缺少独立有效的资金证明，自填等级不能授权发送。" :
-    paid && store.ledger.pendingForApproval(scope.billingScope,provider).held > 0 ? "仍有未核对的预占，请先核对原单。" :
+    paid && pending.held > 0 && !separateReview ? "仍有未核对的预占，请先核对原单。" :
     account.fundingTier === "tier2_isolated_grant" &&
     usage.heldMicrosUsd + usage.settledMicrosUsd + amount > account.grantCeilingMicrosUsd ? "剩余隔离赠金不足。" : undefined;
   const expiresAt = Math.min(ticket.issuedAt+120000, account.checkedAt+1800000, proof?.expiresAt ?? Infinity, quote?.expiresAt ?? Infinity);
@@ -108,11 +125,12 @@ function compileReview(
     requestId:request.id, provider, account:account.label, accountId:scope.accountId, credentialRevision:scope.credentialRevision,
     remoteProjectId:scope.remoteProjectId, billingScope:scope.billingScope, model:scope.model, modelVersion:scope.modelVersion,
     checkedAt:account.checkedAt, expiresAt, paid, ceilingMicrosUsd:amount, priceSource:zero?"独立零实付证明":quote!.priceSource,
-    ...(reason ? {reason}:{}), bodySha256:digest(request.body), ...requestSummary(ticket.request,request,params),
+    ...(reason ? {reason}:{}), ...(separateReview ? {separateReview}:{}),
+    bodySha256:digest(request.body), ...summary,
   };
   const hash = digest(canonicalJson([ticket.request, ticket.attemptId, ticket.issuedAt, host.instanceKey ?? null,
     host.sessionEpoch ?? null, store.ledger.identity(), seal, inputBasis ?? null, task, params, usage, review]));
-  return {...review,digest:hash};
+  return {review:{...review,digest:hash},link};
 }
 
 /** Consume before awaiting any snapshot, file decode, network operation or key lookup. */
@@ -133,7 +151,7 @@ export async function withCloudDecision<T>(
     if (!prior?.digest || prior.digest !== input.digest) throw Error("未核价、批准已失效或已使用，请先核对原单。");
     sessions.delete(owner);
     if (input.consent !== true || input.projectId !== prior.request.projectId || input.revision !== prior.request.revision ||
-        Object.keys(input).some(k => !["kind","digest","consent","projectId","revision","paidLimitMicrosUsd"].includes(k)))
+        Object.keys(input).some(k => !["kind","digest","consent","projectId","revision","paidLimitMicrosUsd","preserveReviewStamp"].includes(k)))
       throw Error("未明确同意本笔请求，或提交范围已变化。");
     if (!prior.expiresAt || Date.now() >= prior.expiresAt || Date.now() < prior.issuedAt)
       throw Error("本次核价已过期。");
@@ -158,10 +176,12 @@ export async function withCloudDecision<T>(
       authorize(request,task,params,seal,basis) {
         current();
         if (approval || request.target.projectId !== ticket.request.projectId) throw Error("禁止重复授权或跨工程提交。");
-        const review = compileReview(host,ticket,project.snapshot,request,task,params,seal,basis);
+        const {review,link} = compileReview(host,ticket,project.snapshot,request,task,params,seal,basis);
         if (input.kind !== "confirmCloud") throw new QuoteReady(review);
         if (review.reason) throw Error(review.reason);
         if (review.digest !== input.digest) throw Error("实际输入、模型、目录、账户或费用已变化，请重新核价。");
+        if (input.preserveReviewStamp!==review.separateReview?.stamp)
+          throw Error("需要单独确认保留原审片预占，未提交视频。");
         if (review.paid && (!Number.isSafeInteger(input.paidLimitMicrosUsd) ||
             input.paidLimitMicrosUsd! < review.ceilingMicrosUsd)) throw Error("缺少有效实付上限或本笔报价超限。");
         const auth = host.runtimeStore.authorizeRequest(request, task, params, {
@@ -169,6 +189,10 @@ export async function withCloudDecision<T>(
         });
         if (auth.approval.maxMicrosUsd !== review.ceilingMicrosUsd || auth.credit.boundMicrosUsd !== review.ceilingMicrosUsd ||
             review.paid !== (auth.credit.funding === "explicit-paid-once")) throw Error("预占金额或费用来源已变化。");
+        if (review.separateReview) {
+          if (!link || !host.ownsRequest) throw Error("无法复核原审片，请重新核价。");
+          bindRetake(auth.credit,{request,link,hold:review.separateReview,owns:host.ownsRequest,expiresAt:review.expiresAt});
+        }
         approval = {task,expiresAt:review.expiresAt,bodySha256:review.bodySha256};
         return auth;
       },

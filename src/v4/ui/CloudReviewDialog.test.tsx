@@ -50,6 +50,18 @@ it("展示实际双帧单号，改动上限后须重勾，过期或仅赠金阻�
     await React.act(async()=>field("consent").click());
     await React.act(async()=>field("confirm").click());
     expect(decide).toHaveBeenCalledWith(110000);
+    await render({...review(),requestId:"order-extra",separateReview:{
+      oldId:"prior",visionId:"vision",heldMicrosUsd:110000,stamp:"verified-by-main"}});
+    expect(host.textContent).toContain("0.110000");
+    expect(host.textContent).toContain("0.210001");
+    await input("0.11");
+    expect(field("consent").disabled).toBe(true);
+    await React.act(async()=>field("preserve").click());
+    await React.act(async()=>field("consent").click());
+    expect(field("confirm").disabled).toBe(false);
+    await input("0.12");
+    expect(field("preserve").checked).toBe(false);
+    expect(field("confirm").disabled).toBe(true);
     await render({...review(),requestId:"order-2",reason:"仅赠金已启用"});
     expect(field("confirm")).toBeNull();
     expect(host.textContent).toContain("仅赠金");
