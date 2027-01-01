@@ -61,6 +61,21 @@ it("keeps an uncertain foreign order held across three independently approved ro
   expect(store.ledger.find(old.id)).toEqual(before);
   expect(store.ledger.scopeUsage("unverified")).toEqual({heldMicrosUsd:500,settledMicrosUsd:0});
 });
+it("preserves the cost of a rejected review pair and only permits a changed revision",()=>{
+  const chain:string[]=[];
+  for(const work of [first,second,third]){
+    const {t,proof}=quote(context(work));
+    store.ledger.reserve(t.request,proof);
+    store.ledger.finish(t.request.id,"candidate","response"+work.round,digest("validated"));
+    chain.push(t.request.id);
+  }
+  const ctx={...context(second),retired:(id:string)=>chain.slice(1).includes(id)};
+  expect(()=>quote(ctx)).toThrow("相同请求");
+  const {t,proof}=quote(ctx,prepare(second,"new","different confirmed revision"));
+  store.ledger.reserve(t.request,proof);
+  assertIndependentSubmission(store.ledger.database,t);
+  expect(store.ledger.scopeUsage("unverified").heldMicrosUsd).toBe(400);
+});
 it("requires a claimed video for a different shot and never authorizes a repeated target",()=>{
   const {proof,t}=quote(context(movie));
   const r=t.request;

@@ -42,10 +42,7 @@ beforeAll(async () => {
     episodes: [{ id: "e1", title: "第一集" }] }).close();
   createProject(outside, { title: "OUTSIDE_PRIVATE_DATA", projectId: "other", timeline }).close();
   const outDir = join(folder, "bundle");
-  await build({ configFile: false, logLevel: "silent", ssr: { noExternal: ["zod"] }, build: {
-    ssr: resolve("src/v4/mcp/cli.ts"), target: "node22", outDir,
-    rollupOptions: { external: ["node:sqlite"], output: { format: "cjs", entryFileNames: "entry.cjs" } },
-  } });
+  await build({ configFile: resolve("src/v4/mcp/vite.config.ts"), logLevel: "silent", build: { outDir } });
   entry = join(outDir, "entry.cjs");
 }, 30000);
 afterAll(async () => { if (folder) await rm(folder, { recursive: true, force: true }); });
@@ -389,6 +386,7 @@ describe("actual local MCP child transport", () => {
     const attempt = spawnSync(process.execPath, [entry, "--project", outside, "--project-id", projectId], { encoding: "utf8", input: "", timeout: 10000 });
     expect(attempt.status).toBe(1);
     expect(attempt.stdout).toBe("");
+    expect(attempt.stderr).toContain("AIVORA MCP:");
     expect(attempt.stderr).not.toContain("OUTSIDE_PRIVATE_DATA");
   });
 });

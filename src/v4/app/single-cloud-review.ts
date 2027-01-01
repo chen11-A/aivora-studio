@@ -121,6 +121,15 @@ function compileReview(
   if(draft.kind==="cloudWriter" && (!work || !host.ownsRequest)) throw Error("编剧单缺少可核对的来源或任务绑定。");
   const ctx:WorkContext|undefined = paid && work && host.ownsRequest && !separateReview && !store.getPolicy().grantOnlyMode
     ? {work,owns:host.ownsRequest,grantOnly:()=>store.getPolicy().grantOnlyMode,
+       retired:(id,response,round,hash)=>{
+         const chain=snapshot.film.writers?.entries??[];
+         const at=chain.findIndex(e=>e.requestId===id&&e.responseId===response&&e.bodyDigest===hash&&e.result.round===round);
+         if(at<1)return false;
+         const review=chain[round===2?at+1:at], prior=chain[round===2?at:at-1];
+         return !!review&&!!prior&&review.projectBasis===prior.projectBasis&&review.sourceId===snapshot.film.scriptRevision&&
+           prior.result.round===2&&review.parentId===prior.requestId&&"pass" in review.result&&!review.result.pass&&
+           review.result.blockers.length>0;
+       },
        written:(id,response,round)=>snapshot.film.writers?.entries.some(e=>
          e.requestId===id && e.responseId===response && !("invalid" in e.result) && e.result.round===round)===true} : undefined;
   const hold=ctx ? inspectIndependent(store.ledger.database,request,ctx) : undefined;

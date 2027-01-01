@@ -7,6 +7,9 @@ export type WorkContext = {
   work:Work;
   owns:(id:string)=>boolean;
   written:(id:string,response:string,round:number)=>boolean;
+  // Only superseded second drafts and their linked, rejected reviews can
+  // repeat a round number. They remain part of the full approved amount.
+  retired?:(id:string,response:string,round:number,bodyHash:string)=>boolean;
   grantOnly:()=>boolean;
 };
 type Hold={stamp:string;heldMicrosUsd:number;count:number};
@@ -70,9 +73,10 @@ export function inspectIndependent(db:DatabaseSync,request:PreparedRequest,ctx:W
     const prior=r.work_json?JSON.parse(String(r.work_json)):undefined;
     if(r.task==="director" && prior?.kind==="writer"){
       const round=prior.round;
-      if(![1,2,3].includes(round)||rounds.has(round)||target.targetId!=="writer:"+round||
-        r.paid_provider!=="openai"||!sha.test(String(r.validated_payload_sha256))||!ctx.written(old,r.response_id,round)||
-        (work.kind==="writer"&&round>=work.round))reject();
+      if(![1,2,3].includes(round)||target.targetId!=="writer:"+round||
+        r.paid_provider!=="openai"||!sha.test(String(r.validated_payload_sha256))||!ctx.written(old,r.response_id,round))reject();
+      if (round!==1 && typeof hash==="string" && ctx.retired?.(old,r.response_id,round,hash)) continue;
+      if (rounds.has(round)||(work.kind==="writer"&&round>=work.round))reject();
       rounds.add(round);
     }else if(r.task==="video"&&work.kind==="video"&&prior?.kind==="video"){
       if(r.interaction_id!==r.response_id||!sha.test(String(r.media_sha256))||!prior.shotId||prior.shotId===work.shotId||video?.projectId!==project||

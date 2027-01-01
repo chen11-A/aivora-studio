@@ -49,7 +49,7 @@ it("actual stdio recovery on a synthetic local accepted task, separate exact aut
  const root=await mkdtemp(join(tmpdir(),"aivora-mcp-recovery-")),path=join(root,"project"),profile=join(root,"profile");
  await mkdir(profile);
  const entry=join(root,"bundle","entry.cjs");
- await build({configFile:false,logLevel:"silent",ssr:{noExternal:["zod"]},build:{ssr:resolve("src/v4/mcp/cli.ts"),target:"node22",outDir:join(root,"bundle"),rollupOptions:{external:["node:sqlite"],output:{format:"cjs",entryFileNames:"entry.cjs"}}}});
+ await build({configFile:resolve("src/v4/mcp/vite.config.ts"),logLevel:"silent",build:{outDir:join(root,"bundle")}});
  const ledgerPath=join(profile,"comfy-jobs.v1.sqlite"),ledger=new ComfyLedger(ledgerPath);
  const blank:TimelineDocument={version:1,width:64,height:64,frameRate:{num:30,den:1},audioMode:"tracks",tracks:[]};
  const repo=createProject(path,{title:"MCP recovery",projectId:pid,scriptText:"走。停。",timeline:blank,episodes:[{id:"e",title:"集"}]});

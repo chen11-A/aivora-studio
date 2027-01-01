@@ -29,6 +29,8 @@ it("自动试剪只预览，改剪点需重新生成，确认一次提交整段"
       durationTick:q.roomCut.choices[0]!.offsetFrames===undefined ? 600000 : 480000};
   });
   const saved=Object.getOwnPropertyDescriptor(window,"aivoraV4");
+  vi.stubGlobal("React",React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
   Object.defineProperty(window,"aivoraV4",{configurable:true,value:{request}});
   const edit=vi.fn<(command:RevisionEdit,description:string)=>void>();
   const node=document.createElement("div");
@@ -69,5 +71,6 @@ it("自动试剪只预览，改剪点需重新生成，确认一次提交整段"
     node.remove();
     if (saved) Object.defineProperty(window,"aivoraV4",saved);
     else Reflect.deleteProperty(window,"aivoraV4");
+    vi.unstubAllGlobals();
   }
 });
