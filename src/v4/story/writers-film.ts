@@ -5,6 +5,8 @@ import {
 } from "../film";
 import { frameToTick, secondsToTicks, ticksPerFrame, ticksToSeconds, type FrameRate } from "../timeline";
 import type { WriterDraft, WriterShot } from "./writers-room";
+import { checkCues, propCues, timingProblems, writerDirection } from "./shot-cues";
+import { structuredProps } from "./writer-props";
 
 interface FilmOptions {
   scriptRevision: string;
@@ -12,9 +14,11 @@ interface FilmOptions {
   frameRate: FrameRate;
   id: () => string;
   targetSeconds: number;
+  /** Prior immutable project evidence, only used for exact receipt reconstruction. */
+  archive?: FilmOutline;
 }
 
-// A simultaneous action and spoken line form one cue. The original novel and
+// One action and line share a shot, not necessarily the same instant. The original novel and
 // its literal quotes are archived separately from these newly adapted lines.
 function scriptLine(shot: WriterShot) {
   if (!shot.line) return shot.action;
@@ -35,23 +39,15 @@ function plannedBeat(shot: WriterShot, id: string, sceneId: string, sourceStart:
 
 export function writerTimingProblems(draft: WriterDraft) {
   return draft.shots.flatMap((shot, index) => {
-    const seconds = Math.ceil(estimateBeatSeconds(plannedBeat(shot, "cue", "scene", 0)));
+    const duration = estimateBeatSeconds(plannedBeat(shot, "cue", "scene", 0));
+    if (shot.timing && shot.line && shot.timing.speech !== "unknown")
+      return timingProblems(shot,Math.ceil(duration*1000)).map(m => "第 " + (index+1) + " 镜，" + m);
+    if (shot.timing && shot.line && duration > shot.seconds)
+      return ["第 " + (index+1) + " 镜开口未定，即使从镜头开始就说，按围读估计也需 " +
+        Math.ceil(duration*1000) + " 毫秒，超过本镜时长。"];
+    const seconds = Math.ceil(duration);
     return seconds > 8 ? [`第 ${index + 1} 镜的对白约需 ${seconds} 秒，请拆句分镜。`] : [];
   });
-}
-
-function direction(shot: WriterShot) {
-  const main = shot.props[0];
-  // eventPrompt also reaches the video compiler when the camera has a
-  // rehearsal override. Keep dialogue performance and prop states here.
-  return [
-    "起幅 " + shot.start,
-    main && shot.holderIn ? main + "起初在" + shot.holderIn : "",
-    shot.line ? "说话时" + shot.action : "",
-    "落幅 " + shot.end,
-    main && shot.holderOut ? main + "最后在" + shot.holderOut : "",
-    shot.reveal,
-  ].filter(Boolean).map(part => part.trim().replace(/[。，；]+$/u, "")).join("。");
 }
 
 const lens = { wide: "全景", medium: "中景", close: "近景", insert: "特写" };
@@ -84,6 +80,8 @@ export function writerFilm(draft: WriterDraft, options: FilmOptions) {
     return entity.id;
   };
   let offset = 0;
+  for (const shot of draft.shots) checkCues(shot);
+  const structured = structuredProps(draft);
   for (const [index, shot] of draft.shots.entries()) {
     const locationId = identity("location", shot.location);
     const previous = draft.shots[index - 1];
@@ -91,15 +89,18 @@ export function writerFilm(draft: WriterDraft, options: FilmOptions) {
     if (mode === "cross-scene") outline.scenes.push({ id: id(), episodeId, locationId, title: shot.location });
     const sceneId = outline.scenes.at(-1)!.id;
     const characterIds = shot.cast.map(name => identity("character", name));
-    const props = shot.props.map(name => identity("prop", name));
+    const props = propCues(shot).map(cue => identity("prop", cue.key));
     const speakerId = shot.speaker ? identity("character", shot.speaker) : undefined;
+    const archived = options.archive?.scriptRevision === scriptRevision &&
+      options.archive.beats[index]?.reveal?.show === writerDirection(shot,true);
     const beat: FilmBeat = {
       ...plannedBeat(shot, id(), sceneId, offset),
       characterIds, props,
       ...(speakerId ? { speakerId } : {
         mustShowAction: shot.action, actionSource: "derived" as const, actionForText: shot.action,
       }),
-      reveal: { show: direction(shot), ...(shot.withhold ? { withhold: shot.withhold } : {}) },
+      ...structured(shot, props, characterIds),
+      reveal: { show: writerDirection(shot,archived), ...(shot.withhold ? { withhold: shot.withhold } : {}) },
     };
     outline.beats.push(beat);
     offset = beat.sourceEnd + 1;
@@ -118,6 +119,7 @@ export function writerFilm(draft: WriterDraft, options: FilmOptions) {
     });
   }
   validateFilmOutline(outline, script);
+  if (draft.shots.some(s => s.timing)) warnings.push(...writerTimingProblems(draft));
   validateDirectorProposal(outline, proposal);
   validatePlannedSceneLocations(outline, proposal);
   const animatic = compileAnimatic(outline, proposal, frameRate, { targetSeconds, maximumShotSeconds: 8 });

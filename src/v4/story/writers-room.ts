@@ -2,6 +2,7 @@ import { z } from "zod/v4";
 import { canonicalJson } from "../core/json";
 import type { JobInput } from "../providers/contracts";
 import { writerTimingProblems } from "./writers-film";
+import { checkCues, cueTiming, propCue, carryProblems, propCues } from "./shot-cues";
 
 export { writerFilm, writerScript } from "./writers-film";
 export type WriterRound = 1 | 2 | 3;
@@ -20,22 +21,24 @@ const text = z.string();
 const phase = z.number();
 const duration = z.number();
 const names = z.array(text);
-const shotSchema = z.strictObject({
+const legacyShot = z.strictObject({
   title: text, location: text, cast: names, props: names,
   action: text, speaker: text, line: text, camera: text, start: text, end: text,
   reveal: text, withhold: text, seconds: duration, sourceQuote: text,
   framing: z.enum(["wide", "medium", "close", "insert"]),
   focus: text, holderIn: text, holderOut: text,
 });
+const shotSchema = legacyShot.extend({ timing: cueTiming, propCues: z.array(propCue) });
+const storedShot = shotSchema.partial({ timing: true, propCues: true });
 const lookSchema = z.strictObject({ name: text, look: text });
 const draftSchema = z.strictObject({
   round: phase, analysis: names, shots: z.array(shotSchema), art: z.array(lookSchema),
 });
 // Project drafts from before the look sheet remain readable. New remote jobs
 // always require art, including an explicit empty array when there are no cues.
-const storedDraft = draftSchema.partial({ art: true });
+const storedDraft = draftSchema.extend({ shots: z.array(storedShot) }).partial({ art: true });
 const reviewSchema = z.strictObject({ round: phase, analysis: names, pass: z.boolean(), blockers: names });
-export type WriterShot = z.infer<typeof shotSchema>;
+export type WriterShot = z.infer<typeof storedShot>;
 export type WriterDraft = Omit<z.infer<typeof storedDraft>, "round"> & { round: 1 | 2 };
 type ArtLook = z.infer<typeof lookSchema>;
 export type WriterReview = Omit<z.infer<typeof reviewSchema>, "round"> & { round: 3 };
@@ -52,6 +55,9 @@ const craft = [
   "同地点同人同物始终同名。location 是固定场景名。cast 列本镜人物中文短名，无空格、括号或身份补注，首次同框按画面左至右排列，后续保留站位，包含实际说话人。props 列所有此刻可见的具体道具，首项为主道具。仅被谈论或封在包中的物品不入画。",
   "art 是全稿定妆表。每项 name 逐字匹配镜头中已有的 location、cast 或 props 名称，每名仅一项。look 只描述这一项跨镜保持的可见外观，约 25 字。场景写时代、布局、光源和色温，人物只写稳定特征。剧情中会改变的发长、服装、伤痕不要写入全局定妆，请按阶段逐镜写在 start 与 end，变化过程在 action 说明。若旧稿全局造型与某镜矛盾，务必在二稿 art 覆写，不能仅省略。物件写形状、材质、颜色。不能写剧情、其他角色、持有什么或包内隐藏物。缺依据可不填该项。",
   "holderIn、holderOut 分别指主道具在本镜开始、结束时的承载者，只能填 cast 中的名字、桌面或空字符串。无主道具时两项都为空字符串。只有确有桌面才用桌面。主道具易手要把接触、接住、放手拍清。",
+  "propCues 与 props 逐项对应，name 为本镜名字，key 用同一件实物始终不变的中性短名。包装与内容物分为两件，内容物首次可见前不列、不写进包装名称。每件都填起落 holderIn/Out 和人物自身手别 handIn/Out，不明留空。首件持有者与主道具字段一致。stateIn/Out 只写可见状态的短标签，如系绳、已打开，不明留空。后一镜相同状态逐字沿用，换手须交代过程。",
+  "timing.nodes 为 1 至 6 个按顺序发生的具体可见动作，action 短语不得复述台词，endMs 是该节点完成的镜内整数毫秒，严格递增且不超过镜长。拆出接触、首次揭示、反应等关键节点，别把全镜动作都写成边说边做。",
+  "timing.speechMs 为开口的镜内整数毫秒。node 是关联动作序号，从 1 起。speech 为 before 表示在该节点开始前说完，during 为节点内开口，after 为节点完成后才开口。首节点从 0 开始。看见才回应时必须 after，留足对白时间。无对白用 none、0、-1，确实未定用 unknown、0、-1，后两数依次为 node 和 speechMs。",
   "首镜交代空间和桌面等支撑物。framing 选 wide 全景、medium 中景、close 近景或 insert 插入特写。focus 是一个 cast 或 props 内的名字，无人无物可用地点名。camera 以短语写明机位、朝向和运动。用角色自身左右手，反打不换手，读物下沿朝阅读者。",
   "start、end 写镜头起止时可见的人物站位、视线和持物状态。相邻镜头有一致的物理状态。action 写一项能看见的主动作，无对白和分镜指令。避免拿起后再拿一次。reveal 写观众此刻必须看懂的事，withhold 写不可提前出现的画面限制，避免写出答案，无则空字符串。",
   "每镜至多一句口语中文。speaker 须为 cast 内的原名，line 只写台词，不要外层引号、姓名前缀、冒号或舞台动作。无对白时二者都为空字符串。系统会自动组合对白。action 不复述或转述台词，不写引号、冒号或角色发言格式。造型变化仍用同一角色名，不得因此更换说话人、挪用他人的台词。各文字字段保持单行。",
@@ -60,6 +66,7 @@ const craft = [
 
 const review = [
   "独立审读中文拍摄稿与原文。只返回 analysis、pass、blockers 和 round。不要改写第三稿。",
+  "逐镜复核 timing 的动作节点与开口时间。看见才回应的对白不能早于关键揭示，反应之后还要留出说完的时长。按 propCues 的 key 分别追踪包装、内容物与其他道具，不能靠换名掩盖重复取物、未交代的换手、忽然拆封或消失。时序未定不等于动作与对白同时发生。",
   "先当首次观看的观众。分析时写「第几镜、action 中可见的行为或 line 中听到的原话、能推出什么」。只承认具体可拍的动作及台词，心理描述、目的、reveal、小说和导演意图都不能补证。道具表、定妆、入出态、机位和排练仅用于检查画面能否成立、有无穿帮或泄露。",
   "独立从 source 找出这段戏的关键行动、代价、反应与反转。逐人检查从何时有理由知情，观众在转折前后各获得哪条新证据。人物做出选择的理由、付出的代价或结尾依赖的因果若拍摄稿根本没有交代，列为阻断。不可从读过的小说替观众补全。",
   "判定缺少证据前，按 spoken 从头到片尾核对镜号、speaker 和 line 原话。本人明确陈述其已做的选择、付出或交易，原著支持且片中无相反证据，即可交代场外事实，无须补拍交易现场。按说出口的镜号记为观众得知时点，不能倒推先前角色已经知情。只表意愿、含混暗示或被否定的说法不足以证明事情已发生。",
@@ -122,6 +129,7 @@ function readShot(shot: WriterShot, source: string): WriterShot {
   if (!Number.isInteger(shot.seconds) || shot.seconds < 3 || shot.seconds > 8)
     throw Error("请按 3 到 8 整秒规划一个镜头。");
   if (shot.reveal && shot.reveal.trim() === shot.withhold.trim()) throw Error("同一信息不得同时展示和保密。");
+  checkCues(shot);
   return { ...shot, sourceQuote: sourceAnchor(source, shot.sourceQuote.trim()) };
 }
 
@@ -154,6 +162,16 @@ function checkedArt(shots: WriterShot[], art: ArtLook[]) {
   return looks;
 }
 
+function propKeys(shots: WriterShot[]) {
+  const keys = new Map<string,string>();
+  for (const shot of shots) {
+    for (const {name,key} of propCues(shot)) {
+      keys.set(name, keys.has(name) && keys.get(name) !== key ? "" : key);
+    }
+  }
+  return keys;
+}
+
 /** Zero-based shot number. Never send the whole cast or the hidden prop list. */
 export function writerArt(draft: WriterDraft, index: number): string {
   const shot = draft.shots[index];
@@ -161,14 +179,19 @@ export function writerArt(draft: WriterDraft, index: number): string {
   const visible = new Set([shot.location, ...shot.cast, ...shot.props]);
   const hidden = [...artCatalog(draft.shots).keys()].filter(name => !visible.has(name));
   const looks = checkedArt(draft.shots, draft.art);
+  // Only an explicit, consistent key can bind two different visible names.
+  const keys = propKeys(draft.shots);
   return [...visible].flatMap(name => {
-    const look = looks.get(name);
+    const identity = keys.get(name);
+    const aliases = identity ? [...looks].filter(([n]) => keys.get(n) === identity).map(([,look]) => look) : [];
+    if (new Set(aliases).size > 1) return [];
+    const look = looks.get(name) ?? aliases[0];
     if (!look || hidden.some(other => look.includes(other))) return [];
     return [name + "（" + look + "）"];
   }).join("，");
 }
 
-function readDraft(round: 1 | 2, source: string, value: unknown, inherited?: ArtLook[]): WriterDraft {
+function readDraft(round: 1 | 2, source: string, value: unknown, previous?: WriterDraft): WriterDraft {
   const data = storedDraft.parse(value);
   if (data.round !== round || !data.shots.length || data.shots.length > 48) throw Error("稿件轮次错误或镜数不在 1–48 内。");
   noteList(data.analysis, "改编分析", true);
@@ -177,26 +200,16 @@ function readDraft(round: 1 | 2, source: string, value: unknown, inherited?: Art
     catch (cause) { throw Error(`第 ${index + 1} 镜无法确认。${cause instanceof Error ? cause.message : "请复核。"}`); }
   });
   const draft: WriterDraft = { round, shots, analysis: data.analysis };
-  if (data.art || inherited) {
+  if (data.art || previous?.art) {
     const looks = checkedArt(shots, data.art ?? []);
     // The director can explicitly revise an existing look, or omit a
     // repeated note. Only surviving, exactly named identities may inherit.
-    for (const [name, look] of checkedArt(shots, inherited ?? []))
-      if (!looks.has(name)) looks.set(name, look);
+    const priorKeys = propKeys(previous?.shots ?? []), currentKeys = propKeys(shots);
+    for (const [name, look] of checkedArt(shots, previous?.art ?? []))
+      if (!looks.has(name) && priorKeys.get(name) === currentKeys.get(name)) looks.set(name, look);
     draft.art = [...looks].map(([name, look]) => ({ name, look }));
   }
   return draft;
-}
-
-function carryProblems(draft: WriterDraft): string[] {
-  const problems: string[] = [];
-  for (const [i, shot] of draft.shots.entries()) {
-    const last = draft.shots[i - 1];
-    if (last && last.location === shot.location && last.props[0] === shot.props[0] &&
-        last.holderOut && shot.holderIn && last.holderOut !== shot.holderIn)
-      problems.push(`第 ${i}→${i + 1} 镜，${shot.props[0]}从${last.holderOut}直接转到${shot.holderIn}，需交代取放或易手。`);
-  }
-  return problems;
 }
 
 /** A quotation can motivate several shots and a flashback can be intentional.
@@ -241,8 +254,9 @@ function basis(round: WriterRound, input: WriterInput) {
 function screenDraft(draft: WriterDraft) {
   return {
     shots: draft.shots.map(({ location, cast, props, action, speaker, line, camera, start, end,
-      seconds, framing, focus, holderIn, holderOut }) => ({
+      seconds, framing, focus, holderIn, holderOut, timing, propCues }) => ({
       location, cast, props, action, speaker, line, camera, start, end, seconds, framing, focus, holderIn, holderOut,
+      ...(timing && { timing }), ...(propCues && { propCues }),
     })),
     art: draft.art ?? [],
   };
@@ -303,7 +317,7 @@ export function decodeWriter(round: 3, input: WriterInput, value: unknown): Writ
 export function decodeWriter(round: WriterRound, input: WriterInput, value: unknown): WriterDraft | WriterReview;
 export function decodeWriter(round: WriterRound, input: WriterInput, value: unknown): WriterDraft | WriterReview {
   const previous = basis(round, input);
-  if (round !== 3) return readDraft(round, input.source, value, previous?.art);
+  if (round !== 3) return readDraft(round, input.source, value, previous);
   const data = reviewSchema.parse(value);
   noteList(data.analysis, "终审意见", true);
   noteList(data.blockers, "阻断问题", false);

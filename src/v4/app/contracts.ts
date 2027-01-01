@@ -138,6 +138,7 @@ export type SingleCloudResponse = {kind:"cloudReview";review:SingleCloudReview};
 export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | GroupCutRequest | ReleaseGroupCuts | SpeechAuditionRequest | ReleaseSpeechAudition | ProviderSettingsRequest | ExtraDesktopRequest | MediaSettingsRequest | ComfyDesktopRequest
   | import("./order-contract").OrderRequest
   | import("./letter-motion").LetterRequest
+  | import("./fine-contract").FineRequest
   | import("./render-contract").RenderRequest
   | SingleCloudRequest | CloudDecision
   | {kind:"autoWriter";projectId:string;revision:number;brief:string;targetSeconds:number}
@@ -171,6 +172,7 @@ export type AnimaticReceipt = Pick<AnimaticResult, "basisDigest" | "shots" | "au
 export type DesktopResponse = (GroupSemanticResult&{url:string}) | (GroupCutResult&{url?:string}) | ExtraDesktopResponse | ComfyWorkerData | (SpeechAuditionResult&{url:string})
   | import("./order-contract").OrderResponse
   | import("./letter-motion").LetterResponse
+  | import("./fine-contract").FineAnswer
   | import("./render-contract").RenderAnswer
   | SingleCloudResponse
   | VisionResponse

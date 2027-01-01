@@ -14,6 +14,7 @@ import { Editor, type ReorderFocus } from "./Editor";
 import { ProviderSettings } from "./ProviderSettings";
 import { acceptsFrame, acceptsRender } from "./render-identity";
 import { ShotCanvasView } from "./ShotCanvasView";
+import { FinePanel } from "./FinePanel";
 import { RoomCutPanel } from "./RoomCutPanel";
 import { ShotGroupPanel } from "./ShotGroupPanel";
 import { BatchPanel, TakePanel } from "./TakePanel";
@@ -424,6 +425,7 @@ export function App() {
             )}
             </>}
             {/* Only this scoped review/draft owner survives view-only navigation; all other stages unmount. */}
+            {stage === 2 && <FinePanel key={JSON.stringify([project?.instanceKey,snapshot.revision,activeEpisodeId])} snapshot={snapshot} busy={!!activity||!!rendering} act={act} />}
             {stage === 2 && <RoomCutPanel key={JSON.stringify([project?.instanceKey,snapshot.project.id,snapshot.revision,activeEpisodeId])} snapshot={snapshot} busy={!!activity||!!rendering} edit={edit} />}
             <ShotGroupPanel key={JSON.stringify([project?.directory, snapshot.project.id, snapshot.revision, activeEpisodeId, groupSession])} snapshot={snapshot} busy={!!activity} active={stage === 2} edit={edit} />
             {stage === 2 && <>

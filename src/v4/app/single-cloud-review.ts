@@ -1,3 +1,4 @@
+import { cutWritten } from "./fine-archive";
 import { inspectIndependent, bindIndependent, assertIndependentSubmission, openOrders, type WorkContext } from "../providers/independent-work";
 import { randomUUID } from "node:crypto";
 import { canonicalJson, detached } from "../core/json";
@@ -46,7 +47,7 @@ class QuoteReady extends Error {
 
 // Adoption changes scriptRevision to draft-<requestId>. Recover the source chain
 // only for a shot of that adopted plan. Its superseded pairs still cost money.
-function adoptedRejections(snapshot: Snapshot, shotId: string, store: RuntimeStore) {
+export function adoptedRejections(snapshot: Snapshot, shotId: string, store: RuntimeStore) {
   const { film } = snapshot;
   const staging = film.writers?.staging;
   const reject = () => {
@@ -182,7 +183,7 @@ function compileReview(
   const adopted = paid && work?.kind==="video" && !separateReview && !store.getPolicy().grantOnlyMode &&
     snapshot.film.scriptRevision.startsWith("draft-") ? adoptedRejections(snapshot,work.shotId,store) : undefined;
   const ctx:WorkContext|undefined = paid && work && host.ownsRequest && !separateReview && !store.getPolicy().grantOnlyMode
-    ? {work,owns:host.ownsRequest,grantOnly:()=>store.getPolicy().grantOnlyMode,
+    ? {work,owns:host.ownsRequest,cutWritten:cutWritten(store,snapshot.project.id,host.ownsRequest),grantOnly:()=>store.getPolicy().grantOnlyMode,
        retired:(id,response,round,hash)=>{
          const chain=snapshot.film.writers?.entries??[];
          const at=chain.findIndex(e=>e.requestId===id&&e.responseId===response&&e.bodyDigest===hash&&e.result.round===round);

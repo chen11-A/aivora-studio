@@ -10,12 +10,13 @@ afterEach(()=>store.close());
 
 function prepare(work:Work,projectId="new",body=JSON.stringify(work)){
   const video=work.kind==="video";
-  const attemptId=randomUUID();
+  const attemptId=work.kind==="cut"?"director-cut-v1":randomUUID();
   const raw:Omit<PreparedRequest,"id">={
     scope:{provider:video?"google":"openai",accountId:"account",credentialRevision:"1",billingScope:"unverified",
       remoteProjectId:"remote",model:"test",modelVersion:"test",apiVersion:video?"v1beta":"v1"},
-    task:video?"video":"director",body,attemptId,
-    target:{projectId,targetId:work.kind==="video"?work.shotId+":"+attemptId:"writer:"+work.round,revision:"1"},
+    task:video?"video":work.kind==="cut"?"vision":"director",body,attemptId,
+    target:{projectId,targetId:work.kind==="video"?work.shotId+":"+attemptId:
+      work.kind==="cut"?"cut:"+work.basis:"writer:"+work.round,revision:work.kind==="cut"?work.basis:"1"},
   };
   return {...raw,id:requestId(raw)};
 }
@@ -126,4 +127,110 @@ it("rejects expired one-shot tickets without spending or releasing prior holds",
   t.expiresAt=Date.now()-1;
   expect(()=>store.ledger.reserve(t.request,proof)).toThrow();
   expect(store.ledger.scopeUsage("unverified").heldMicrosUsd).toBe(100);
+});
+
+const cut={kind:"cut",basis:digest("pair")} as const;
+const pair=[{shotId:"six",sha256:digest("six")},{shotId:"seven",sha256:digest("seven")}];
+function proposedCut(count=12){
+  return prepare(cut,"new",JSON.stringify({model:"test",store:false,input:[{role:"user",content:[
+    {type:"input_text",text:"cut"},...Array.from({length:count},(_,i)=>({
+      type:"input_image",detail:"high",image_url:"data:image/jpeg;base64,/9j/"+i,
+    }))]}]}));
+}
+function claimed(r:PreparedRequest,responseId:string,targetId:string,mediaSha256?:string){
+  const receipt=store.stageCompletedReceipt({requestId:r.id,responseId,projectId:"new",task:r.task==="video"?"video":
+    r.task==="vision"?"vision":"director",targetId,basis:{},payload:{},...(mediaSha256?{mediaSha256}:{})});
+  store.markReceiptClaimed(receipt.receiptId);
+}
+function cutFixture(){
+  const db=store.ledger.database,foreign=new Set<string>(),retired=new Set<string>();
+  const ctx=(work:Work):WorkContext=>({work,owns:id=>!foreign.has(id),written:()=>true,
+    retired:id=>retired.has(id),grantOnly:()=>false,cutSources:pair});
+  // Simulate old, pre-body-index observation records. No project contents are read.
+  for(let i=0;i<4;i++){
+    const {id,...raw}=prepare(cut,"other","legacy"+i);
+    const data={...raw,attemptId:id,target:{projectId:"other",targetId:digest("old"+i),revision:digest("rev"+i)}};
+    const r={...data,id:requestId(data)};
+    const payment=credit(r);
+    db.prepare("INSERT INTO provider_dispatch(request_id,billing_scope,account_id,model,model_version,target_revision,proof_id,bound_micros_usd,state,funding_kind,paid_provider) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+      .run(r.id,"unverified","account","test","test",data.target.revision,payment.proofId,100,"uncertain",payment.funding,"openai");
+    db.prepare("INSERT INTO provider_order_origin VALUES(?,?,?,?,?,?)")
+      .run(r.id,"other","vision",Date.now(),JSON.stringify(data.scope),JSON.stringify(data.target));
+    foreign.add(r.id);
+  }
+  const drafts:string[]=[];
+  for(const round of [1,2,3,2,3,2,3] as const){
+    const work:Work={kind:"writer",round};
+    const r=prepare(work,"new","writer"+drafts.length);
+    const {proof}=quote(ctx(work),r);
+    store.ledger.reserve(r,proof);
+    store.ledger.finish(r.id,"candidate","reply"+drafts.length,digest(r.body));
+    claimed(r,"reply"+drafts.length,r.target.targetId);
+    drafts.push(r.id);
+    if(round===3&&drafts.length<7)drafts.slice(-2).forEach(id=>retired.add(id));
+  }
+  for(const {shotId,sha256} of pair){
+    const work:Work={kind:"video",shotId};
+    const {proof,t}=quote(ctx(work)),r=t.request;
+    store.ledger.reserve(r,proof);
+    db.prepare("INSERT INTO provider_video_context VALUES (?,?)").run(r.id,JSON.stringify({
+      projectId:"new",jobId:r.attemptId,basis:{shotId},requestHash:digest(r.body),
+    }));
+    store.ledger.recordVideo(r.id,shotId,"completed");
+    claimed(r,shotId,shotId,sha256);
+  }
+  return ctx;
+}
+it("retains thirteen holds, checks all prior receipts and permits one cut per basis",()=>{
+  const ctx=cutFixture(),r=proposedCut();
+  const {t,proof}=quote(ctx(cut),r);
+  expect(t.hold).toMatchObject({count:13,heldMicrosUsd:1300});
+  store.ledger.reserve(r,proof);
+  assertIndependentSubmission(store.ledger.database,t);
+  expect(()=>quote(ctx(cut),r)).toThrow();
+  const next=ctx({kind:"video",shotId:"eight"});
+  expect(()=>quote(next)).toThrow();
+  store.ledger.finish(r.id,"candidate","cut-response",digest("raw"));
+  expect(()=>quote(next)).toThrow();
+  claimed(r,"cut-response",r.target.targetId);
+  expect(()=>quote(next)).toThrow();
+  next.cutWritten=(id,response,basis,hash)=>id===r.id&&response==="cut-response"&&basis===cut.basis&&hash===digest("raw");
+  expect(quote(next).t.hold.count).toBe(14);
+  expect(()=>quote({...next,work:{kind:"video",shotId:"six"}},prepare({kind:"video",shotId:"six"},"new","changed"))).toThrow();
+  expect(store.ledger.displayUsage().heldMicrosUsd).toBe(1400);
+  const eighth=quote(next),video=eighth.t.request;
+  store.ledger.reserve(video,eighth.proof);
+  store.ledger.database.prepare("INSERT INTO provider_video_context VALUES (?,?)").run(video.id,JSON.stringify({
+    projectId:"new",jobId:video.attemptId,basis:{shotId:"eight"},requestHash:digest(video.body),
+  }));
+  store.ledger.recordVideo(video.id,"eight","completed");
+  claimed(video,"eight","eight",digest("eight"));
+  const work={kind:"cut",basis:digest("seven-eight")} as const;
+  const secondPair={...ctx(work),cutWritten:next.cutWritten,cutSources:[pair[1]!,{shotId:"eight",sha256:digest("eight")}]};
+  const newBody=r.body.replace('"text":"cut"','"text":"seven-eight"');
+  const another=prepare(work,"new",newBody);
+  expect(()=>quote(secondPair,prepare(work,"new",r.body))).toThrow("相同请求");
+  expect(()=>quote({...secondPair,work:cut},prepare(cut,"new",newBody))).toThrow();
+  expect(()=>quote({...secondPair,cutWritten:()=>false},another)).toThrow();
+  const later=quote(secondPair,another);
+  expect(later.t.hold.count).toBe(15);
+  store.ledger.reserve(another,later.proof);
+  assertIndependentSubmission(store.ledger.database,later.t);
+  store.ledger.database.prepare("UPDATE unclaimed_receipts SET claimed_at=NULL WHERE target_id='six'").run();
+  expect(()=>assertIndependentSubmission(store.ledger.database,later.t)).toThrow();
+});
+it("rejects wrong media, missing claims, changed round, new grant restriction and expired approval",()=>{
+  const ctx=cutFixture()(cut),r=proposedCut();
+  expect(()=>quote(ctx,proposedCut(11))).toThrow();
+  expect(()=>quote({...ctx,grantOnly:()=>true},r)).toThrow();
+  expect(()=>quote({...ctx,retired:()=>false},r)).toThrow();
+  expect(()=>quote({...ctx,cutSources:[pair[0]!,pair[0]!]},r)).toThrow();
+  expect(()=>quote({...ctx,cutSources:[pair[0]!,{...pair[1]!,sha256:digest("replacement")}]},r)).toThrow();
+  const expired=quote(ctx,r);
+  expired.t.expiresAt=0;
+  expect(()=>store.ledger.reserve(r,expired.proof)).toThrow();
+  const {proof}=quote(ctx,r);
+  store.ledger.database.prepare("UPDATE unclaimed_receipts SET claimed_at=NULL WHERE target_id='six'").run();
+  expect(()=>store.ledger.reserve(r,proof)).toThrow();
+  expect(store.ledger.find(r.id)).toBeUndefined();
 });

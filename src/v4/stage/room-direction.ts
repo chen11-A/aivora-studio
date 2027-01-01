@@ -4,6 +4,7 @@ import type { DirectorShot } from "../film";
 import { secondsToTicks, type TimelineDocument } from "../timeline";
 import { assertCurrentStagePlan, stagePlanningContext, type StagePlanningContext } from "./planning";
 import { composition, roomCamera, roomShotProjection } from "./room-project";
+import { propReview } from "./prop-rehearsal";
 import type { SceneStage } from "./types";
 
 export function isRoom(world: SceneStage) {
@@ -52,6 +53,7 @@ export function roomDirection(input:ProjectContent<TimelineDocument>,shot:Direct
     first && (offset?"续接构图":"起幅构图")+"为"+first+"。",
     path.length?"从起幅到落幅，"+path.join("，")+"。":"",
     last && "落幅构图为"+last+"。",
-    "画面左右只指构图，不改变人物自身手别。"
+    "画面左右只指构图，不改变人物自身手别。",
+    offset ? "" : propReview(input,shot).direction
   ].filter(Boolean).join("");
 }

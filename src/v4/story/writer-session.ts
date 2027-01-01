@@ -30,7 +30,7 @@ export function writerPreview(w:Work,entry:WriterEntry,notes?:string) {
   let next=0;
   const scriptRevision="draft-"+entry.requestId;
   const {frameRate,width,height}=w.timeline;
-  const film=writerFilm(draft,{scriptRevision,frameRate,episodeId:entry.episodeId,
+  const film=writerFilm(draft,{scriptRevision,frameRate,episodeId:entry.episodeId,archive:w.film.outline,
     targetSeconds:entry.targetSeconds,id:()=>scriptRevision+"-"+(++next)});
   if(notes?.trim()){
     const original=writerFilm(entry.result,{scriptRevision,frameRate,episodeId:entry.episodeId,targetSeconds:entry.targetSeconds,id:()=>scriptRevision+"-"+(++next)}).proposal;

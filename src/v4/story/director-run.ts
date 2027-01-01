@@ -1,6 +1,7 @@
 import { canonicalJson } from "../core/json";
 import type { WriterEntry } from "./writer-session";
 import type { WriterDraft, WriterRound, WriterShot } from "./writers-room";
+import { checkCues } from "./shot-cues";
 
 export type DirectorRunState = {
   state: "run" | "ready" | "blocked";
@@ -19,6 +20,7 @@ function validShot(s: WriterShot) {
       !strings(s.cast) || !strings(s.props) || !["wide", "medium", "close", "insert"].includes(s.framing) ||
       !Number.isInteger(s.seconds) || s.seconds < 3 || s.seconds > 8) return false;
   const names = [...s.cast, ...s.props];
+  try { checkCues(s); } catch { return false; }
   return new Set(names).size === names.length &&
     (!s.focus || names.includes(s.focus) || s.focus === s.location) &&
     (!!s.line === !!s.speaker) && (!s.speaker || s.cast.includes(s.speaker)) &&
@@ -38,6 +40,7 @@ function shootingKey(draft: WriterDraft): string | null {
       location: s.location, cast: s.cast, props: s.props, speaker: s.speaker, line: s.line, action: s.action,
       seconds: s.seconds, framing: s.framing, camera: s.camera, focus: s.focus,
       start: s.start, end: s.end, holderIn: s.holderIn, holderOut: s.holderOut, reveal: s.reveal, withhold: s.withhold,
+      ...(s.timing && { timing:s.timing }), ...(s.propCues && { propCues:s.propCues }),
     })),
     art: art.map(a => [a.name, a.look] as const).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
   });

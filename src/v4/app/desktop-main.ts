@@ -174,6 +174,8 @@ const operatorMain = new OperatorMain({
     })).response === 1;
   },
 });
+import { FineSession } from "./fine-session";
+const fineSession=new FineSession();
 async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   if (!request || typeof request !== "object") throw new Error("无效操作。");
   const win = mainWindow!;
@@ -199,6 +201,13 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
     response = cloud;
   } else {
     switch (request.kind) {
+      case "directorCut": {
+        const result=await fineSession.act(request,{send,instanceKey:requireInstance(),tools:mediaTools(),previewRoot,root:join(app.getPath("userData"),"fine-edits"),
+          instance:()=>JSON.stringify([sessionEpoch,requireInstance()]),owns:id=>ownsRequest(ownerRoot,id,requireInstance()),
+          publish:publishPreview,ctx:{runtimeStore:scopedRuntime(),providerSettings:providers,stagingRoot:cloudStagingRoot}});
+        if(result.kind!=="project")return result;
+        response=result;break;
+      }
       case "renderPass": return renderSession.act(request,win,send,mediaTools(),previewRoot,()=>JSON.stringify([sessionEpoch,requireInstance()]),
         {runtimeStore:scopedRuntime(),providerSettings:providers,stagingRoot:cloudStagingRoot},id=>ownsRequest(ownerRoot,id,requireInstance()));
       case "letterMotion": return measureCurrentLetter(request,send,mediaTools(),()=>JSON.stringify([sessionEpoch,requireInstance()]));

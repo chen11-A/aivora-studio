@@ -8,6 +8,7 @@ import {assertCurrentStagePlan,createStageProposal,samplePlannedStage,setPlanned
 import {StageContinuity} from "./StageContinuity";
 import {ThreePreview} from "./StageView";
 import {RoomStageRebind} from "./RoomStage";
+import {SavedPropRehearsal} from "./PropRehearsal";
 
 type Props={snapshot:Snapshot;busy:boolean;edit(command:RevisionEdit,description:string):void};
 const nameOf=(snapshot:Snapshot,id:string)=>snapshot.film.outline?.entities.find(e=>e.id===id)?.name??id;
@@ -89,6 +90,8 @@ function ScenePlan({snapshot,busy,edit,sceneId}:Props&{sceneId:string}){
       <ThreePreview sample={sample} aspect={snapshot.timeline.width/snapshot.timeline.height}/><div className="stage-overlay">计划预演 · 非实际回片<br/>场次计划帧 {sample.frame} / {maxFrame+1} · {sample.camera.name}</div>
     </div>
     <label className="field">场次计划帧<input aria-label="调度计划帧" type="number" step="1" min="0" max={maxFrame} value={at} onChange={e=>{const f=Number(e.target.value);if(Number.isSafeInteger(f))setFrame(f);}}/></label>
+    <SavedPropRehearsal snapshot={snapshot} sample={sample} world={world} onSeek={setFrame}
+      refs={context.chosen} unsaved={!!draft}/>
     {!!cue&&<p className="hint">{cue.text} · {ticksToSeconds(cue.startTick).toFixed(3)}–{ticksToSeconds(cue.endTick).toFixed(3)}s · {cue.kind==="action"?"动作轨迹待确认":"对白身份已确认，焦点为机位建议"}。代理白线表示对象朝向，不是眼睛或口型。</p>}
     {object&&<>
       <label className="field">调度对象<select aria-label="调度对象" value={object.id} onChange={e=>{setObjectId(e.target.value);setTargetId("");}}>{sample.objects.map(o=><option key={o.id} value={o.id}>{nameOf(snapshot,o.entityId)}</option>)}</select></label>

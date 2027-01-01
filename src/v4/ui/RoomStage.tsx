@@ -8,6 +8,7 @@ import type { SceneSample, SceneStage } from "../stage/types";
 import type { WriterDraft } from "../story/writers-room";
 import { ticksPerFrame, ticksToSeconds } from "../timeline";
 import { ThreePreview } from "./StageView";
+import { PropRehearsal } from "./PropRehearsal";
 
 type Props={ input:RoomInput; draft:WriterDraft };
 const colours=["#e09f3e","#5ec299","#94a3b8","#eb8497","#b4a3f0","#65c5e3"];
@@ -113,6 +114,8 @@ function RoomPlayer({input,draft,worlds,issues,review}:Props & ReturnType<typeof
       value={at} onChange={e=>go(Number(e.target.value))}/>
     <p>本帧投影 · {composition(projection)||"未见已标记的投影中心"}</p>
     <p className="hint">{shot.start} → {shot.end}</p>
+    <PropRehearsal draft={draft} index={cue.index} sample={painted} range={range}
+      entities={input.outline.entities} aspect={aspect} period={period} onSeek={n=>go(cue.start+n)}/>
     {issues.map((item,i)=>item.startsWith("镜"+(cue.index+1)+" ") && <p key={i} className="hint">{item}</p>)}
     <details><summary>交给下一轮的构图依据 · {issues.length} 项提醒</summary>
       <p style={{whiteSpace:"pre-wrap"}}>{review}</p></details>

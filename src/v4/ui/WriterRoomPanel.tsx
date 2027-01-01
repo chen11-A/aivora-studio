@@ -3,6 +3,8 @@ import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
 import { activeEntries, writerPreview, type WriterEntry } from "../story/writer-session";
 import { directorRunState } from "../story/director-run";
 import { writerScript, type WriterDraft } from "../story/writers-room";
+import { cueExample } from "../story/staging-notes";
+import { checkCues, holdingDirection, timingDirection } from "../story/shot-cues";
 import { previewQuoteRepair, recoverableText } from "../story/quote-repair";
 import { RoomStage } from "./RoomStage";
 import "./writer-room.css";
@@ -22,7 +24,9 @@ function DraftTable({draft,prior}:{draft:WriterDraft;prior?:WriterDraft}){
           <p>{shot.location} · {shot.camera} · {shot.focus || "全场"}</p>
           <p>{shot.start} → {shot.action} → {shot.end}</p>
           {shot.line&&<p><b>{shot.speaker}</b> {shot.line}</p>}
+          {shot.timing&&<p>{timingDirection(shot)}{shot.timing.speech==="unknown"?"。开口时机未定":""}</p>}
           {shot.props.length>0&&<p>画内道具 {shot.props.join("、")} 首件 {shot.holderIn||"未定"} → {shot.holderOut||"未定"}</p>}
+          {!!shot.propCues?.length&&<p>{holdingDirection(shot)}</p>}
           <p>应交代 {shot.reveal||"待核"}{shot.withhold&&" 暂不交代 "+shot.withhold}</p>
           <blockquote>{shot.sourceQuote}</blockquote>
         </article>)}</div>
@@ -60,7 +64,10 @@ const defaultBrief="从原文中选择一段完整、适合短剧的关键情节
 
 function draftRecord(r:WriterEntry["result"]|undefined):r is WriterDraft {
   return !!r&&typeof r==="object"&&"shots" in r&&Array.isArray(r.shots)&&r.shots.length>0&&
-    r.shots.every(s=>s&&Array.isArray(s.props)&&Array.isArray(s.cast))&&
+    r.shots.every(s=>{
+      if(!s||!Array.isArray(s.props)||!Array.isArray(s.cast))return false;
+      try{checkCues(s);return true;}catch{return false;}
+    })&&
     (!r.art||Array.isArray(r.art)&&r.art.every(a=>a&&typeof a.look==="string"&&typeof a.name==="string"));
 }
 
@@ -159,6 +166,12 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
       <summary>拍前调整调度</summary>
       <p className="wr-note">每行填写 镜号|项目|内容。修改后在本机重新排练 3D，台词、镜数和时长保持不变。清空可还原。</p>
       <p className="wr-note">可调站位、道具、起持、落持、起幅、落幅、机位、焦点、景别、表演和造型。站位按画面从左到右列人名，造型写作 人物名=描述。</p>
+      <details>
+        <summary>动作节点、开口和逐件持物怎么写</summary>
+        <p>节点写从镜头开始到动作完成的毫秒数。开口依次写先后、动作序号、镜内毫秒数。之前要先说完，同时在动作中开口，之后等动作完成再开口。时机不明确时只填未定。</p>
+        <p>持物用本镜名称对应跨镜固定名称，再写起幅的持有人、手别、状态和落幅的同三项。按人物自身左右手填写，未知填 -。每件物品单列一行。</p>
+        <pre>{cueExample}</pre>
+      </details>
       <label className="field">本机调度修正
         <textarea aria-label="本机调度修正" rows={5} value={noteText} disabled={locked}
           aria-invalid={blocked} style={{width:"100%",resize:"vertical"}}

@@ -1,4 +1,7 @@
 import type { WriterDraft, WriterShot } from "./writers-room";
+import { editCues, noteProp } from "./staging-cues";
+import { checkCues, carryProblems } from "./shot-cues";
+import { writerTimingProblems } from "./writers-film";
 
 export const stagingExample = [
   "1|道具|未拆礼盒",
@@ -6,7 +9,14 @@ export const stagingExample = [
   "1|造型|未拆礼盒=哑光蓝纸包裹，细白绳打结",
 ].join("\n");
 
-const fields = ["站位", "道具", "起持", "落持", "起幅", "落幅", "机位", "焦点", "景别", "表演", "造型"] as const;
+export const cueExample = [
+  "7|持物|手中礼物=礼盒,德拉,双手,系绳,德拉,左手,已打开",
+  "7|节点|400=松绳；900=取梳；1600=举到耳侧",
+  "7|开口|之后,2,1000",
+].join("\n");
+
+const fields = ["站位", "道具", "起持", "落持", "起幅", "落幅", "机位", "焦点", "景别", "表演", "造型",
+  "节点", "开口", "持物"] as const;
 type Field = typeof fields[number];
 export interface StagingNote {
   line: number;
@@ -62,7 +72,8 @@ export function parseStagingNotes(notes: string): StagingNote[] {
     if (field === "道具" || field === "站位") names(row);
     else if (value.length > 480) fail(line, field + "最多 480 字。");
     if (field === "景别" && !frames.has(value)) fail(line, "景别仅支持全景、中景、近景、特写。");
-    const target = row.shot + "|" + field + (field === "造型" ? "|" + appearance(row).name : "");
+    const target = row.shot + "|" + field + (field === "造型" ? "|" + appearance(row).name :
+      field === "持物" ? "|" + noteProp(value).name : "");
     const prior = used.get(target);
     if (prior !== undefined) fail(line, "与第 " + prior + " 行重复，请合并同一镜的同一项。");
     used.set(target, line);
@@ -126,12 +137,22 @@ export function stagedDraft(draft: WriterDraft, notes: string): WriterDraft {
   }
   for (const number of touched) {
     const shot = next.shots[number - 1]!;
+    try {
+      editCues(shot, rows.filter(r => r.shot === number));
+      checkCues(shot);
+    } catch (error) {
+      throw Error("第 " + number + " 镜，" + (error instanceof Error ? error.message : "请复核动作与持物。"));
+    }
     if (shot.focus && ![shot.location, ...shot.cast, ...shot.props].includes(shot.focus))
       throw Error("第 " + number + " 镜焦点不在画面清单内，请同步修改焦点。");
     for (const [field, holder] of [["起持", shot.holderIn], ["落持", shot.holderOut]] as const) {
       if (holder && (!shot.props.length || (holder !== "桌面" && !shot.cast.includes(holder))))
         throw Error("第 " + number + " 镜" + field + "须对应首项道具及本镜人物或桌面，清空请填「无」。");
     }
+  }
+  if (next.shots.some(shot => shot.timing || shot.propCues)) {
+    const issues = [...carryProblems(next), ...writerTimingProblems(next)];
+    if (issues.length) throw Error(issues.join(" "));
   }
   // The shot authorizes the named entity; WriterDraft has one look per
   // identity across the film. Temporary differences belong in 起幅/落幅.

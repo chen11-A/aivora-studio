@@ -1,9 +1,12 @@
 import type { DirectorProposal, FilmOutline } from "../film";
 import type { WriterDraft, WriterShot } from "../story/writers-room";
-import type { FrameRate } from "../timeline";
+import { propCues } from "../story/shot-cues";
+import { propPlan, revealTime } from "./prop-rehearsal";
+import { propGeometry } from "./prop-geometry";
+import { ticksToSeconds, type FrameRate } from "../timeline";
 import { createStageProposal, stagePlanningContext, type StagePlanningContext } from "./planning";
 import { composition, parkedY, roomCamera, roomFraming, roomShotProjection } from "./room-project";
-import { validateSceneStage } from "./sample";
+import { sampleScene, validateSceneStage } from "./sample";
 import type { PoseKeyframe, SceneStage, Vec3 } from "./types";
 
 export type RoomInput = {
@@ -51,14 +54,15 @@ function key(keys:PoseKeyframe[], tick:number, position:Vec3, yaw=0) {
   keys.push(next);
 }
 
-function buildWorld(context:StagePlanningContext, cues:Cue[], aspect:number, issues:string[]) {
+function buildWorld(context:StagePlanningContext, cues:Cue[], aspect:number, issues:string[],draft:WriterDraft) {
   let seq=0;
   const world = createStageProposal(context,()=>roomCamera+context.sceneId+":"+(seq++));
   const actors = actorsInOrder(cues);
   const props = context.entities.filter(e=>e.kind==="prop").map(e=>e.name);
   const nameOf = new Map(context.entities.map(e=>[e.id,e.name]));
   const castX = (name:string)=>(actors.indexOf(name)-(actors.length-1)/2)*1.52;
-  const table = cues.some(q=>q.holderIn==="桌面" || q.holderOut==="桌面");
+  const table = cues.some(q=>q.holderIn==="桌面" || q.holderOut==="桌面" ||
+    q.propCues?.some(p=>p.holderIn==="桌面" || p.holderOut==="桌面"));
   const tableWidth = Math.max(1.7,props.length*.31+.25);
   if(table) {
     world.landmarks.push({id:"desk",name:"桌面",position:[0,.71,.55],size:[tableWidth,.08,.72]});
@@ -86,6 +90,8 @@ function buildWorld(context:StagePlanningContext, cues:Cue[], aspect:number, iss
     const start=range.performanceInTick, stop=range.performanceOutTick-context.frameTick;
     const middle=(fraction:number)=>start+Math.floor((stop-start)/context.frameTick*fraction)*context.frameTick;
     const main=cue.props[0];
+    const plan=cue.propCues || cue.timing ? propPlan(draft,cue.number-1) : undefined;
+    const tickAt=(seconds:number)=>start+Math.ceil(seconds/ticksToSeconds(context.frameTick)-1e-8)*context.frameTick;
     const label="镜"+cue.number+" ";
     if(cue.cast.some((name,j)=>j>0 && castX(name)<castX(cue.cast[j-1]!)))
       issues.push(label+"画面左右顺序与已有站位不一致，核实转身、换位或越轴。");
@@ -126,22 +132,55 @@ function buildWorld(context:StagePlanningContext, cues:Cue[], aspect:number, iss
         key(obj.keyframes,stop,parked);
         continue;
       }
-      const before = (main===name ? cue.holderIn : "") || holdings.get(name) || "";
-      const after = (main===name ? cue.holderOut : "") || before;
+      const detail=cue.propCues?.find(p=>p.key===name);
+      const before = detail?.holderIn ?? ((main===name ? cue.holderIn : "") || holdings.get(name) || "");
+      const after = detail?.holderOut ?? ((main===name ? cue.holderOut : "") || before);
       if(after)holdings.set(name,after);
+      else if(detail)holdings.delete(name);
       const a = holderPosition(before,name), b = holderPosition(after,name);
       // Additional props carried by the same actor have unspecified hands.
       // Avoid overlapping them and flag the assumption for review.
       for (const [point,owner,side] of [[a,before,"in"],[b,after,"out"]] as const){
         if(!actors.includes(owner)) continue;
+        const hand = side==="in" ? detail?.handIn : detail?.handOut;
+        if(hand && hand!=="双手") {
+          const sign=hand.startsWith("左")?1:-1;
+          const yaw=Math.sign(-castX(owner))*1.09;
+          point[0]+=.15*sign*Math.cos(yaw);
+          point[2]-=.15*sign*Math.sin(yaw);
+          if(hand.endsWith("臂"))point[1]+=.12;
+          continue;
+        }
         if(used.has(owner+side)){
           point[1]+=.16;
           if(side==="out")issues.push(label+owner+" 可能同时持多个物件，核实双手分工。");
         }
         used.add(owner+side);
       }
-      key(obj.keyframes,start,a);
-      if(before!==after && stop-start>=context.frameTick*5){
+      const planned=plan?.items.find(item=>item.key===name);
+      const appear=plan && planned ? tickAt(revealTime(plan,planned)) : start;
+      if(appear>start) {
+        key(obj.keyframes,start,parked);
+        key(obj.keyframes,Math.min(stop,appear-context.frameTick),parked);
+        if(appear>stop) {
+          issues.push(label+name+" 缺有效的首个可见帧，请核显露时刻。");
+          continue;
+        }
+      }
+      key(obj.keyframes,appear,a);
+      const move=plan?.gestures;
+      if (cue.timing && move?.receive && (before!==after || detail?.handIn!==detail?.handOut)){
+        const lo=Math.max(appear,Math.min(stop,tickAt(move.offer?.start??move.receive.start)));
+        const hi=Math.max(lo,Math.min(stop,tickAt(move.release?.end??move.receive.end)));
+        key(obj.keyframes,lo,a);
+        if(hi-lo>=context.frameTick*2) {
+          const mid=lerp(a,b,.5);
+          mid[1]+=.09;
+          const contact=Math.min(hi-context.frameTick,Math.max(lo+context.frameTick,tickAt(move.receive.end)));
+          key(obj.keyframes,contact,mid);
+        }
+        key(obj.keyframes,hi,b);
+      }else if(before!==after && appear===start && stop-start>=context.frameTick*5){
         key(obj.keyframes,middle(.15),a);
         const mid=lerp(a,b,.5);
         mid[1]+=.09;
@@ -195,8 +234,14 @@ export function roomLayout(input:RoomInput, draft:WriterDraft) {
   const worlds:SceneStage[]=[];
   for (const id of scenes) {
     const context=contextFor(input,id);
-    const cues=input.proposal.shots.flatMap((shot,i)=>shot.sceneId===id?[{...draft.shots[i]!,number:i+1,relay:shot.continuityMode==="same-camera"}]:[]);
-    const world=buildWorld(context,cues,aspect,issues);
+    const cues=input.proposal.shots.flatMap((shot,i)=>{
+      if(shot.sceneId!==id)return [];
+      const source=draft.shots[i]!;
+      const props=propCues(source);
+      const focus=props.find(c=>c.name===source.focus)?.key??source.focus;
+      return [{...source,props:props.map(p=>p.key),focus,number:i+1,relay:shot.continuityMode==="same-camera"}];
+    });
+    const world=buildWorld(context,cues,aspect,issues,draft);
     worlds.push(world);
     for(const [i,range] of world.planning!.shots.entries()){
       const cue=cues[i]!;
@@ -209,6 +254,33 @@ export function roomLayout(input:RoomInput, draft:WriterDraft) {
         for(const prop of panel.filter(m=>!m.actor && !m.onScreen))problems.add(prop.name+"中心出画");
       }
       if(problems.size)issues.push("镜"+cue.number+" "+[...problems].join("，"));
+      // Existing reviews bind to the exact archived layout and notes.
+      if(cue.propCues || cue.timing) {
+        const plan=propPlan(draft,cue.number-1);
+        issues.push(...plan.issues.map(s=>"镜"+cue.number+" "+s));
+        // The review sees compact, reproducible geometry concerns at authored
+        // node boundaries. These samples are never considered real footage.
+        if (cue.timing && plan.items.length && plan.items.length<=8) {
+          const dt=ticksToSeconds(context.frameTick);
+          const last=(range.performanceOutTick-range.performanceInTick)/context.frameTick-1;
+          const frames=new Set([0,...plan.nodes.map(n=>Math.min(last,Math.round(n.end/dt))),last]);
+          const seen=new Set<string>();
+          for (const frame of frames) {
+            const at=range.performanceInTick+frame*context.frameTick;
+            const sample=sampleScene(world,at,range.cameraId);
+            const pose=propGeometry(plan,sample,context.entities,aspect,frame*dt);
+            for (const problem of pose.issues) {
+              const category=problem.replace(/[0-9]+ 厘米/u,"若干厘米");
+              if(seen.has(category))continue;
+              seen.add(category);
+              if(seen.size<=4)issues.push("镜"+cue.number+" 手物简模第 "+frame+" 帧（从 0 计）"+problem);
+            }
+          }
+          if (seen.size>4)issues.push("镜"+cue.number+" 另有 "+(seen.size-4)+" 类简模风险，请逐帧核对。");
+        } else if (plan.items.length) {
+          issues.push("镜"+cue.number+" 未自动抽查手物几何，须按本镜机位另核。");
+        }
+      }
       const start=composition(p.first),end=composition(p.last),mid=composition(p.middle);
       rows[cue.number-1]="镜"+cue.number+" "+p.view+" 入"+(start||"待核")+
         (mid!==start && mid!==end?"，中"+(mid||"待核"):"")+(start===end?"，出同构图":"，出"+(end||"待核"));
