@@ -77,7 +77,7 @@ export function ProviderSettings({ close, canConfigureMedia }: { close(): void; 
           <span>
             {grantOnly
               ? "远程模型授权与赠金-only 资金证据未核实；远程派发已关闭。发现模型仅查询官方列表，不产生生成任务，不代表模型可用或免费。"
-              : "仅赠金模式已关闭。付费请求仍需逐笔核价授权，会员不代表 API 权限。"}
+              : "仅赠金模式已关闭。自动编导整次确认，其他付费操作单独核价。实际余额以 API 账单为准。"}
           </span>
         </p>
 

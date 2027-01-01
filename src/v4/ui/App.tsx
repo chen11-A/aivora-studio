@@ -179,7 +179,7 @@ export function App() {
       if (response.kind === "project") {
         if(!["new","open","reopen"].includes(message.kind)&&!acceptsProjectRefresh(latest.current,response))return;
         const movedFrame = applyProject(response, message, focus);
-        setStatus(`${description}完成 · 修订 ${response.snapshot.revision}${response.lastProjectWarning ? ` · ${response.lastProjectWarning}` : ""}`);
+        setStatus(`${message.kind==="autoWriter"?"导演进度已保存":description+"完成"} · 修订 ${response.snapshot.revision}${response.lastProjectWarning ? ` · ${response.lastProjectWarning}` : ""}`);
         if (movedFrame !== undefined) void seek(movedFrame, true);
       } else if (response.kind === "closed") {
         latest.current = undefined;

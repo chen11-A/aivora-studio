@@ -142,7 +142,7 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
       {!valid&&<p className="wr-warning">请填写改编要求，目标时长为 6 到 90 整秒。</p>}
       <div className="wr-launch">
         <button className="primary" disabled={locked||!valid}
-          onClick={()=>void act({kind:"autoWriter",...request},"自动编导")}>
+          onClick={()=>void act({kind:"autoWriter",...request},"导演正在编剧和审稿")}>
           {last?"继续交给导演":"交给导演"}</button>
         <p className="wr-note">确认费用后，OpenAI 按原文和排练摘要编剧、改稿，最多终审三次。仅发文字，由你决定是否采用。</p>
       </div>
