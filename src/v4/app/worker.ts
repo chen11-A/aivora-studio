@@ -298,6 +298,12 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
   try {
     const paths = new Map<string, string>();
     for (const id of assetIds) paths.set(id, target.resolveAssetPath(id));
+    if(request.kind==="export"&&request.letterTrial?.candidateTakeId!==undefined){
+      const id=request.letterTrial.candidateTakeId;
+      const take=snapshot.production.takes.find(t=>t.id===id);
+      if(!take)throw Error("试剪候选已失效。");
+      paths.set(take.assetId,target.resolveAssetPath(take.assetId));
+    }
     const resolve = (id: string): string => {
       const path = paths.get(id);
       if (!path) throw new Error("渲染素材引用不存在。");
@@ -342,15 +348,25 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     }
     const renderOpts = request.kind === "preview" ? { ...options, preferHardwareEncode: true } : options;
     let trialWindow: import("./letter-output").TrialWindow | undefined;
+    let outputPlan=plan;
     if (request.kind === "export" && request.letterTrial) {
       if (request.normalizeAudio || request.episodeId) throw Error("节拍试剪仅支持当前集原声。");
-      renderOpts.letterTrial = await verifyTrial(snapshot,request.letterTrial,resolve,tools);
+      const checked=await verifyTrial(snapshot,request.letterTrial,resolve,tools);
+      renderOpts.letterTrial = checked.mapping;
       const span = plan.videoSpans.find(item => item.clipId === renderOpts.letterTrial?.clipId);
       if (!span || span.outputFrames !== renderOpts.letterTrial.outputFrames) throw Error("试剪渲染区间已变化。");
+      if(request.letterTrial.candidateTakeId){
+        const c=checked.span;
+        if(c.outputStartFrame!==span.outputStartFrame||c.shotId!==span.shotId||!c.lockedSource||
+          c.sourceInTick!==span.sourceInTick||c.sourceOutTick!==span.sourceOutTick)
+          throw Error("候选试剪的画面或原声时窗不符。");
+        outputPlan={...plan,videoSpans:plan.videoSpans.map(s=>s===span?
+          {...s,assetId:c.assetId,takeId:c.takeId,lockedSource:c.lockedSource}:s)};
+      }
       trialWindow = { mapping: renderOpts.letterTrial, first: span.outputStartFrame, rate: plan.frameRate, total: plan.totalFrames };
       if (controller.signal.aborted) throw Error("试剪已取消。");
     }
-    const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal, renderOpts);
+    const output = await exportMp4(outputPlan, resolve, request.outputPath, tools, controller.signal, renderOpts);
     if (request.kind === "preview") {
       return { kind: "preview", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path, durationTick: output.probe.durationTick, subtitleNotes };
     }

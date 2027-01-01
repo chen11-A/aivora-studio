@@ -2,12 +2,37 @@ import {useState} from "react";
 import type {DesktopResponse,Snapshot} from "../app/contracts";
 import {TrialPlayback} from "./TrialPlayback";
 import type {LetterResponse} from "../app/letter-motion";
-import {compileTimeline,ticksToSeconds} from "../timeline";
+import {assertWindowSourceAllowed,compileTimeline,ticksToSeconds} from "../timeline";
+import {currentAssetCandidates,currentDirectorProposal} from "../film";
 import {trialPlan} from "../app/letter-trial";
 
 type Props={snapshot:Snapshot;clipId:string;disabled:boolean};
 const sec=(n:number)=>n.toFixed(3)+" 秒";
 const delta=(n:number)=>(n>=0?"+":"")+sec(n);
+
+function candidatesFor(snapshot:Snapshot,clipId:string){
+  const {timeline,production,assets,film}=snapshot;
+  const clip=timeline.tracks.find(t=>t.kind==="video")?.clips.find(c=>c.id===clipId);
+  const plan=currentDirectorProposal(film);
+  const shot=plan?.shots.find(s=>s.id===clip?.shotId);
+  const current=production.takeSelections.find(s=>s.shotId===clip?.shotId);
+  if(!plan||!shot||!clip?.takeId||!current||current.takeId!==clip.takeId||current.locked)return [];
+  const adopted=production.takes.find(t=>t.id===clip.takeId);
+  if(!adopted||adopted.sourceInTick!==clip.sourceInTick||adopted.sourceOutTick!==clip.sourceOutTick)return [];
+  const refs=currentAssetCandidates(film);
+  const seen=new Set([assets.find(a=>a.id===clip.assetId)?.sha256]);
+  return production.takes.filter(t=>t.shotId===shot.id).flatMap((take,i)=>{
+    const asset=assets.find(a=>a.id===take.assetId);
+    if(take.staleReason||take.stageGuide||take.proposalId!==plan.id||take.outlineId!==plan.outlineId||
+       take.scriptRevision!==film.scriptRevision||!asset?.sha256||asset.kind!=="video"||seen.has(asset.sha256)||
+       !asset.durationTick||take.sourceOutTick>asset.durationTick||
+       take.sourceInTick!==clip.sourceInTick||take.sourceOutTick!==clip.sourceOutTick||
+       take.referenceCandidateIds.some(id=>!refs.some(c=>c.id===id&&shot.referenceEntityIds.includes(c.entityId))))return [];
+    try{assertWindowSourceAllowed(film.revisionCards,take,assets,production.takes);}catch{return [];}
+    seen.add(asset.sha256);
+    return [{take,sha:asset.sha256,label:`#${i+1} · ${asset.name} · SHA256 ${asset.sha256.slice(0,12)}`}];
+  });
+}
 
 export function LetterMotion({snapshot,clipId,disabled}:Props){
   return <Meter key={JSON.stringify([snapshot.project.id,snapshot.revision,clipId])}
@@ -15,16 +40,24 @@ export function LetterMotion({snapshot,clipId,disabled}:Props){
 }
 function Meter({snapshot,clipId,disabled}:Props){
   const projectId=snapshot.project.id,revision=snapshot.revision;
+  const options=candidatesFor(snapshot,clipId);
+  const [selected,select]=useState("");
+  const candidate=options.find(o=>o.take.id===selected);
+  const [exporting,setExporting]=useState(false);
   const [result,setResult]=useState<LetterResponse>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   async function measure(){
-    if(busy||disabled)return;
+    if(busy||disabled||exporting||(selected&&!candidate))return;
     setBusy(true);setError("");setResult(undefined);
     try{
-      const r=await window.aivoraV4.request({kind:"letterMotion",projectId,revision,clipId});
-      if(r.kind!=="letterMotion"||r.projectId!==projectId||r.revision!==revision||r.clipId!==clipId)
-        throw Error("作品、修订或片段不符，请重新测量。");
+      const r=await window.aivoraV4.request({kind:"letterMotion",projectId,revision,clipId,
+        ...(candidate?{candidateTakeId:candidate.take.id}:{})});
+      if(r.kind!=="letterMotion"||r.projectId!==projectId||r.revision!==revision||r.clipId!==clipId||
+         r.candidateTakeId!==candidate?.take.id||candidate&&(r.takeId!==candidate.take.id||
+           r.sha256!==candidate.sha||r.assetId!==candidate.take.assetId||r.shotId!==candidate.take.shotId||
+           r.sourceInTick!==candidate.take.sourceInTick||r.sourceOutTick!==candidate.take.sourceOutTick))
+        throw Error("作品、修订、候选或片段不符，请重新测量。");
       setResult(r);
     }catch(e){setError(e instanceof Error?e.message:"无法读取原片。");}
     finally{setBusy(false);}
@@ -32,15 +65,26 @@ function Meter({snapshot,clipId,disabled}:Props){
   return <details>
     <summary>取信镜头 · 原片纸边测量</summary>
     <p>适用于稳定俯拍、深色木桌上向左抽出的亮信纸。请先确认左半画面中下部能看到纸边。镜头移动、反光或手部遮挡可能误判。</p>
-    <button type="button" disabled={busy||disabled} onClick={()=>void measure()}>{busy?"正在测量…":"测量已采用原片"}</button>
+    <label className="field">纸边测量来源
+      <select aria-label="纸边测量来源" value={selected} disabled={disabled||busy||exporting}
+        onChange={e=>{select(e.target.value);setResult(undefined);setError("");}}>
+        <option value="">当前已采用原片</option>
+        {options.map(o=><option key={o.take.id} value={o.take.id}>{o.label}</option>)}
+      </select>
+    </label>
+    <small>只列本镜等长、来源不同的有效候选。测量和试剪不切换采用版。</small>
+    <button type="button" disabled={busy||disabled||exporting||!!selected&&!candidate} onClick={()=>void measure()}>
+      {busy?"正在测量…":candidate?"测量所选候选":"测量已采用原片"}</button>
     {error&&<p role="alert">{error}</p>}
     {result&&<Report data={result}/>}
-    {result?.rehearsal && result.session && result.motion.status==="measured" &&
-      <Trial key={result.sha256} snapshot={snapshot} data={result} disabled={disabled||busy}/>}
+    {result?.rehearsal && result.session && (result.motion.status==="measured"||result.mainPull?.status==="measured") &&
+      <Trial key={JSON.stringify([result.session,result.takeId,result.sha256])} snapshot={snapshot} data={result} disabled={disabled||busy}
+        running={exporting} run={setExporting}/>}
   </details>;
 }
 function Report({data:r}:{data:LetterResponse}){
   const m=r.motion, at=(i:number)=>(r.first+i)/r.fps;
+  const main=m.status==="unknown"?r.mainPull:undefined;
   const range=(values:number[])=>values.map(i=>sec(at(i))).join(" 至 ");
   return <div role="status">
     <p>原片 {r.width}×{r.height} · {r.fps.toFixed(3)} fps · 版本 {r.takeId} · SHA256 {r.sha256.slice(0,12)}</p>
@@ -51,14 +95,24 @@ function Report({data:r}:{data:LetterResponse}){
       <p>多阈值范围 · 首动 {range(m.startRange)}，停稳 {range(m.stableRange)}。</p>
       {r.rehearsal&&<p>实测减排练 · 首动 {delta(at(m.start)-r.rehearsal.startSec)}，停稳 {delta(at(m.stable)-r.rehearsal.stopSec)}。</p>}
     </>}
+    {main?.status==="unknown"&&<p>持续主运动也无法核实。{main.reason}</p>}
+    {main?.status==="measured"&&<>
+      <p>另测持续主运动。第 {r.first+main.earlyFrame} 帧（{sec(at(main.earlyFrame))}）已见微移，
+        主运动前偏移约 {main.driftPx.toFixed(1)} 像素（按宽 640 采样）。真实首动仍未知。</p>
+      <p>持续主运动从第 {r.first+main.start} 帧（{range(main.startRange)}）开始，
+        第 {r.first+main.stable} 帧（{range(main.stableRange)}）停稳，保持 {main.holdFrames} 源帧。不能据此判定首动达标。</p>
+    </>}
     {r.rehearsal&&<p>排练对应原片 · 开始 {sec(r.rehearsal.startSec)}，结束 {sec(r.rehearsal.stopSec)}。</p>}
     <p>{r.comparisonNote}</p>
     <p>建议观察原片 {r.observeSec.map(sec).join("、")}。只测亮边，不判定抓握或文字可读性，不改选版。</p>
   </div>;
 }
 
-function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;disabled:boolean}) {
-  const [running,run]=useState(false);
+function Trial({snapshot,data,disabled,running,run}:{snapshot:Snapshot;data:LetterResponse;disabled:boolean;
+  running:boolean;run(value:boolean):void}) {
+  const [useMainPull,chooseMain]=useState(false);
+  const main=data.motion.status==="unknown"&&data.mainPull?.status==="measured";
+  const requireTouch=!!data.candidateTakeId||main;
   const [status,setStatus]=useState("");
   const [saved,setSaved]=useState<Extract<DesktopResponse,{kind:"export"}>>();
   const [approved,approve]=useState(false);
@@ -68,13 +122,17 @@ function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;d
   const plan=compileTimeline(snapshot.timeline);
   const span=plan.videoSpans.find(s=>s.clipId===data.clipId);
   if(!span || !data.session) return null;
-  const timing={...(touch.trim()?{touchFrame:/^\d+$/.test(touch.trim())?Number(touch):NaN}:{}),
+  const timing={...(useMainPull?{useMainPull:true}:{}),
+    ...(touch.trim()?{touchFrame:/^\d+$/.test(touch.trim())?Number(touch):NaN}:{}),
     ...(entry.trim()?{entryFrame:/^\d+$/.test(entry.trim())?Number(entry):NaN}:{}),waitForStable};
   const fields=<fieldset disabled={disabled||running} className="stack-8">
     <legend>只用于试剪的动作依据</legend>
+    {main&&<label><input type="checkbox" checked={useMainPull}
+      onChange={e=>{chooseMain(e.target.checked);approve(false);setStatus("");setSaved(undefined);}}/>
+      我已核对先前微移，仅按持续主运动试排，首动仍待核</label>}
     {data.rehearsal?.touchSec!==undefined&&<label className="field">
-      原片首次触纸帧号（从 0 计，可留空） · 排练 {sec(data.rehearsal.touchSec)}
-      <input type="text" inputMode="numeric" value={touch} placeholder="看清指尖贴上纸边后再标，留空只对齐纸边"
+      原片首次触纸帧号（从 0 计，{requireTouch?"必填":"可留空"}） · 排练 {sec(data.rehearsal.touchSec)}
+      <input type="text" inputMode="numeric" value={touch} placeholder={requireTouch?"请看清本版首次触纸再填":"看清指尖贴上纸边后再标，留空只对齐纸边"}
         onChange={e=>{mark(e.target.value);approve(false);setStatus("");setSaved(undefined);}}/>
     </label>}
     {data.rehearsal?.touchSec!==undefined&&<label className="field">
@@ -85,11 +143,15 @@ function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;d
     <label><input type="checkbox" checked={waitForStable}
       onChange={e=>{wait(e.target.checked);approve(false);setStatus("");setSaved(undefined);}}/> 取各组测量中最晚的停稳帧，给细小余动留出时间</label>
   </fieldset>;
+  if(requireTouch&&data.rehearsal?.touchSec===undefined)return <p role="alert">请先核实并保存包含首次触纸时点的排练。</p>;
+  if(main&&!useMainPull||requireTouch&&!touch.trim())return <>{fields}<p>请先核实本版动作依据，再试排。</p></>;
+  const source=data.candidateTakeId?{...span,assetId:data.assetId,sourceInTick:data.sourceInTick,sourceOutTick:data.sourceOutTick}:span;
   let settings;
-  try { settings=trialPlan(data,plan.frameRate,span,timing); }
+  try { settings=trialPlan(data,plan.frameRate,source,timing); }
   catch(e){ return <div className="stack-8">{fields}<p role="alert">{e instanceof Error?e.message:"请复核动作窗。"}</p></div>; }
   const {mapping,speeds,basis}=settings;
-  const trial={session:data.session,clipId:data.clipId,basis,...timing};
+  const trial={session:data.session,clipId:data.clipId,basis,...timing,
+    ...(data.candidateTakeId?{candidateTakeId:data.candidateTakeId,confirmCandidate:true}:{})};
   async function exportTrial() {
     if(disabled||running||!approved)return;
     run(true);setSaved(undefined);setStatus("正在导出并复测成片，工程选版保持不变…");
@@ -108,12 +170,12 @@ function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;d
     {fields}
     <strong>按排练节拍试剪 · 只导出对照</strong>
     {mapping.touch&&<p>手动触纸标记 · 原片第 {data.first+mapping.touch.source} 帧对齐成片本镜第 {mapping.touch.output} 帧。</p>}
-    <p>镜内从零计。首动和停稳从所选源窗第 {mapping.sourceStart}、{mapping.sourceStable} 帧映射到成片本镜第 {mapping.outputStart}、{mapping.outputStable} 帧。
+    <p>镜内从零计。{main?"持续主运动起点":"首动"}和停稳从所选源窗第 {mapping.sourceStart}、{mapping.sourceStable} 帧映射到成片本镜第 {mapping.outputStart}、{mapping.outputStable} 帧。
       {mapping.touch?"接近、贴纸、平抽、停留":"准备、平抽、停留"}依次为 {speeds.map(v=>v.toFixed(2)+"×").join(" / ")}。</p>
     {mapping.leadInOffset?<p>仅本次试剪从原片第 {data.first+mapping.leadInOffset} 帧入画，略去开头 {mapping.leadInOffset} 帧。触纸后的取样沿用同一节拍方案，请核对换机位时指尖是否退回或提前触纸。</p>:<p>保留原始首帧。</p>}
     <p>只在本次导出按原帧取样，可能跳帧或重复帧。保持末帧、镜长、邻镜、原声和固定叠图。请复看手指接触、纸声和字幕。不会覆盖工程、切换采用版或付费。</p>
     <label><input type="checkbox" checked={approved} disabled={disabled||running} onChange={e=>approve(e.target.checked)}/>
-      仅试调本镜画面速度，保持原声</label>
+      {data.candidateTakeId?"保留当前静态叠图、原声和剪点，仅将候选用于本次试剪":"仅试调本镜画面速度，保持原声"}</label>
     <button type="button" disabled={!approved||disabled||running} onClick={()=>void exportTrial()}>
       {running?"正在导出试剪…":"另存节拍试剪 MP4"}</button>
     {status&&<p role="status" style={{overflowWrap:"anywhere"}}>{status}</p>}

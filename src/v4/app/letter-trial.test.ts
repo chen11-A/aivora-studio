@@ -11,6 +11,19 @@ const source:LetterResponse={
 };
 const span={clipId:"letter",assetId:"a",sourceInTick:240000,sourceOutTick:1440000,outputFrames:150};
 const rate={num:30,den:1};
+it("requires a separate main-pull decision, preserves the ambiguous departure and rejects late or missing marks",()=>{
+  const alt:LetterResponse={...source,candidateTakeId:source.takeId,rehearsal:{...source.rehearsal!,touchSec:1.35},
+    motion:{status:"unknown",reason:"起动不明"},
+    mainPull:{status:"measured",from:210,to:45,start:75,stable:102,holdFrames:18,earlyFrame:41,driftPx:7,
+      startRange:[75,75],stableRange:[101,103]}};
+  expect(()=>trialPlan(alt,rate,span,{touchFrame:34})).toThrow();
+  for(const touchFrame of [undefined,65,66])
+    expect(()=>trialPlan(alt,rate,span,{touchFrame,useMainPull:true})).toThrow();
+  const result=trialPlan(alt,rate,span,{touchFrame:34,useMainPull:true,waitForStable:true});
+  expect(result.mapping).toMatchObject({touch:{source:10,output:11},sourceStart:75,sourceStable:103,outputStart:99,outputStable:120});
+  expect(alt.motion.status).toBe("unknown");
+  expect(()=>trialPlan({...alt,motion:source.motion},rate,span,{touchFrame:34,useMainPull:true})).toThrow();
+});
 it("maps the actual cropped source to the first project frame on or after the rehearsal beats",()=>{
   const trial=trialPlan(source,rate,span);
   expect(trial.mapping).toMatchObject({first:24,last:143,sourceStart:71,sourceStable:101,outputStart:99,outputStable:120,outputFrames:150});

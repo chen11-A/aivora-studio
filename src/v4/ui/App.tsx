@@ -323,9 +323,10 @@ export function App() {
       setRendering("");
     }
   }
-
-  const syncProject = (response: Extract<DesktopResponse, { kind: "project" }>) => {
-    if (acceptsProjectRefresh(latest.current,response)) applyProject(response);
+  const syncProject = (response: Extract<DesktopResponse, { kind: "project" }>, notice?: {text:string; failed:boolean}) => {
+    if (!acceptsProjectRefresh(latest.current,response)) return;
+    applyProject(response);
+    if (notice) { setFailed(notice.failed); setStatus(notice.text); }
   };
   const shotCount = visibleShots.length;
   const totalTime = plan ? `${ticksToSeconds(plan.totalTicks).toFixed(2)} s` : "—";
@@ -336,7 +337,6 @@ export function App() {
     seriesMode: (snapshot?.episodes.length ?? 1) > 1,
     seriesFacts: [],
   };
-
   return (
     <div className="workspace">
       <header className="topbar">

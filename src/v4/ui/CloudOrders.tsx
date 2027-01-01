@@ -7,7 +7,7 @@ type OrderProps={
   revision:number;
   instanceKey:string;
   busy:boolean;
-  onProject:(response:Extract<DesktopResponse,{kind:"project"}>)=>void;
+  onProject:(response:Extract<DesktopResponse,{kind:"project"}>,notice:{text:string;failed:boolean})=>void;
 };
 
 export function CloudOrders({projectId,revision,instanceKey,busy,onProject}:OrderProps){
@@ -25,9 +25,16 @@ export function CloudOrders({projectId,revision,instanceKey,busy,onProject}:Orde
       const response=await window.aivoraV4.request(request);
       if(response.kind==="orderList" && response.instanceKey===instanceKey &&
          response.projectId===projectId && response.revision===revision)setList(response);
-      else if(response.kind==="project"&&response.instanceKey===instanceKey&&
+      else if(request.kind==="queryVideoOrder"&&response.kind==="project"&&response.instanceKey===instanceKey&&
           response.snapshot.project.id===projectId&&response.snapshot.revision>=revision){
-        onProject(response);
+        // Refresh remounts this panel. Report the actual import result in the persistent status bar.
+        const {snapshot}=response;
+        const take=snapshot.production.takes.find(t=>t.id==="take:"+request.requestId);
+        const asset=snapshot.assets.some(a=>a.id==="asset:"+request.requestId&&a.kind==="video");
+        const result=take?"已从原单取回视频并加入候选，未自动采用。":
+          asset?"已从原单取回视频，仅存入素材库，请核对镜头。":"尚未确认原单视频入库，请核对原单，勿重新提交。";
+        const text=[result,take?.staleReason,response.lastProjectWarning,"修订 "+snapshot.revision].filter(Boolean).join(" · ");
+        onProject(response,{text,failed:!take&&!asset});
         setList(undefined);
         if(response.lastProjectWarning)setError(response.lastProjectWarning);
       }else throw Error("工程或原单发生变化，请重新读取。");

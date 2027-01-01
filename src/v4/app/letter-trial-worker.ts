@@ -5,7 +5,10 @@ import { analyzeLetter, selectedLetterSource } from "./letter-motion";
 import { trialPlan, type TrialRequest } from "./letter-trial";
 
 export async function verifyTrial(snapshot: Snapshot, request: TrialRequest, resolve: ResolveMedia, tools: MediaTools) {
-  const input = {kind:"letterMotion" as const, projectId:snapshot.project.id,revision:snapshot.revision,clipId:request.clipId};
+  if(request.candidateTakeId!==undefined&&request.confirmCandidate!==true)
+    throw Error("请先确认仅将候选用于本次试剪，保留原声、静态叠图与剪点。");
+  const input = {kind:"letterMotion" as const, projectId:snapshot.project.id,revision:snapshot.revision,clipId:request.clipId,
+    candidateTakeId:request.candidateTakeId};
   const {plan,span,shot} = selectedLetterSource(snapshot,input);
   if (shot.lines.length) throw Error("本镜含对白，请先核实口型，本次不调整动作速度。");
   const overlay=compileCurrentOverlay(snapshot);
@@ -16,5 +19,5 @@ export async function verifyTrial(snapshot: Snapshot, request: TrialRequest, res
   const measured=await analyzeLetter(snapshot,input,resolve,tools);
   const current=trialPlan(measured,plan.frameRate,span,request);
   if (current.basis!==request.basis) throw Error("实际素材、排练或测量已变化，请重新测量。");
-  return current.mapping;
+  return {mapping:current.mapping,span};
 }

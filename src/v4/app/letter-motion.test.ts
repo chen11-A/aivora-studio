@@ -29,6 +29,27 @@ it("rejects stale revisions, foreign projects, missing placement and unselected 
     expect(()=>selectedLetterSource(s,{...request,...patch})).toThrow();
   expect(()=>selectedLetterSource({...s,production:{...s.production,takeSelections:[]}},request)).toThrow();
 });
+it("auditions only a current same-shot take with identical bounds and keeps locked audio",()=>{
+  const s=snapshot(Buffer.from("base"));
+  const take={...s.production.takes[0]!,sourceInTick:T/2,sourceOutTick:5*T/2,referenceCandidateIds:[]};
+  const alt={...take,id:"alternative",assetId:"candidate"};
+  const audio={...take,id:"original",assetId:"audio"};
+  const a={...s.assets[0]!,durationTick:3*T};
+  const old={...a,id:"audio",sha256:"f".repeat(64)};
+  const clip={...s.timeline.tracks[0]!.clips[0]!,lockedSource:{assetId:old.id,takeId:audio.id,sha256:old.sha256,
+    pictureInTick:T/2,originalStartTick:0,sourceInTick:T/2,sourceOutTick:5*T/2,firstSample:T/10}};
+  const state={...s,assets:[a,old,{...a,id:"candidate",sha256:"e".repeat(64)}],
+    production:{...s.production,takes:[take,alt,audio]},
+    timeline:{...s.timeline,tracks:[{...s.timeline.tracks[0]!,clips:[clip]}]}} as Snapshot;
+  const before=JSON.stringify(state),query={...request,candidateTakeId:alt.id};
+  const result=selectedLetterSource(state,query);
+  expect(result.span).toMatchObject({assetId:alt.assetId,takeId:alt.id,lockedSource:clip.lockedSource});
+  expect(result.plan.videoSpans[0]!.assetId).toBe(take.assetId);
+  expect(JSON.stringify(state)).toBe(before);
+  for(const patch of [{shotId:"other"},{proposalId:"old"},{sourceOutTick:2*T},{staleReason:"expired"},{assetId:"source"}])
+    expect(()=>selectedLetterSource({...state,production:{...state.production,takes:[take,{...alt,...patch},audio]}},query)).toThrow();
+  expect(()=>selectedLetterSource({...state,production:{...state.production,takes:[take,alt]}},query)).toThrow();
+});
 it("reports unknown for occlusion, multiple edges that disagree across luma thresholds, or no motion",()=>{
   const band=new Uint8Array(bandBytes*50);
   for(let i=0;i<band.length;i++) {

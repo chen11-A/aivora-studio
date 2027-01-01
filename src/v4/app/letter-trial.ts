@@ -8,9 +8,12 @@ export interface TrialTiming {
   /** Optional absolute source frame for a visual cut-in before contact. Audio stays at the original cut. */
   entryFrame?: number;
   waitForStable?: boolean;
+  useMainPull?: boolean;
 }
 
 export interface TrialRequest extends TrialTiming {
+  candidateTakeId?: string;
+  confirmCandidate?: boolean;
   session: string;
   clipId: string;
   basis: string;
@@ -20,8 +23,15 @@ export interface TrialRequest extends TrialTiming {
 // project frame at or after each beat is the constraint, never a fractional frame.
 export function trialPlan(r: LetterResponse, rate: {num:number;den:number},
   span: Pick<VideoRenderSpan, "clipId"|"assetId"|"outputFrames"|"sourceInTick"|"sourceOutTick">, choice:TrialTiming={}) {
-  const m = r.motion;
-  if (m.status !== "measured" || !r.rehearsal) throw Error("没有可对比的稳定纸边和已核对的排练节拍。");
+  if(choice.useMainPull!==undefined&&typeof choice.useMainPull!=="boolean")
+    throw Error("请明确是否只对齐持续主运动。");
+  if(choice.useMainPull&&r.motion.status!=="unknown")throw Error("已测得首动，不能改用主运动。");
+  const m = choice.useMainPull ? r.mainPull : r.motion;
+  if (m?.status !== "measured" || !r.rehearsal) throw Error("没有可对比的稳定纸边和已核对的排练节拍。");
+  if((r.candidateTakeId||choice.useMainPull)&&choice.touchFrame===undefined)
+    throw Error("请先查看原始候选并标记首次触纸帧。");
+  if(choice.useMainPull&&r.mainPull?.status==="measured"&&choice.touchFrame!-r.first>=r.mainPull.earlyFrame)
+    throw Error("纸边在触纸前已移动，请复核接触与来源。");
   if (span.clipId !== r.clipId || span.assetId !== r.assetId ||
       span.sourceInTick !== r.sourceInTick || span.sourceOutTick !== r.sourceOutTick)
     throw Error("画面或裁点已变，请重新测量。");
@@ -56,6 +66,6 @@ export function trialPlan(r: LetterResponse, rate: {num:number;den:number},
     return speed;
   });
   const basis=JSON.stringify([r.projectId,r.revision,r.shotId,r.takeId,r.assetId,r.sha256,r.sourceInTick,
-    r.sourceOutTick,r.fps,rate.num,rate.den,mapping]);
+    r.sourceOutTick,r.fps,rate.num,rate.den,mapping,r.candidateTakeId,choice.useMainPull?r.mainPull:null]);
   return {mapping,speeds,basis};
 }

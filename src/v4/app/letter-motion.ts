@@ -1,20 +1,22 @@
 import {createHash} from "node:crypto";
-import {currentDirectorProposal} from "../film";
+import {currentAssetCandidates,currentDirectorProposal} from "../film";
 import {probeMedia,type MediaTools,type ResolveMedia} from "../media";
 import {LOCAL_INPUT_OPTIONS,runMediaBuffer} from "../media/process";
 import {videoSampling} from "../media/video-render";
 import {findPlan,shotStudio} from "../stage/studio";
-import {compileTimeline,isRetimed,TICKS_PER_SECOND} from "../timeline";
+import {assertWindowSourceAllowed,compileTimeline,firstNativeSample,isRetimed,originalSpan,TICKS_PER_SECOND,type VideoRenderSpan} from "../timeline";
 import type {Snapshot} from "./contracts";
 import {displayEndpoint} from "./continuity-basis";
 import {withRegularContinuityFile,readContinuityChunks} from "./continuity-files";
 import {measureLetterBand,bandBytes,bandHeight,bandWidth} from "./letter-motion-edge";
+import {measureMainPull} from "./letter-main-pull";
 
-export type LetterRequest={kind:"letterMotion";projectId:string;revision:number;clipId:string};
+export type LetterRequest={kind:"letterMotion";projectId:string;revision:number;clipId:string;candidateTakeId?:string};
 export type LetterResponse=LetterRequest & {
   shotId:string;takeId:string;assetId:string;sha256:string;
   sourceInTick:number;sourceOutTick:number;first:number;last:number;fps:number;width:number;height:number;
   motion:ReturnType<typeof measureLetterBand>;
+  mainPull?:ReturnType<typeof measureMainPull>;
   rehearsal?:{startSec:number;stopSec:number;touchSec?:number};
   comparisonNote:string;
   session?:string;
@@ -37,7 +39,35 @@ export function selectedLetterSource(snapshot:Snapshot,request:LetterRequest){
   if(!take||!asset||point.clipId!==span.clipId||end.clipId!==span.clipId||end.takeId!==take.id||
     !snapshot.production.takeSelections.some(s=>s.shotId===shot.id&&s.takeId===take.id))
     throw Error("当前采用版本与源窗不匹配。");
-  return {plan,span,shot,take,asset};
+  if(request.candidateTakeId===undefined)return {plan,span,shot,take,asset};
+  // A comparison is never a placement. Only substitute the picture on the
+  // private render span. The original sound, editorial clock and V2 stay put.
+  const matches=snapshot.production.takes.filter(t=>t.id===request.candidateTakeId);
+  const candidate=matches[0];
+  const picture=snapshot.assets.find(a=>a.id===candidate?.assetId&&a.kind==="video");
+  if(!request.candidateTakeId||matches.length!==1||!candidate||!picture||
+    candidate.id===take.id||candidate.stageGuide||candidate.staleReason||picture.sha256===asset.sha256||candidate.shotId!==shot.id||
+    candidate.scriptRevision!==take.scriptRevision||candidate.proposalId!==take.proposalId||
+    candidate.outlineId!==take.outlineId||snapshot.production.takeSelections.some(s=>s.shotId===shot.id&&s.locked)||
+    candidate.sourceInTick!==span.sourceInTick||candidate.sourceOutTick!==span.sourceOutTick||
+    take.sourceInTick!==span.sourceInTick||take.sourceOutTick!==span.sourceOutTick||
+    (picture.durationTick??0)<candidate.sourceOutTick)
+    throw Error("仅可对照同镜、同稿、同源时窗的完整等长视频候选，锁镜不能替换。");
+  assertWindowSourceAllowed(snapshot.film.revisionCards,candidate,snapshot.assets,snapshot.production.takes);
+  if(candidate.referenceCandidateIds.some(id=>!currentAssetCandidates(snapshot.film)
+      .some(c=>c.id===id&&shot.referenceEntityIds.includes(c.entityId))))
+    throw Error("本镜候选的定妆依据已变化。");
+  const sound=originalSpan(span);
+  const audio=snapshot.assets.find(a=>a.id===sound.assetId&&a.kind==="video");
+  if(!sound.takeId||!audio||!snapshot.production.takes.some(t=>t.id===sound.takeId&&t.shotId===shot.id&&t.assetId===audio.id)||
+    (span.lockedSource&&span.lockedSource.sha256!==audio.sha256)||(audio.durationTick??0)<sound.sourceOutTick)
+    throw Error("既有保声音源不可核对，保留当前选版。");
+  const trial:VideoRenderSpan={...span,takeId:candidate.id,assetId:picture.id,lockedSource:{
+    assetId:sound.assetId,takeId:sound.takeId,sha256:audio.sha256,pictureInTick:span.sourceInTick,
+    sourceInTick:sound.sourceInTick,sourceOutTick:sound.sourceOutTick,
+    originalStartTick:span.timelineStartTick,firstSample:firstNativeSample(span),
+  }};
+  return {plan,span:trial,shot,take:candidate,asset:picture};
 }
 
 export async function analyzeLetter(snapshot:Snapshot,request:LetterRequest,resolve:ResolveMedia,tools:MediaTools):Promise<LetterResponse>{
@@ -61,6 +91,7 @@ export async function analyzeLetter(snapshot:Snapshot,request:LetterRequest,reso
       "-pix_fmt","gray","-f","rawvideo","pipe:1"],undefined,n*bandBytes);
     if(bytes.length!==n*bandBytes)throw Error("原片解码帧数与源窗不符。");
     const motion=measureLetterBand(bytes,fps);
+    const mainPull=motion.status==="unknown"?measureMainPull(bytes,fps):undefined;
     const stage=findPlan(snapshot,shot);
     let rehearsal:LetterResponse["rehearsal"];
     let comparisonNote="缺本镜有效平抽排练，仅报告原片。";
@@ -80,10 +111,12 @@ export async function analyzeLetter(snapshot:Snapshot,request:LetterRequest,reso
       }
     }
     const frames=motion.status==="measured"?[motion.start-1,motion.start,motion.stable-1,motion.stable,n-1]:
+      mainPull?.status==="measured"?[mainPull.earlyFrame,mainPull.start-1,mainPull.start,mainPull.stable,n-1]:
       [0,Math.floor(n/2),n-1];
     return {kind:"letterMotion" as const,projectId:snapshot.project.id,revision:snapshot.revision,clipId:span.clipId,
       shotId:shot.id,takeId:take.id,assetId:asset.id,sha256:asset.sha256,sourceInTick:span.sourceInTick,
       sourceOutTick:span.sourceOutTick,first,last,fps,width:v.width,height:v.height,motion,comparisonNote,
+      ...(request.candidateTakeId?{candidateTakeId:request.candidateTakeId}:{}),...(mainPull?{mainPull}:{}),
       ...(rehearsal?{rehearsal}:{}),observeSec:[...new Set(frames.map(i=>(i+first)/fps))]};
   });
 }
