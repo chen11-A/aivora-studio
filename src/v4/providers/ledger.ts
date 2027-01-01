@@ -6,6 +6,7 @@ import { isUntrustedPayment, validMoney, type FundingEvidence, type PreparedRequ
 import { isOpenAiFailureCode, type OpenAiFailureCode } from "./openai-failure";
 import { consumeSeamApproval } from "./seam-approval";
 import { consumeRetake } from "./reviewed-retake";
+import { consumeRenderReview } from "./render-review-approval";
 
 export type DispatchState = "submitting" | "candidate" | "stale" | "uncertain";
 export interface DispatchRecord {
@@ -114,6 +115,12 @@ export class DispatchLedger {
         request_id TEXT UNIQUE NOT NULL REFERENCES provider_dispatch(request_id) DEFERRABLE INITIALLY DEFERRED,
         approved_at INTEGER NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS provider_render_review_approval (
+        video_id TEXT PRIMARY KEY NOT NULL REFERENCES provider_reviewed_retake(request_id),
+        request_id TEXT UNIQUE NOT NULL REFERENCES provider_dispatch(request_id) DEFERRABLE INITIALLY DEFERRED,
+        render_sha256 TEXT NOT NULL, media_sha256 TEXT NOT NULL, stamp TEXT NOT NULL,
+        combined_micros_usd INTEGER NOT NULL CHECK(combined_micros_usd>0), approved_at INTEGER NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS provider_paid_review (
         request_id TEXT PRIMARY KEY REFERENCES provider_dispatch(request_id),
         response_id TEXT NOT NULL, proof_id TEXT NOT NULL, billing_scope TEXT NOT NULL,
@@ -218,7 +225,7 @@ export class DispatchLedger {
       if (this.find(request.id)) throw new Error("该请求已保留或提交，禁止重复请求。");
       const row = this.pendingForApproval(proof.billingScope,vendor);
       if(proof.funding==="operator-verified-openai-promo-only"&&row.pending)throw Error("此独立操作员组织已有未核销请求，不允许开始单次核证。");
-      const separate = consumeSeamApproval(this.db,row,request,proof) || consumeRetake(this.db,row,request,proof);
+      const separate = consumeSeamApproval(this.db,row,request,proof) || consumeRetake(this.db,row,request,proof) || consumeRenderReview(this.db,row,request,proof);
       if (!validMoney(row.held) || proof.boundMicrosUsd > proof.availableMicrosUsd - (separate ? 0 : row.held))
         throw new Error("该结算范围的赠金额度不足或仍有未核销请求。");
       this.db.prepare(`INSERT INTO provider_dispatch

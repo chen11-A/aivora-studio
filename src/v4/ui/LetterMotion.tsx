@@ -1,6 +1,7 @@
 import {useState} from "react";
 import type {DesktopResponse,Snapshot} from "../app/contracts";
 import {TrialPlayback} from "./TrialPlayback";
+import {RenderFinish} from "./RenderFinish";
 import type {LetterResponse} from "../app/letter-motion";
 import {assertWindowSourceAllowed,compileTimeline,ticksToSeconds} from "../timeline";
 import {currentAssetCandidates,currentDirectorProposal} from "../film";
@@ -193,5 +194,7 @@ function Trial({snapshot,data,disabled,running,run}:{snapshot:Snapshot;data:Lett
       {running?"正在导出试剪…":"另存节拍试剪 MP4"}</button>
     {status&&<p role="status" style={{overflowWrap:"anywhere"}}>{status}</p>}
     {saved&&<TrialPlayback file={saved} disabled={disabled||running}/>}
+    {saved?.trialReview?.status==="ready"&&data.candidateTakeId&&
+      <RenderFinish key={saved.sha256} file={saved} disabled={disabled||running}/>}
   </div>;
 }

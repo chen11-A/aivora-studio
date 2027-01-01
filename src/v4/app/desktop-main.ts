@@ -1,5 +1,6 @@
 import { copyDialog, importDialog, replayUnclaimedReceipts } from "./project-dialogs";
 import { exportDialog } from "./export-dialog";
+import { renderSession } from "./render-session";
 import { exportSeriesDialog } from "./series-main";
 import { instanceKey } from "../core/instance";
 import { bindRequest, ownsRequest } from "./request-owner";
@@ -197,6 +198,8 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
     response = cloud;
   } else {
     switch (request.kind) {
+      case "renderPass": return renderSession.act(request,win,send,mediaTools(),previewRoot,()=>JSON.stringify([sessionEpoch,requireInstance()]),
+        {runtimeStore:scopedRuntime(),providerSettings:providers,stagingRoot:cloudStagingRoot},id=>ownsRequest(ownerRoot,id,requireInstance()));
       case "letterMotion": return measureCurrentLetter(request,send,mediaTools(),()=>JSON.stringify([sessionEpoch,requireInstance()]));
       case "checkMediaTools": {
         const result = await checkMediaTools(mediaTools(), app.getPath("userData"));
@@ -333,7 +336,11 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       case "export": case "subtitleExport": case "handoff":
         return exportDialog(win,request,send,previewRoot,mediaTools(),()=>
           request.kind==="export" && request.projectId===activeProjectId && request.revision===activeRevision &&
-          request.letterTrial?.session===JSON.stringify([sessionEpoch,requireInstance()]));
+          request.letterTrial?.session===JSON.stringify([sessionEpoch,requireInstance()])).then(r=>{
+          if(request.kind==="export"&&request.letterTrial?.candidateTakeId&&r.kind==="export"&&r.trialReview?.status==="ready")
+            renderSession.remember(r,request.letterTrial,r.trialReview.window);
+          return r;
+        });
       case "generateLipPicture":
         response=await send({kind:"generateLipPicture",projectId:request.projectId,revision:request.revision,basis:request.basis,outputPath:join(previewRoot,randomUUID())});break;
       case "stageGuide": case "observe": case "portableDelivery": case "continuityReference": case "exportAssetBundle": {

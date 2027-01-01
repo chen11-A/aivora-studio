@@ -30,7 +30,7 @@ import type { Snapshot, VisionRequest, VisionResponse } from "./contracts";
 import type { VisionTicket } from "./vision-review";
 import type { StagedReceiptPayload } from "./receipt-ingestor";
 
-const visionOutputSchema = z.object({
+export const visionOutputSchema = z.object({
   outcome: z.enum(OBSERVATION_OUTCOMES),
   findings: z.array(z.object({
     kind: z.enum(["fact", "suggestion"]),
@@ -40,7 +40,7 @@ const visionOutputSchema = z.object({
   }).strict()).max(24),
 }).strict();
 
-function buildVisionJsonSchema(frameIds: readonly string[], outcomes: readonly ObservationOutcome[]): Record<string, unknown> {
+export function buildVisionJsonSchema(frameIds: readonly string[], outcomes: readonly ObservationOutcome[]): Record<string, unknown> {
   return {
     type: "object",
     additionalProperties: false,
