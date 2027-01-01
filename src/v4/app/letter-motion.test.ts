@@ -7,6 +7,8 @@ import {runMedia} from "../media/process";
 import type {Snapshot} from "./contracts";
 import {analyzeLetter,selectedLetterSource,type LetterRequest} from "./letter-motion";
 import {bandBytes,bandWidth,measureLetterBand} from "./letter-motion-edge";
+import {compileOverlay} from "../overlay/domain";
+import {candidateTrialRender} from "./letter-trial-worker";
 
 const request:LetterRequest={kind:"letterMotion",projectId:"project",revision:7,clipId:"placed"};
 const T=240000;
@@ -45,6 +47,19 @@ it("auditions only a current same-shot take with identical bounds and keeps lock
   const result=selectedLetterSource(state,query);
   expect(result.span).toMatchObject({assetId:alt.assetId,takeId:alt.id,lockedSource:clip.lockedSource});
   expect(result.plan.videoSpans[0]!.assetId).toBe(take.assetId);
+  const overlay=compileOverlay({version:1,clips:[{id:"page",assetId:"static",kind:"still",sha256:"c".repeat(64),
+    timelineStartTick:0,timelineEndTick:T,sourceInTick:0,sourceOutTick:0,width:1,height:1,
+    keyframes:[{frameOffset:0,x:0,y:0,opacity:1}]}]},result.plan);
+  const trial=candidateTrialRender(result.plan,result.span,overlay);
+  expect(trial.overlay).toEqual(compileOverlay(overlay.document,trial.plan));
+  expect(trial.overlay?.clips).toEqual(overlay.clips);
+  expect(trial.overlay?.timelineBasis).not.toEqual(overlay.timelineBasis);
+  expect(trial.plan.videoSpans[0]?.lockedSource).toEqual(clip.lockedSource);
+  expect(()=>candidateTrialRender(result.plan,result.span,trial.overlay)).toThrow("依据");
+  expect(()=>candidateTrialRender(result.plan,{...result.span,outputFrames:12},overlay)).toThrow("时窗");
+  const move=compileOverlay({version:1,clips:overlay.document.clips.map(c=>({...c,keyframes:[
+    ...c.keyframes,{frameOffset:12,x:0,y:0,opacity:.8}]}))},result.plan);
+  expect(()=>candidateTrialRender(result.plan,result.span,move)).toThrow("动态");
   expect(JSON.stringify(state)).toBe(before);
   for(const patch of [{shotId:"other"},{proposalId:"old"},{sourceOutTick:2*T},{staleReason:"expired"},{assetId:"source"}])
     expect(()=>selectedLetterSource({...state,production:{...state.production,takes:[take,{...alt,...patch},audio]}},query)).toThrow();

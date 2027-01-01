@@ -1,4 +1,4 @@
-import { verifyTrial } from "./letter-trial-worker";
+import { candidateTrialRender,verifyTrial } from "./letter-trial-worker";
 import { heldReviewShots } from "../film/feedback";
 import { OperatorWorkerAuthority, runOperatorRequest, type OperatorWorkerRequest } from "./operator-worker";
 import { LocalPreviewJobs, isLocalPreviewRequest } from "./local-preview-jobs";
@@ -356,12 +356,9 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
       const span = plan.videoSpans.find(item => item.clipId === renderOpts.letterTrial?.clipId);
       if (!span || span.outputFrames !== renderOpts.letterTrial.outputFrames) throw Error("试剪渲染区间已变化。");
       if(request.letterTrial.candidateTakeId){
-        const c=checked.span;
-        if(c.outputStartFrame!==span.outputStartFrame||c.shotId!==span.shotId||!c.lockedSource||
-          c.sourceInTick!==span.sourceInTick||c.sourceOutTick!==span.sourceOutTick)
-          throw Error("候选试剪的画面或原声时窗不符。");
-        outputPlan={...plan,videoSpans:plan.videoSpans.map(s=>s===span?
-          {...s,assetId:c.assetId,takeId:c.takeId,lockedSource:c.lockedSource}:s)};
+        const comparison=candidateTrialRender(plan,checked.span,renderOpts.overlay);
+        outputPlan=comparison.plan;
+        if(comparison.overlay)renderOpts.overlay=comparison.overlay;
       }
       trialWindow = { mapping: renderOpts.letterTrial, first: span.outputStartFrame, rate: plan.frameRate, total: plan.totalFrames };
       if (controller.signal.aborted) throw Error("试剪已取消。");

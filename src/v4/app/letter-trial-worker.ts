@@ -3,6 +3,29 @@ import { compileCurrentOverlay } from "../core";
 import type { MediaTools, ResolveMedia } from "../media";
 import { analyzeLetter, selectedLetterSource } from "./letter-motion";
 import { trialPlan, type TrialRequest } from "./letter-trial";
+import { compileOverlay,type OverlayPlan } from "../overlay/domain";
+import type { RenderPlan,VideoRenderSpan } from "../timeline";
+
+// Only recompile the already verified overlay for this disposable comparison.
+// Never mutate or rebind the stored document, including on an export failure.
+export function candidateTrialRender(plan:RenderPlan,c:VideoRenderSpan,overlay?:OverlayPlan) {
+  const span=plan.videoSpans.find(s=>s.clipId===c.clipId);
+  if(!span||c.outputStartFrame!==span.outputStartFrame||c.outputFrames!==span.outputFrames||
+    c.shotId!==span.shotId||!c.lockedSource||c.timelineStartTick!==span.timelineStartTick||
+    c.timelineEndTick!==span.timelineEndTick||c.sourceInTick!==span.sourceInTick||c.sourceOutTick!==span.sourceOutTick)
+    throw Error("候选试剪的画面或原声时窗不符。");
+  const next={...plan,videoSpans:plan.videoSpans.map(s=>s===span?
+    {...s,assetId:c.assetId,takeId:c.takeId,lockedSource:c.lockedSource}:s)};
+  if(!overlay)return {plan:next};
+  if(JSON.stringify(compileOverlay(overlay.document,plan))!==JSON.stringify(overlay))
+    throw Error("当前书页叠图依据已变化，请重新测量。");
+  const layer=compileOverlay(overlay.document,next);
+  if(JSON.stringify(layer.clips)!==JSON.stringify(overlay.clips)||
+    layer.clips.some(i=>i.startFrame<span.outputStartFrame+span.outputFrames&&i.endFrame>span.outputStartFrame&&
+      (i.kind!=="still"||i.keyframes.length!==1)))
+    throw Error("请先核对叠图位置，动态叠图不支持候选试剪。");
+  return {plan:next,overlay:layer};
+}
 
 export async function verifyTrial(snapshot: Snapshot, request: TrialRequest, resolve: ResolveMedia, tools: MediaTools) {
   if(request.candidateTakeId!==undefined&&request.confirmCandidate!==true)
