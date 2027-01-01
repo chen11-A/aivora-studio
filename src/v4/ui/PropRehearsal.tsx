@@ -87,6 +87,9 @@ function Player({sample,range,period,aspect,entities,onSeek,saved,refs,note,plan
       p.item.holderIn!==p.item.holderOut && ![p.item.holderIn,p.item.holderOut].includes("桌面")) &&
       <p className="hint">无交接时码，试排在镜长 43%–57% 共同托盒，允许有限前倾。核对实片后再决定。</p>}
     <p>{hands.join(" ")||"当前帧缺少手与物件的接触目标。"}</p>
+    {frame===0 && placed.map(p=>p.item.entrySupport && <p key={p.item.key} className="hint">
+      {p.item.name} · 起持 {p.item.entrySupport.actor} · 上镜落持与本镜“{p.item.entrySupport.clause}”一致，手别待核。
+    </p>)}
     {plan.cues.map(c=><p key={c} className="hint">{c}</p>)}
     {placed.filter(p=>p.item.kind==="parcel").map(p=><p key={p.item.key} className="hint">
       {p.item.name} · {plan.gestures.untie?"解绳 "+Math.round(p.untied*100)+"%":"未排解绳"} · {plan.gestures.open?"开盖 "+Math.round(p.open*100)+"%":"未排开盖"}

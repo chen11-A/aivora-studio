@@ -149,7 +149,7 @@ export class FineSession{
     if((r.action!=="render"&&r.action!=="baseline")||!token)throw Error("尚无当次实片精剪意见。");
     const cached=await existing();
     if(cached)return {kind:"fineResult",preview:await preview(cached)};
-    const pick=local?await localChoice(h.tools,sources[1]!.path,evidence.tracks,pair.current.shot.cameraIntent):undefined;
+    const pick=local?await localChoice(h.tools,sources[1]!.path,evidence.tracks,pair.current.shot.cameraIntent??""):undefined;
     const {plan,notes}=solveFine({tracks:evidence.tracks,choice:pick?.choice??archive!.opinion});
     if(pick)notes.unshift(...pick.notes);
     const key=randomUUID(),files=paths(key);

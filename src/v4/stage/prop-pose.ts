@@ -142,18 +142,17 @@ export function propPose(plan:PropPlan,sample:SceneSample,entities:FilmEntity[],
       kind==="chain" && extracted ? opposite(defaultSide) : defaultSide;
     const to=sides(item.handOut||guessed||"",fallback);
     const active=to[0]!;
-    const pos=points.get(key)?.clone() ?? (holder && at(holder,sign(active)*.16,.32,.39));
+    const entry=item.entrySupport && sec===0 ? actors.get(item.entrySupport.actor) : undefined;
+    // Saved room coordinates already carry a previous holder forward. Never
+    // overwrite that first frame with a one-frame jump to an estimated hand.
+    const pos=points.get(key)?.clone() ?? (entry ? at(entry,0,.28,.34) : holder && at(holder,sign(active)*.16,.32,.39));
     if (!pos) {
       issues.push(name+" 缺少场内坐标或持物人，请先定位。");
       continue;
     }
     if (!before && !after && !inferred && !item.entrySupport && item.holderIn!=="桌面" && item.holderOut!=="桌面")
       issues.push(name+" 仍为无主占位，不推定归属。");
-    if (item.entrySupport && sec===0) {
-      const origin=actors.get(item.entrySupport.actor);
-      if (origin) pos.copy(at(origin,0,.28,.34));
-      else issues.push(name+" 起持人缺场内位置，请核对站位。");
-    }
+    if (item.entrySupport && sec===0 && !entry) issues.push(name+" 起持人缺场内位置，请核对站位。");
     if (item.holderIn && !before && item.holderIn!=="桌面" || item.holderOut && !after && item.holderOut!=="桌面")
       issues.push(name+" 持物演员未在当前机位调度中找到，请核站位。");
     const untying=phase("untie");
