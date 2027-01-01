@@ -95,7 +95,7 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
       prior={e.result.round===2&&first&&"shots" in first?first:undefined}/>)}
     {repair&&(typeof repair==="string"?<p role="alert">{repair}</p>:<article className="wr-record">
       <strong>复用已收回执 · 仅校正大小写、引号与换行</strong>
-      {repair.changes.map(c=><p key={c.shot}>第 {c.shot} 镜　{c.before} → <b>{c.exact}</b>（原文第 {c.offset+1} 字符）</p>)}
+      {repair.changes.map(c=><p key={c.shot}>第 {c.shot} 镜 {c.before} → <b>{c.exact.replace(/\r?\n/g," ↵ ")}</b>（原文第 {c.offset+1} 字符）</p>)}
       <button disabled={locked} onClick={()=>edit({type:"repairWriterQuotes",requestId:repair.entry.requestId,
         responseId:repair.entry.responseId,changes:repair.changes},"本地校正原文短引")}>按上方原文校正短引 · 不重发，可撤销</button>
     </article>)}
