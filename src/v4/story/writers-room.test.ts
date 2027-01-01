@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { compileAnimatic } from "../director";
 import { validateFilmOutline } from "../film";
 import { eventPrompt } from "../film/events";
+import { writerContext, writerPreview, type WriterEntry } from "./writer-session";
 import { decodeWriter, writerArt, writerFilm, writerJob, writerScript,
   type WriterDraft, type WriterInput, type WriterShot } from "./writers-room";
 
@@ -33,6 +34,81 @@ function settings() {
 }
 
 describe("三轮独立请求与证据约束", () => {
+  it("keeps the independent review blind to scripted answers and prior verdicts", () => {
+    const original = { ...input, previous: second, stageNotes: "镜1 焦点中心受遮挡" };
+    const hints = { ...second, analysis: ["作者的预设答案"], shots: [{ ...arrival,
+      title: "标题泄露交易", reveal: "只有导演知道的代价", withhold: "保密结果",
+      sourceQuote: "small parcel" }, unwrap] };
+    const job = writerJob(3, { ...original, previous: hints });
+    expect(job).toEqual(writerJob(3, original));
+    const payload = JSON.parse(job.prompt.split("\n").at(-1)!);
+    expect(payload.previous.shots[0]).toMatchObject({ action: arrival.action, line: arrival.line,
+      props: arrival.props, holderOut: arrival.holderOut });
+    for (const key of ["title", "reveal", "withhold", "sourceQuote"])
+      expect(payload.previous.shots[0]).not.toHaveProperty(key);
+    expect(payload.stageNotes).toBe(original.stageNotes);
+    expect(job.prompt).toContain("第几镜");
+    expect(job.prompt).toContain("不能证明交易");
+    expect(job.prompt).toContain("包装仍封闭");
+    expect(job.prompt).toContain("变化前");
+    expect(() => writerJob(3, { ...original, revision: {
+      analysis: ["旧终审"], blockers: ["缺镜"], priorRisks: [],
+    } })).toThrow("只适用于二稿重修");
+  });
+
+  it("uses the latest declined draft for revisions and reconstructs a legacy receipt only on an exact match", () => {
+    const entries: WriterEntry[] = [];
+    const work: Parameters<typeof writerContext>[0] = {
+      project: { id: "project", title: "包裹", scriptText: input.source },
+      episodes: [{ id: "one", title: "第一集" }], assets: [], scenes: [], shots: [],
+      film: { scriptRevision: "script", scriptSources: [], previousOutlines: [], variants: [],
+        proposals: [], candidates: [], adoptions: [], writers: { entries } },
+      stage: { worlds: [], bindings: [] },
+      production: { activeEpisodeId: "one", episodeTimelines: [], jobs: [], takes: [],
+        takeSelections: [], subtitleDocuments: [], episodeOverlays: [] },
+      timeline: { version: 1, width: 640, height: 360, frameRate: { num: 30, den: 1 }, tracks: [] },
+    };
+    const { brief, targetSeconds } = input;
+    const req = { round: 2 as const, brief, targetSeconds };
+    function record(result: WriterEntry["result"]) {
+      const { input: ctx, ...basis } = writerContext(work, { ...req, round: result.round });
+      entries.push({ ...basis, requestId: "r" + entries.length, responseId: "s" + entries.length,
+        model: "m", bodyDigest: "digest", brief, targetSeconds, createdAt: 1,
+        ...(ctx.stageNotes ? { stageNotes: ctx.stageNotes } : {}), result });
+    }
+    record(decodeWriter(1, input, first));
+    const prior = decodeWriter(2, { ...input, previous: first }, {
+      ...second, art: [{ name: "吉姆", look: "灰色呢大衣" }],
+      shots: [{ ...arrival, action: "吉姆把捆着的纸包搁上桌。", props: ["纸包", "发梳"] }, unwrap],
+    });
+    record(prior);
+    const rejection = { round: 3 as const, pass: false, analysis: ["看到包装不等于看到内容物。"],
+      blockers: ["第1镜，未拆包却列出发梳。"] };
+    record(rejection);
+    const next = writerContext(work, req);
+    expect(next.parentId).toBe("r2");
+    expect(next.input.previous).toEqual(prior);
+    expect(next.input.revision).toEqual({ analysis: rejection.analysis, blockers: rejection.blockers,
+      priorRisks: first.analysis });
+    const rewrite = writerJob(2, next.input);
+    expect(rewrite.prompt).toContain("揭开前从可见道具");
+    expect(JSON.parse(rewrite.prompt.split("\n").at(-1)!).previous).toEqual(prior);
+    const repaired = decodeWriter(2, next.input, { ...second, art: [] });
+    expect(repaired.art).toEqual(prior.art);
+    expect(repaired.shots[0]?.props).toEqual(["纸包"]);
+    const { layout, film } = writerPreview(work, entries[0]!);
+    const legacy = [layout.review, ...film.warnings, "上版未通过，结合以下终审反馈重新修订第一稿。",
+      ...rejection.blockers].join("\n");
+    const replay = writerContext(work, req, { stageNotes: legacy });
+    expect(replay.input.previous).toEqual(entries[0]!.result);
+    expect(replay.input.stageNotes).toBe(legacy);
+    expect(replay.input.revision).toBeUndefined();
+    expect(writerContext(work, req, { stageNotes: legacy + "多余批注" })).toEqual(next);
+    expect(() => writerContext(work, { ...req, round: 3 })).toThrow("不会再次发送");
+    entries[2]!.parentId = "r0";
+    expect(() => writerContext(work, req)).toThrow("无法对应");
+  });
+
   it("keeps the full original and provides a strict, phase-specific contract", () => {
     const job = writerJob(1, input);
     expect(job.task).toBe("director");

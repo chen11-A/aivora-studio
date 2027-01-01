@@ -488,6 +488,7 @@ export function App() {
           {failed ? <AlertCircle size={13} strokeWidth={1.75} aria-hidden="true" /> : <CheckCircle2 size={13} strokeWidth={1.75} aria-hidden="true" />}
           {activity || rendering || (decoding && !failed ? "正在解码预览帧，请稍候再切换工程…" : status)}
         </span>
+        {activity==="导演正在编剧和审稿"&&snapshot&&<button onClick={()=>{void window.aivoraV4.request({kind:"stopAutoWriter",projectId:snapshot.project.id}).then(()=>setActivity("正在停止，当前请求完成后保留回执")).catch(actionFailed);}}>停止后续调用</button>}
         <span>{snapshot ? `修订 ${snapshot.revision} · ${shotCount} 镜 · ${videoClips.length} 已采用 · ${totalTime}` : "v4 独立 SQLite WAL 工程"}</span>
       </footer>
     </div>

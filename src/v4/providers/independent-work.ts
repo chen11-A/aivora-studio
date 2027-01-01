@@ -30,7 +30,12 @@ export function inspectIndependent(db:DatabaseSync,request:PreparedRequest,ctx:W
       request.target.targetId!=="writer:"+work.round)reject();
   }else if(request.scope.provider!=="google"||request.task!=="video"||!work.shotId.trim()||
     request.target.targetId!==work.shotId+":"+request.attemptId)reject();
-  const rows=db.prepare(`
+  const rows=openOrders(db,afterReserve?id:"");
+  return inspectRows(request,ctx,rows);
+}
+
+export function openOrders(db:DatabaseSync,except=""){
+  return db.prepare(`
     SELECT d.request_id,d.account_id,d.billing_scope,d.model,d.model_version,d.target_revision,
       d.bound_micros_usd,d.funding_kind,d.proof_id,d.paid_provider,d.state,d.response_id,d.validated_payload_sha256,
       o.project_id,o.task,o.scope_json,o.target_json,o.created_at,
@@ -44,7 +49,10 @@ export function inspectIndependent(db:DatabaseSync,request:PreparedRequest,ctx:W
     LEFT JOIN provider_video_receipt v USING(request_id)
     LEFT JOIN unclaimed_receipts u USING(request_id)
     WHERE s.request_id IS NULL AND d.request_id<>?
-    ORDER BY d.request_id`).all(afterReserve?id:"");
+    ORDER BY d.request_id`).all(except);
+}
+function inspectRows(request:PreparedRequest,ctx:WorkContext,rows:ReturnType<typeof openOrders>){
+  const {work}=ctx;const {id}=request,project=request.target.projectId;
   let heldMicrosUsd=0;
   const rounds=new Set<number>();
   const bodyHash=digest(request.body);

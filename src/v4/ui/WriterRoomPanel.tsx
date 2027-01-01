@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
 import { activeEntries, writerPreview, type WriterEntry } from "../story/writer-session";
+import { directorRunState } from "../story/director-run";
 import { writerScript, type WriterDraft } from "../story/writers-room";
 import { previewQuoteRepair } from "../story/quote-repair";
 import { RoomStage } from "./RoomStage";
@@ -17,7 +18,7 @@ function DraftTable({draft,prior}:{draft:WriterDraft;prior?:WriterDraft}){
     <details><summary>逐镜核对原文、对白、持物与机位</summary>
       <div className="wr-shots">{draft.shots.map((shot,i)=>
         <article key={i}>
-          <strong>{String(i+1).padStart(2,"0")} {shot.title} · {shot.seconds} 秒</strong>
+          <strong>{String(i+1).padStart(2,"0")} {shot.title} · 稿中 {shot.seconds} 秒</strong>
           <p>{shot.location} · {shot.camera} · {shot.focus || "全场"}</p>
           <p>{shot.start} → {shot.action} → {shot.end}</p>
           {shot.line&&<p><b>{shot.speaker}</b> {shot.line}</p>}
@@ -36,6 +37,9 @@ function DraftTable({draft,prior}:{draft:WriterDraft;prior?:WriterDraft}){
 }
 function RecordView({entry,prior}:{entry:WriterEntry;prior?: WriterDraft}){
   const res=entry.result;
+  if(!res||typeof res!=="object"||!("invalid" in res)&&(
+    !Array.isArray(res.analysis)||("shots" in res? !draftRecord(res): !Array.isArray(res.blockers))))
+    return <details><summary>记录不完整，查看原始内容</summary><pre>{JSON.stringify(res,null,2)}</pre></details>;
   return <article className="wr-record">
     <strong>{phases[res.round-1]} {entry.model}</strong>
     {"invalid" in res?<div role="alert"><p>收到返回，但不能用于拍摄。{res.invalid}</p>
@@ -52,72 +56,130 @@ function RecordView({entry,prior}:{entry:WriterEntry;prior?: WriterDraft}){
     </details>
   </article>;
 }
-export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
-  const entries=activeEntries(w),last=entries.at(-1);
-  const repair=useMemo(()=>{
-    if(!last||!("invalid" in last.result)||!last.result.invalid.includes("短引无法定位"))return;
-    try{return previewQuoteRepair(w);}catch(e){return e instanceof Error?e.message:"不能安全恢复。";}
-  },[w,last]);
-  const [brief,setBrief]=useState(last?.brief??"从原文中选择一段完整、适合短剧的关键情节，保留人物关系、重要道具和揭示顺序。用自然中文对白，按原作时代统一美术。");
-  const [seconds,setSeconds]=useState(String(last?.targetSeconds??w.project.intent?.targetDurationSec??30));
-  const [checked,setChecked]=useState("");
-  const drafts=entries.filter(x=>"shots" in x.result);
-  const draft=drafts.at(-1);
-  const preview=useMemo(()=>{
-    if(!draft)return;
-    try{return writerPreview(w,draft);}catch(e){return e instanceof Error?e.message:"排练依据无法恢复。";}
-  },[draft,w]);
-  const review=last&&"pass" in last.result ? last.result:undefined;
-  const round=!last?1:last.result.round===1?2:last.result.round===2?3:2;
-  const current=draft?.requestId??"";
-  const approved=checked===current&&!!current;
-  const locked=dirty||busy;
-  const past=(w.film.writers?.entries??[]).filter(e=>!entries.includes(e));
-  const good=preview&&typeof preview!=="string";
-  const first=drafts[0]?.result;
-  return <section className="panel writer-room">
-    <div className="row between wrap"><h2>AI 编剧与导演</h2><small>原文保留 · 两稿 · 三轮审看</small></div>
-    <div className="wr-steps">{phases.map((p,i)=>
-      <span key={p} className={entries.some(e=>e.result.round===i+1&&!("invalid" in e.result))?"has-result":""}>{i+1} {p}</span>)}</div>
-    {dirty&&<p role="status">请保存文本后再核价，未保存的文字不会外发。</p>}
+const defaultBrief="从原文中选择一段完整、适合短剧的关键情节，保留人物关系、重要道具和揭示顺序。用自然中文对白，按原作时代统一美术。";
+
+function draftRecord(r:WriterEntry["result"]|undefined):r is WriterDraft {
+  return !!r&&typeof r==="object"&&"shots" in r&&Array.isArray(r.shots)&&r.shots.length>0&&
+    r.shots.every(s=>s&&Array.isArray(s.props)&&Array.isArray(s.cast))&&
+    (!r.art||Array.isArray(r.art)&&r.art.every(a=>a&&typeof a.look==="string"&&typeof a.name==="string"));
+}
+
+function WriterProcess({entries,past,snapshot:w}:{entries:WriterEntry[];past:WriterEntry[];snapshot:Snapshot}) {
+  const first=entries[0]?.result;
+  return <>
+    {entries.map(e=><RecordView key={e.requestId} entry={e}
+      prior={e.result?.round===2&&draftRecord(first)?first:undefined}/>)}
     {past.length>0&&<details><summary>历史原文及编导记录 · {past.length} 份</summary>
       {[...new Set(past.map(e=>e.sourceId))].map(id=><details key={id}><summary>阅读原文</summary>
         <pre>{w.film.scriptSources.find(s=>s.id===id)?.text}</pre></details>)}
       {past.map(e=><RecordView key={e.requestId} entry={e}/>)}</details>}
-    <div className="wr-fields">
-      <label className="field">本段改编要求<textarea aria-label="本段改编要求" value={brief} disabled={!!last||locked}
-        onChange={e=>setBrief(e.target.value)} maxLength={1600} rows={3}/></label>
-      <label className="field">目标秒数<input aria-label="本段目标秒数" type="number" min={6} max={90} step={1}
-        value={seconds} disabled={!!last||locked} onChange={e=>setSeconds(e.target.value)}/></label>
+  </>;
+}
+
+export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
+  const entries=useMemo(()=>activeEntries(w),[w]);
+  const run=useMemo(()=>directorRunState(entries),[entries]);
+  const last=entries.at(-1);
+  const repair=useMemo(()=>{
+    if(!last?.result||typeof last.result!=="object"||!("invalid" in last.result)||
+       typeof last.result.invalid!=="string"||!last.result.invalid.includes("短引无法定位"))return;
+    try{return previewQuoteRepair(w);}catch(e){return e instanceof Error?e.message:"不能安全恢复。";}
+  },[w,last]);
+  const intent=w.project.intent?.targetDurationSec;
+  const [customBrief,setBrief]=useState(defaultBrief);
+  const [customSeconds,setSeconds]=useState(String(intent&&Number.isInteger(intent)&&intent>=6&&intent<=90?intent:30));
+  // A resumed batch always displays and sends its own frozen brief.
+  const brief=last?.brief??customBrief,seconds=last?String(last.targetSeconds):customSeconds;
+  const [checked,setChecked]=useState("");
+  const [expanded,setExpanded]=useState(false);
+  const draft=entries.findLast(x=>draftRecord(x.result));
+  const preview=useMemo(()=>{
+    if(!draft)return;
+    try{return writerPreview(w,draft);}catch(e){return e instanceof Error?e.message:"排练依据无法恢复。";}
+  },[draft,w]);
+  const review=last?.result&&typeof last.result==="object"&&"pass" in last.result ? last.result:undefined;
+  const current=JSON.stringify([w.project.id,w.revision,draft?.requestId,last?.requestId]);
+  const approved=checked===current&&!!draft;
+  const locked=dirty||busy;
+  const past=(w.film.writers?.entries??[]).filter(e=>!entries.includes(e));
+  const good=!!preview&&typeof preview!=="string";
+  const ready=run.state==="ready"&&good;
+  const blocked=run.state==="blocked"||typeof preview==="string";
+  const next=run.next;
+  const canRun=run.state==="run"&&!blocked&&!!next;
+  const valid=!!brief.trim()&&Number.isInteger(Number(seconds))&&Number(seconds)>=6&&Number(seconds)<=90;
+  const request={projectId:w.project.id,revision:w.revision,brief:brief.trim(),targetSeconds:Number(seconds)};
+  const approval=<label className="wr-accept">
+    <input type="checkbox" disabled={locked} checked={approved} onChange={e=>setChecked(e.target.checked?current:"")}/>
+    我已核对第二稿和 3D 机位、持物、出入动作，认可当前排练方案</label>;
+  const stage=good&&<section className="wr-preview">
+    <div className="row between wrap">
+      <h3>{ready?"终审稿":"最近拍摄稿"} · {preview.draft.shots.length} 镜</h3>
+      <span>排练 {preview.film.estimatedSeconds.toFixed(2)} 秒 · 目标 {seconds} 秒</span>
     </div>
-    <p className="wr-note">每轮先看报价，确认后才发送给 OpenAI。包含已保存的原文和改编要求，后续轮次附拍摄稿和本地排练摘要。不会上传视频、图片或音轨。</p>
-    {entries.map(e=><RecordView key={e.requestId} entry={e}
-      prior={e.result.round===2&&first&&"shots" in first?first:undefined}/>)}
+    <pre className="wr-script">{preview.film.script}</pre>
+    {preview.film.warnings.map((v,i)=><p className="wr-warning" key={i}>{v}</p>)}
+    {!canRun&&<DraftTable draft={preview.draft}/>}
+    <RoomStage key={current} input={preview.input} draft={preview.draft}/>
+  </section>;
+
+  return <section className="panel writer-room">
+    <div className="row between wrap">
+      <h2>AI 编剧与导演</h2>
+      <small className={ready?"wr-ok":blocked?"wr-warning":""}>
+        {ready?"终审通过，待你采用":blocked?"需要你判断":last?"已保存进度":"两稿 · 3D 排练 · 独立终审"}
+      </small>
+    </div>
+    {dirty&&<p role="status">请先保存原文，未保存的文字不会外发。</p>}
+    {canRun&&<>
+      {!last?<div className="wr-fields">
+        <label className="field">本段改编要求<textarea aria-label="本段改编要求" value={brief} disabled={locked}
+          onChange={e=>setBrief(e.target.value)} maxLength={1600} rows={3}/></label>
+        <label className="field">目标秒数<input aria-label="本段目标秒数" type="number" min={6} max={90} step={1}
+          value={seconds} disabled={locked} onChange={e=>setSeconds(e.target.value)}/></label>
+      </div>:<p role="status">{run.reason} 本段目标 {seconds} 秒。</p>}
+      {!valid&&<p className="wr-warning">请填写改编要求，目标时长为 6 到 90 整秒。</p>}
+      <div className="wr-launch">
+        <button className="primary" disabled={locked||!valid}
+          onClick={()=>void act({kind:"autoWriter",...request},"导演正在编剧和审稿")}>
+          {last?"继续交给导演":"交给导演"}</button>
+        <p className="wr-note">确认费用后，OpenAI 按原文和排练摘要编剧、改稿，最多终审三次。仅发文字，由你决定是否采用。</p>
+      </div>
+    </>}
+    {blocked&&<div className="wr-result" role="alert">
+      {run.state==="blocked"&&<strong>{run.reason}</strong>}
+      {typeof preview==="string"&&<p>{preview}</p>}
+      {last?.result&&typeof last.result==="object"&&"invalid" in last.result&&<p>{String(last.result.invalid)}</p>}
+      {Array.isArray(review?.blockers)&&!!review.blockers.length&&<ul>{review.blockers.map((v,i)=><li key={i}>{String(v)}</li>)}</ul>}
+    </div>}
     {repair&&(typeof repair==="string"?<p role="alert">{repair}</p>:<article className="wr-record">
       <strong>复用已收回执 · 仅校正大小写、引号与换行</strong>
       {repair.changes.map(c=><p key={c.shot}>第 {c.shot} 镜 {c.before} → <b>{c.exact.replace(/\r?\n/g," ↵ ")}</b>（原文第 {c.offset+1} 字符）</p>)}
       <button disabled={locked} onClick={()=>edit({type:"repairWriterQuotes",requestId:repair.entry.requestId,
         responseId:repair.entry.responseId,changes:repair.changes},"本地校正原文短引")}>按上方原文校正短引 · 不重发，可撤销</button>
     </article>)}
-    {typeof preview==="string"&&<p role="alert">{preview}</p>}
-    {good&&<div className="wr-preview">
-      <h3>第 {preview.draft.round} 稿 · {preview.draft.shots.length} 镜 · {preview.film.estimatedSeconds.toFixed(2)} 秒</h3>
-      {preview.film.warnings.map((v,i)=><p key={i}>{v}</p>)}
-      <RoomStage key={current} input={preview.input} draft={preview.draft}/>
-    </div>}
-    {!(last&&"invalid" in last.result)&&(!draft||good)&&<>
-      {good&&(round===3||review?.pass)&&<label className="wr-accept">
-        <input type="checkbox" disabled={locked} checked={approved} onChange={e=>setChecked(e.target.checked?current:"")}/>
-        我已核对第二稿和 3D 机位、持物、出入动作，认可当前排练方案</label>}
-      {review?.pass&&last&&draft?
-        <button className="primary" disabled={locked||!approved} onClick={()=>edit({type:"adoptWriterDraft",
-          reviewId:last.requestId,draftId:draft.requestId,planReviewed:true},"采用第二稿、分镜和场次调度")}>
-          采用第二稿与 3D 调度 · 可撤销</button>:
-        <button className="primary" disabled={locked||!brief.trim()||!Number.isInteger(Number(seconds))||Number(seconds)<6||Number(seconds)>90||
-          (round===3&&!approved)} onClick={()=>void act({kind:"cloudWriter",projectId:w.project.id,revision:w.revision,
-            round,brief:brief.trim(),targetSeconds:Number(seconds)},phases[round-1]!)}>
-          {review?"按退回意见重修第二稿":"第 "+round+" 轮 · "+phases[round-1]} · 先核价</button>}
+    {!canRun&&stage}
+    {ready&&last&&draft&&<>
+      {approval}
+      <button className="primary" disabled={locked||!approved} onClick={()=>edit({type:"adoptWriterDraft",
+        reviewId:last.requestId,draftId:draft.requestId,planReviewed:true},"采用第二稿、分镜和场次调度")}>
+        采用第二稿与 3D 调度 · 可撤销</button>
+      <p className="wr-note">采用后另存拍摄稿，保留小说原文、现有素材和时间线。</p>
     </>}
-    {review?.pass&&<p>采用时新建拍摄稿修订，保留小说原文与原有素材。时间线不自动改动。</p>}
+    <details className="wr-process" onToggle={event=>setExpanded(event.currentTarget.open)}>
+      <summary>{canRun?"查看创作过程与逐轮操作":"查看创作过程与原始记录"}</summary>
+      {expanded&&<>
+        {last&&<p>本段要求 · {brief} · {seconds} 秒</p>}
+        {canRun&&stage}
+        {canRun&&next&&<>
+          {next===3&&approval}
+          <button disabled={locked||!valid||(next===3&&!approved)}
+            onClick={()=>void act({kind:"cloudWriter",...request,round:next},phases[next-1]!)}>
+            {review?"按退回意见重修第二稿":"第 "+next+" 轮 · "+phases[next-1]} · 先核价</button>
+          <p className="wr-note">手动操作仅执行这一轮。每轮先核价，确认后才发送。</p>
+        </>}
+        <WriterProcess entries={entries} past={past} snapshot={w}/>
+      </>}
+    </details>
   </section>;
 }

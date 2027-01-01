@@ -34,7 +34,27 @@ export function writerPreview(w:Work,entry:WriterEntry) {
   return {film,draft,input,layout:roomLayout(input,draft)};
 }
 
-export function writerContext(w:Work,request:WriterRequest) {
+function rejection(entries:WriterEntry[]) {
+  const last=entries.at(-1);
+  if (!last || !("pass" in last.result) || last.result.pass) return;
+  const first=entries[0], prior=entries.at(-2);
+  if (!prior || prior.requestId!==last.parentId || prior.result.round!==2 || !("shots" in prior.result) ||
+      !first || first.result.round!==1 || !("shots" in first.result) || !last.result.blockers.length ||
+      entries.some((entry,i)=>entry.parentId!==(entries[i-1]?.requestId??null) ||
+        entry.episodeId!==last.episodeId || entry.sourceId!==last.sourceId ||
+        entry.brief!==last.brief || entry.targetSeconds!==last.targetSeconds))
+    throw Error("退回意见与待修稿、原始改编要求无法对应，不能重修。");
+  const earlier=entries.slice(1,-1).flatMap(e=>"blockers" in e.result?e.result.blockers:[]);
+  return {
+    first, prior, review:last.result,
+    // Keep earlier cautions distinct from unresolved findings in the latest cut.
+    priorRisks:[...new Set([...first.result.analysis.slice(0,6), ...earlier.slice(-6)])],
+  };
+}
+
+/** stored is for receipt replay and citation recovery only. Newly prepared jobs
+ * always use the most recent reviewed draft, even on pre-upgrade projects. */
+export function writerContext(w:Work,request:WriterRequest,stored?:Pick<WriterEntry,"stageNotes">) {
   const {round,brief,targetSeconds}=request;
   const source=w.project.scriptText;
   const episodeId=w.production.activeEpisodeId ?? w.episodes[0]?.id;
@@ -43,20 +63,34 @@ export function writerContext(w:Work,request:WriterRequest) {
     throw Error("请先保存 1 至 60000 字原文，填写拍摄要求和 6 至 90 秒的目标时长。长篇请先选段。");
   const entries=activeEntries(w), last=entries.at(-1);
   if(last&&"invalid" in last.result)throw Error("上一单需先核对，不能自动续写。");
-  const retry=last?.result.round===3&&"pass" in last.result&&!last.result.pass;
+  const retry=rejection(entries);
   if((!last&&round!==1)||(last&&round!==(retry?2:last.result.round+1)))
     throw Error("需要按顺序完成两稿和终审，已返回的步骤不会再次发送。");
   if(last&&(brief!==last.brief||targetSeconds!==last.targetSeconds))
     throw Error("本轮的拍摄要求或时长发生变化，禁止沿用其他版本。");
   const input:WriterInput={source,brief,targetSeconds};
   if (last) {
-    const prior=retry?entries.find(item=>item.result.round===1):last;
-    if (!prior||!("shots" in prior.result))throw Error("缺少上轮导出的完整拍摄稿。");
+    let prior=retry?.prior??last;
+    // Historical rewrites were grounded on draft one. Reconstruct only when
+    // the entire archived preview and all original rejection notes still match.
+    const legacy="上版未通过，结合以下终审反馈重新修订第一稿。";
+    if(retry && stored?.stageNotes?.includes(legacy)) {
+      const {layout,film}=writerPreview(w,retry.first);
+      const notes=[layout.review,...film.warnings,legacy,...retry.review.blockers].join("\n");
+      if(stored.stageNotes===notes) prior=retry.first;
+    }
+    if (!("shots" in prior.result))throw Error("缺少上轮导出的完整拍摄稿。");
     input.previous=prior.result;
     const {layout,film}=writerPreview(w,prior);
-    const corrections=retry&&"blockers" in last.result ?
-      ["上版未通过，结合以下终审反馈重新修订第一稿。",...last.result.blockers] : [];
-    input.stageNotes=[layout.review,...film.warnings,...corrections].join("\n");
+    const notes=[layout.review,...film.warnings];
+    if(retry){
+      if(prior===retry.first) notes.push(legacy,...retry.review.blockers);
+      else {
+        input.revision={analysis:retry.review.analysis,blockers:retry.review.blockers,priorRisks:retry.priorRisks};
+        notes.push("按最近被退回的完整拍摄稿重修。",...retry.review.blockers);
+      }
+    }
+    input.stageNotes=notes.join("\n");
   }
   return {input,sourceId:w.film.scriptRevision,episodeId,parentId:last?.requestId??null,projectBasis:writerBasis(w)};
 }

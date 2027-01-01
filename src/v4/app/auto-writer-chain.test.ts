@@ -1,0 +1,176 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { instanceKey } from "../core/instance";
+import { createProject, openProject } from "../core/repository";
+import { RuntimeStore } from "../providers";
+import { digest } from "../providers/contracts";
+import { activeEntries } from "../story/writer-session";
+import type { WriterRound } from "../story/writers-room";
+import type { TimelineDocument } from "../timeline";
+import type { SingleCloudReview } from "./contracts";
+import { executeMainCloudRequest, type MainCloudHost } from "./main-cloud";
+import { ProviderSettingsStore } from "./provider-settings";
+import { replayUnclaimedReceipts } from "./project-dialogs";
+import { ingestProjectReceipts } from "./receipt-ingestor";
+import { bindRequest, ownsRequest } from "./request-owner";
+import { VisionApprovalSession } from "./vision-review";
+
+vi.mock("electron", () => ({ dialog: {}, safeStorage: {} }));
+
+const model = "gpt-4.1-mini";
+const source = "Her hands cradled a mug. She put it down.";
+const blocker = "第二镜杯子从手里跳到桌上，补出放下的过程。";
+const rejected = "杯子忽然出现在桌面。";
+const revised = "小雨双手放低杯子，杯底落桌再松手。";
+function draft(round: 1 | 2, action: string, analysis: string) {
+  const first = {
+    title: "捧杯", location: "房间", cast: ["小雨"], props: ["杯子"], framing: "wide", camera: "向窗",
+    focus: "小雨", action: "她捧着杯子。", speaker: "", line: "", start: "双手捧杯", end: "仍在手中",
+    holderIn: "小雨", holderOut: "小雨", reveal: "握杯", withhold: "", seconds: 3, sourceQuote: "cradled a mug",
+  };
+  const second = { ...first, title: "放下", framing: "close", action, focus: "杯子", reveal: "不再握杯",
+    holderOut: "桌面", end: "杯在桌上", seconds: 4, sourceQuote: "She put it down." };
+  return { round, analysis: [analysis], shots: [first, second], art: [{ name: "杯子", look: "搪瓷白杯" }] };
+}
+
+it.each([
+  { name: "改动作后独立重审，通过只留待采用稿", changed: true },
+  { name: "只改分析不改变送审正文，拦截重复审稿", changed: false },
+])("编剧退回与收件恢复 · $name", async ({ changed }) => {
+  const root = mkdtempSync(join(tmpdir(), "v4-writer-chain-"));
+  const directory = join(root, "project"), owners = join(root, "owners");
+  const store = new RuntimeStore(join(root, "runtime.sqlite"));
+  let repo = createProject<TimelineDocument>(directory, {
+    title: "杯子", scriptText: source, episodes: [{ id: "one", title: "第一集" }],
+    timeline: { version: 1, width: 640, height: 360, audioMode: "native", frameRate: { num: 30, den: 1 },
+      tracks: [{ id: "main", kind: "video", clips: [] }] },
+  });
+  const replies = [
+    draft(1, "她把杯子放下。", "首稿分析"),
+    draft(2, rejected, "第一次改稿分析"),
+    { round: 3, analysis: ["缺少触桌动作"], pass: false, blockers: [blocker] },
+    draft(2, changed ? revised : rejected, "第二次改稿分析"),
+    { round: 3, analysis: ["相邻镜手物连续"], pass: true, blockers: [] },
+  ];
+  const bodies: string[] = [];
+  const transport = vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.method !== "POST" || typeof init.body !== "string") throw Error("意外请求");
+    const answer = replies[bodies.length];
+    bodies.push(init.body);
+    if (!answer) throw Error("超出离线响应数量");
+    return Response.json({ id: "resp_" + bodies.length, model, status: "completed", output: [{
+      type: "message", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify(answer) }],
+    }] });
+  });
+  vi.stubGlobal("fetch", transport);
+  try {
+    const scope = { provider: "openai" as const, accountId: "offline", credentialRevision: "one",
+      billingScope: "unverified", remoteProjectId: "proj_fixture" };
+    store.setPolicy({ grantOnlyMode: false });
+    store.saveAccount({ scope, label: "离线", fundingTier: "tier3_unverified", grantCeilingMicrosUsd: 0,
+      keyCipher: "fixture-fake-key", checkedAt: Date.now(),
+      models: [{ id: model, version: model, methods: [], status: "listed-only" }] });
+    store.setRoute({ task: "director", accountId: scope.accountId, credentialRevision: scope.credentialRevision, modelId: model });
+    const providers = new ProviderSettingsStore(store, { secureStorageAvailable: () => true,
+      decryptSecret: v => v, encryptSecret: v => v, transport: async () => { throw Error("不应发现目录"); } });
+    const instance = () => instanceKey(directory);
+    const runtime = Object.create(store) as RuntimeStore;
+    runtime.authorizeRequest = (...args) => {
+      bindRequest(owners, args[0].id, instance());
+      return store.authorizeRequest(...args);
+    };
+    const tools = { ffmpegPath: "", ffprobePath: "" };
+    const project = () => ({ kind: "project" as const, directory, snapshot: repo.snapshot() });
+    const host: MainCloudHost = {
+      runtimeStore: runtime, providers, vision: new VisionApprovalSession(), sessionEpoch: 1,
+      instanceKey: instance(), currentInstance: instance, ownsRequest: id => ownsRequest(owners, id, instance()),
+      stagingRoot: root, mediaTools: () => tools, getPendingBatch: () => undefined,
+      setPendingBatch: () => undefined, setActiveController: () => undefined,
+      send: async msg => {
+        if (msg.kind === "snapshot") return project();
+        if (msg.kind !== "ingestReceipts" || msg.projectId !== repo.snapshot().project.id) throw Error("意外工程操作");
+        const claimedIds = await ingestProjectReceipts(repo, msg.receipts, tools);
+        return { kind: "receiptsIngested", directory, snapshot: repo.snapshot(), claimedIds };
+      },
+    };
+    const projectId = repo.snapshot().project.id;
+    const quote = async (round: WriterRound) => {
+      const response = await executeMainCloudRequest({ kind: "cloudWriter", projectId, revision: repo.snapshot().revision,
+        brief: "按原作拍出两个连续动作", targetSeconds: 7, round }, host);
+      if (response.kind !== "cloudReview") throw Error("未返回本地报价");
+      expect(response.review.reason).toBeUndefined();
+      return response.review;
+    };
+    const replay = () => replayUnclaimedReceipts(store, owners, instance, host.send, project());
+    const confirm = (q: SingleCloudReview, stamp = q.independentWork?.stamp) => executeMainCloudRequest({
+      kind: "confirmCloud", projectId, revision: q.revision, consent: true, digest: q.digest,
+      paidLimitMicrosUsd: q.ceilingMicrosUsd, ...(stamp ? { preserveReviewStamp: stamp } : {}),
+    }, host);
+    const reviews: SingleCloudReview[] = [];
+    let held = 0;
+    for (const round of [1, 2, 3, 2, 3] as const) {
+      const n = reviews.length;
+      if (n === 4 && !changed) {
+        await expect(quote(3)).rejects.toThrow("相同请求内容");
+        break;
+      }
+      if (n === 3) {
+        const stale = await quote(2);
+        await expect(confirm(stale, reviews[2]!.independentWork!.stamp)).rejects.toThrow("保留全部旧预占");
+        expect(store.ledger.find(stale.requestId)).toBeFalsy();
+      }
+      const q = await quote(round);
+      expect(transport).toHaveBeenCalledTimes(n);
+      if (n) expect(q.independentWork).toMatchObject({ heldMicrosUsd: held, count: n });
+      if (n === 3) {
+        expect(q.requestText).toContain(rejected);
+        expect(q.requestText).toContain(blocker);
+      }
+      if (n === 4) {
+        expect(q.requestText).toContain(revised);
+        expect(q.requestText).not.toContain(blocker);
+        expect(q.requestText).not.toContain("第二次改稿分析");
+      }
+      expect((await confirm(q)).kind).toBe("project");
+      expect(transport).toHaveBeenCalledTimes(n + 1);
+      expect(digest(bodies[n]!)).toBe(q.bodySha256);
+      await expect(confirm(q)).rejects.toThrow();
+      expect(activeEntries(repo.snapshot())).toHaveLength(n);
+      expect(store.listUnclaimedReceipts(projectId).map(r => r.requestId)).toEqual([q.requestId]);
+      if (n === 2) {
+        // A crash between writing the denial to the runtime and projecting it into the project.
+        repo.close();
+        repo = openProject<TimelineDocument>(directory);
+        await expect(quote(3)).rejects.toThrow("相同请求内容");
+      }
+      const recovered = await replay();
+      expect(recovered.lastProjectWarning).toBeUndefined();
+      expect(store.listUnclaimedReceipts(projectId)).toEqual([]);
+      expect((await replay()).snapshot.revision).toBe(recovered.snapshot.revision);
+      const entries = activeEntries(recovered.snapshot);
+      expect(entries).toHaveLength(n + 1);
+      expect(entries[n]).toMatchObject({ requestId: q.requestId, responseId: "resp_" + (n + 1),
+        parentId: reviews.at(-1)?.requestId ?? null, bodyDigest: q.bodySha256, result: replies[n] });
+      if (n === 2) await expect(quote(3)).rejects.toThrow("按顺序");
+      reviews.push(q);
+      held += q.ceilingMicrosUsd;
+      expect(store.ledger.scopeUsage(scope.billingScope)).toEqual({ heldMicrosUsd: held, settledMicrosUsd: 0 });
+    }
+    if (changed) await expect(quote(2)).rejects.toThrow("按顺序");
+    expect(transport).toHaveBeenCalledTimes(changed ? 5 : 4);
+    expect(new Set(bodies).size).toBe(reviews.length);
+    expect(repo.snapshot().project.scriptText).toBe(source);
+    expect(repo.snapshot().shots).toEqual([]);
+    for (const q of reviews) expect(store.ledger.find(q.requestId)).toMatchObject({
+      state: "candidate", bound_micros_usd: q.ceilingMicrosUsd,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+    repo.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

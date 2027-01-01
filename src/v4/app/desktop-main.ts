@@ -1,3 +1,4 @@
+import { desktopDirector } from "./director-desktop";
 import { copyDialog, importDialog, replayUnclaimedReceipts } from "./project-dialogs";
 import { exportDialog } from "./export-dialog";
 import { renderSession } from "./render-session";
@@ -468,7 +469,7 @@ void app.whenReady().then(async () => {
     if (switching || (change && pendingRequests)) throw Error("工程操作尚未完成，请稍后切换。");
     if (change) { switching = true; sessionEpoch++; }
     pendingRequests++;
-    return dispatch(request).finally(() => { pendingRequests--; if (change) switching = false; });
+    return desktopDirector(request,dispatch,runtimeStore,mainWindow!,()=>JSON.stringify([requireInstance(),sessionEpoch,quitting]),pendingRequests>1).finally(() => { pendingRequests--; if (change) switching = false; });
   });
   await mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
   externalSyncTimer = setInterval(() => {

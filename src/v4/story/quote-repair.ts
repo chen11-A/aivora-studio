@@ -39,7 +39,7 @@ export function previewQuoteRepair(w:ProjectContent<TimelineDocument>) {
   const original=entry.result, raw=original.received;
   const before={...w,film:{...w.film,writers:{...w.film.writers,
     entries:w.film.writers!.entries.filter(e=>e!==entry)}}};
-  const ctx=writerContext(before,{brief:entry.brief,targetSeconds:entry.targetSeconds,round:original.round});
+  const ctx=writerContext(before,{brief:entry.brief,targetSeconds:entry.targetSeconds,round:original.round},entry);
   if(ctx.projectBasis!==entry.projectBasis||ctx.input.stageNotes!==entry.stageNotes||ctx.parentId!==entry.parentId||
     ctx.sourceId!==entry.sourceId||ctx.episodeId!==entry.episodeId)throw Error("稿件依据改变，请重新核对。");
   if(!raw||typeof raw!=="object"||!("shots" in raw)||!Array.isArray(raw.shots)||raw.shots.length>48)

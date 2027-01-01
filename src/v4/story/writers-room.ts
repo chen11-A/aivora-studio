@@ -11,6 +11,7 @@ export interface WriterInput {
   targetSeconds: number;
   previous?: WriterDraft;
   stageNotes?: string;
+  revision?: { analysis: string[]; blockers: string[]; priorRisks: string[] };
 }
 
 // Keep the transport vocabulary in the supported strict JSON-schema subset.
@@ -54,11 +55,12 @@ const craft = [
 
 const review = [
   "独立审读中文拍摄稿与原文。只返回 analysis、pass、blockers 和 round。不要改写第三稿。",
-  "先按镜号复述观众从可见动作和对白实际能获得什么，再同原文核对。不能把 reveal 目标当作已经看见。核说话人、人物知情、起因结果、悬念和物件身份。注意对白或构图提前泄露答案。",
+  "先当首次观看的观众。分析时写「第几镜、action 中可见的行为或 line 中听到的原话、能推出什么」。只承认具体可拍的动作及台词，心理描述、目的、reveal、小说和导演意图都不能补证。道具表、定妆、入出态、机位和排练仅用于检查画面能否成立、有无穿帮或泄露。",
   "独立从 source 找出这段戏的关键行动、代价、反应与反转。逐人检查从何时有理由知情，观众在转折前后各获得哪条新证据。人物做出选择的理由、付出的代价或结尾依赖的因果若拍摄稿根本没有交代，列为阻断。不可从读过的小说替观众补全。",
-  "复读每镜短引上下文。若改变原作顺序，须在成片中有可感知的时空转换或叙事动机，且仍能理解事件关系。短引重复或同一事件拆为多镜时勿凭引句位置机械判错。跨场要说明人、物如何到场，复查同物的来处、去向与可见时点。",
+  "若双方各为对方做出牺牲，分两人分别找镜号与动作或台词，查各自放弃什么、换回什么、这如何改变对方选择的意义或用途。外观变化或道具缺席不能证明交易已经发生，看到礼物不能证明付出的代价。只证明一方或只交换礼物、漏掉反转所依赖的另一方选择，必须退回。",
+  "若改变原作顺序，须在成片中有可感知的时空转换或叙事动机，且仍能理解事件关系。跨场要说明人、物如何到场，复查同物的来处、去向与可见时点。",
   "逐个检查相邻镜头的站位、手别、道具归属、纸面朝向、视线、入场和运动是否成立。机位变化不能顶替人物移动。核动作是否重复、对白是否放得下。允许范围内的删节、合理反应和换机位不应误报。",
-  "逐项比对 art 和同名实体在各镜头的可见状态。检查造型突变、道具提前露出、造型描述中夹带后文答案。没有定妆描述的物件只提示待核。",
+  "逐项比对 art 和同名实体在各镜头的可见状态。包装仍封闭却把内容物列入该镜 props 或 focus，会让它提前入画。全局定妆将剧情变化后的造型覆盖到变化前，会破坏因果。存在这些明确冲突应退回。没有定妆描述的物件只提示待核。",
   "analysis 给出 3 到 6 条有具体镜号和依据的独立结论。blockers 只列必须解决的问题，每项写镜号、冲突、最小改法。无硬冲突则 blockers 为空数组且 pass 为 true，否则 pass 为 false。不确定画面效果留待试片，不能声称看过实际影像。",
 ];
 
@@ -220,23 +222,47 @@ function basis(round: WriterRound, input: WriterInput) {
   if (![1, 2, 3].includes(round) || !input.source.trim() || input.source.includes("\0") ||
       !Number.isFinite(input.targetSeconds) || input.targetSeconds < 3 ||
       (round === 1 && input.previous !== undefined)) throw Error("请核对原文、目标时长和改编轮次。");
-  return round === 1 ? undefined : readDraft(round === 2 ? 1 : 2, input.source, input.previous);
+  if (input.revision) {
+    if (round !== 2) throw Error("退回意见只适用于二稿重修。");
+    noteList(input.revision.analysis, "终审意见", true);
+    if (!input.revision.blockers.length) throw Error("没有待修的退回问题。");
+    noteList(input.revision.priorRisks, "早前风险", false);
+  }
+  return round === 1 ? undefined : readDraft(round === 2 && !input.revision ? 1 : 2, input.source, input.previous);
+}
+
+// The final reviewer needs staging constraints, not a suggested interpretation.
+function screenDraft(draft: WriterDraft) {
+  return {
+    shots: draft.shots.map(({ location, cast, props, action, speaker, line, camera, start, end,
+      seconds, framing, focus, holderIn, holderOut }) => ({
+      location, cast, props, action, speaker, line, camera, start, end, seconds, framing, focus, holderIn, holderOut,
+    })),
+    art: draft.art ?? [],
+  };
 }
 
 export function writerJob(round: WriterRound, input: WriterInput): Extract<JobInput, {task:"director"}> {
   const previous = basis(round, input);
   const rules = round === 3 ? review : [...craft, round === 1
     ? "第一轮由编剧读原文，分析之后给出可直接拍摄的第一稿。"
-    : "第二轮作为导演复核第一稿与排练提示，按镜号指出保留项、问题及修改原因。修正手物空间、相邻镜头和揭示节奏，输出完整第二稿。保留第一稿定妆，必要调整须在 analysis 说明具体改动和依据。不要仅改时长。"];
+    : "第二轮作为导演复核当前基稿 previous 与排练提示，按镜号指出保留项、问题及修改原因。修正手物空间、相邻镜头和揭示节奏，输出完整第二稿。保留仍成立的定妆，必要调整须在 analysis 说明具体改动和依据。不要仅改时长。"];
+  if (input.revision) rules.push(
+    "本次重修以最近被退回的完整二稿 previous 为基稿，保留已经成立的部分。逐项核对 revision.blockers 和终审分析，按原著修正。priorRisks 是早前疑点，已解决的不再改。不得让旧意见覆盖原文。",
+    "analysis 逐条对应退回镜号和新镜号，引用修后 action 中可拍的行为或 line 原话证明修复。仅调换镜序、在 reveal 解释、照抄退回意见均不算修复。",
+  );
   if (round === 2) rules.push(
     "continuity 中位置为 source 的 UTF-16 偏移，从零开始，右端不含。先查短引前后段落，分清事件实际发生、人物得知、观众看到的三个先后。短引位置只供核对。回忆、插叙或提前揭示须有必要动机和看得见的切换依据，在 analysis 说明；无依据的错序按原作修复。",
     "按原文逐人核对关键选择、代价、触发与回报，尤其对手戏中双方各自的付出。反转所需的因果不能只写在分析、意图或小说引句里，要用动作或自然对白让首次观看者懂得。不得凭空新增代价。说明谁知道什么、何时改变理解。",
+    "若双方分别牺牲珍贵之物互赠，逐人拍清放弃了什么、据此取得什么、双方的选择如何令礼物失去原定用途。限时可在结果场景用本人的一句自然台词交代先前交换的事实，不能让观众仅凭外观或物件消失猜。",
+    "按每镜实际可见内容重列 props 和 focus。封闭包装内的物品在揭开前从可见道具、焦点和构图中移除，只拍包装；必要时拆封和首次看清内物分镜。核对全过程的外观变化，变化前后分别写入该镜 action 与起止状态，并用稳定特征覆写冲突的全局 art。",
     "同一物件跨镜核对身份、所属、状态、是否仍可出现。逐次检查地点和时间转换，从离开到抵达要有交代；用必要的反应或衔接镜说明变化。短时长优先保留完整因果，压缩次要事件。",
   );
   const payload = {
     source: input.source, brief: input.brief, targetSeconds: input.targetSeconds,
     // Do not bias the final reviewer with the first two writers' conclusions.
-    previous: round === 3 ? { shots: previous!.shots, art: previous!.art ?? [] } : previous,
+    previous: round === 3 ? screenDraft(previous!) : previous,
+    revision: input.revision,
     stageNotes: input.stageNotes,
     continuity: round === 2 && previous
       ? [...sourceOrderNotes(input.source, previous), ...carryProblems(previous), ...writerTimingProblems(previous)]

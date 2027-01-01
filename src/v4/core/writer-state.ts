@@ -12,7 +12,7 @@ export function applyWriterResult<T>(content:ProjectContent<T>,entry:WriterEntry
   const {round}=entry.result;
   if(entry.quoteRepair||!entry.responseId||!entry.requestId||!entry.model||!entry.bodyDigest||
     w.film.writers?.entries.some(e=>e.requestId===entry.requestId))throw Error("编剧回执重复或不完整。");
-  const input=writerContext(w,{round,brief:entry.brief,targetSeconds:entry.targetSeconds});
+  const input=writerContext(w,{round,brief:entry.brief,targetSeconds:entry.targetSeconds},entry);
   if(input.sourceId!==entry.sourceId||input.episodeId!==entry.episodeId||input.parentId!==entry.parentId||
      input.input.stageNotes!==entry.stageNotes||input.projectBasis!==entry.projectBasis)throw Error("编剧原文、上轮结果或排练依据已变化。");
   if(!("invalid" in entry.result)) {

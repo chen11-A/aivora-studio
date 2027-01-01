@@ -140,6 +140,8 @@ export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | Group
   | import("./letter-motion").LetterRequest
   | import("./render-contract").RenderRequest
   | SingleCloudRequest | CloudDecision
+  | {kind:"autoWriter";projectId:string;revision:number;brief:string;targetSeconds:number}
+  | {kind:"stopAutoWriter";projectId:string}
   | {kind:"importConnection";origin:import("./import-connection").ImportOrigin}
   | {kind:"inspectComfy";origin:string}
   | VisionRequest
