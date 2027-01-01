@@ -17,6 +17,7 @@ export type LetterResponse=LetterRequest & {
   motion:ReturnType<typeof measureLetterBand>;
   rehearsal?:{startSec:number;stopSec:number};
   comparisonNote:string;
+  session?:string;
   observeSec:number[];
 };
 

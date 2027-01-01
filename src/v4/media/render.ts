@@ -19,7 +19,7 @@ import type {
   ExportResult, MediaExportResult, MediaProbe, MediaRenderOptions, MediaRenderPlan, MediaSpan, MediaTools, ResolveMedia,
 } from "./types";
 
-import { appendDissolves, dissolveFilter, fit, requireVideo, videoFilter, videoSampling, type Source, type VideoInfo } from "./video-render";
+import { appendDissolves, dissolveFilter, fit, letterTrialSpan, requireVideo, videoFilter, videoSampling, type Source, type VideoInfo } from "./video-render";
 
 function validatePlan(plan: MediaRenderPlan): void {
   const ticks = frameTicks(plan.frameRate);
@@ -189,6 +189,7 @@ export async function exportMp4(
   plan = structuredClone(plan);
   options = structuredClone(options);
   validatePlan(plan);
+  const trialSpan = options.letterTrial === undefined ? undefined : letterTrialSpan(plan, options.letterTrial);
   if (options.loudness) validateLoudnessTarget(options.loudness);
   const load = await sourceLoader(resolveMedia, tools, signal);
   if(options.dialogueWindows)await checkDialogueCoverage(plan,options.dialogueWindows,load);
@@ -202,7 +203,8 @@ export async function exportMp4(
     for (const [i, span] of plan.videoSpans.entries()) {
       const source = await load(span.assetId);
       args.push(...LOCAL_INPUT_OPTIONS, "-i", source.path);
-      filters.push(videoFilter(i, source, span, plan) + `[v${i}]`);
+      const trial = span === trialSpan ? options.letterTrial : undefined;
+      filters.push(videoFilter(i, source, span, plan, trial) + `[v${i}]`);
       videoInputs.push(source);
     }
     const picture = appendDissolves(plan, args, filters, videoInputs);

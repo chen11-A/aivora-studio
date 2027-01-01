@@ -21,5 +21,5 @@ export async function measureCurrentLetter(request:LetterRequest,send:(r:WorkerR
     return path;
   },tools);
   await current();
-  return result;
+  return {...result,session:instance};
 }

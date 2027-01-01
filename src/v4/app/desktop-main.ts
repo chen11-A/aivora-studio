@@ -328,9 +328,12 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       case "backupProject": case "restoreProject": return copyDialog(win,request,activeDirectory,activeProjectId,activeRevision,requireInstance);
       case "exportSeries": return exportSeriesDialog(win,request,send);
       case "export": {
-        const selected = await dialog.showSaveDialog(win, { title: "导出成片（不会覆盖已存在文件）", defaultPath: "成片.mp4", filters: [{ name: "MP4 视频", extensions: ["mp4"] }] });
+        const trial=request.letterTrial;
+        const selected = await dialog.showSaveDialog(win, { title: trial?"导出保声节拍试剪（不改工程）":"导出成片（不会覆盖已存在文件）", defaultPath: trial?"节拍对照-未采用.mp4":"成片.mp4", filters: [{ name: "MP4 视频", extensions: ["mp4"] }] });
         if (selected.canceled || !selected.filePath) return { kind: "cancelled" };
-        response = await send({ kind:"export",revision:request.revision,projectId:request.projectId,normalizeAudio:request.normalizeAudio,outputPath:selected.filePath }); break;
+        if (trial && (trial.session!==JSON.stringify([sessionEpoch,requireInstance()]) || request.projectId!==activeProjectId ||
+          request.revision!==activeRevision || request.normalizeAudio)) throw Error("试剪工程或模式已变，需保留原声并重新测量。");
+        response = await send({ kind:"export",letterTrial:trial,revision:request.revision,projectId:request.projectId,normalizeAudio:request.normalizeAudio,outputPath:selected.filePath }); break;
       }
       case "subtitleExport": {
         const selected = await dialog.showSaveDialog(win, { title: "导出当前语言字幕 SRT（不覆盖）", defaultPath: "字幕.srt", filters: [{ name: "字幕", extensions: ["srt"] }] });

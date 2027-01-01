@@ -148,7 +148,7 @@ export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | Group
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number }
   | { kind: "preview"; projectId: string; revision: number; normalizeAudio?:boolean }
-  | { kind: "export"; projectId: string; revision: number; normalizeAudio?:boolean }
+  | { kind: "export"; projectId: string; revision: number; normalizeAudio?:boolean; letterTrial?:import("./letter-trial").TrialRequest }
   | { kind:"subtitleExport";projectId:string;revision:number }
   | { kind: "handoff"; projectId: string; revision: number; format?: HandoffFormat;normalizeAudio?:boolean }
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}
@@ -193,7 +193,7 @@ export type WorkerRequest = (GroupSemanticRequest&{outputPath:string;modelDirect
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number; outputPath: string }
   | { kind: "preview"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
-  | { kind: "export"; projectId: string; revision: number; episodeId?:string; validateOnly?:boolean; outputPath: string;normalizeAudio?:boolean }
+  | { kind: "export"; projectId: string; revision: number; episodeId?:string; validateOnly?:boolean; outputPath: string;normalizeAudio?:boolean; letterTrial?:import("./letter-trial").TrialRequest }
   | {kind:"subtitleExport";projectId:string;revision:number;outputPath:string}
   | { kind: "handoff"; projectId: string; revision: number; outputPath: string; format?: HandoffFormat;normalizeAudio?:boolean }
   | {kind:"prepareBatch";projectId:string;revision:number;shotIds:string[]}

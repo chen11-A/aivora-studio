@@ -53,7 +53,21 @@ import type { OverlayPlan } from "../overlay/domain";
 import type { SubtitleRenderOptions } from "./subtitle-render";
 import type { LoudnessMeasurement, LoudnessReport, LoudnessTarget } from "./loudness";
 export type { SubtitleRenderOptions, LoudnessReport, LoudnessTarget, LoudnessMeasurement };
+/** Export-only picture comparison. The source window is absolute and inclusive.
+ * Motion anchors are zero-based relative to first and to the output clip respectively.
+ */
+export interface LetterTrial {
+  clipId: string;
+  first: number;
+  last: number;
+  sourceStart: number;
+  sourceStable: number;
+  outputStart: number;
+  outputStable: number;
+  outputFrames: number;
+}
 export interface MediaRenderOptions {
+  letterTrial?: LetterTrial;
   dialogueWindows?: readonly import("./dialogue-coverage").DialogueWindow[];
   overlay?: OverlayPlan;
   subtitles?: SubtitleRenderOptions;

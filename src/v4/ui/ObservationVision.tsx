@@ -66,7 +66,7 @@ export function ObservationVision({ result, selected, busy, lock }: {
       } else throw Error("未取得可用的审片回执。");
     } catch (error) {
       setMessage((error instanceof Error ? error.message : String(error)) +
-        (confirmed ? " 若已提交，请先核对原单。不会自动重发。" : ""));
+        (confirmed ? " 在剪辑页顶部展开「本工程的云端原单」并刷新本机记录，核对费用前请勿重发。" : ""));
     } finally {
       if (confirmed) setReview(undefined);
       approve(false);

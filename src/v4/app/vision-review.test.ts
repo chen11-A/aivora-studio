@@ -81,11 +81,24 @@ beforeEach(async () => {
 afterEach(() => { store.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("Desktop vision approval", () => {
+  it("leaves an incomplete visual response unadopted, retains the request receipt and blocks another submission",async()=>{
+    const preview=await prepare();
+    transport.mockResolvedValueOnce(Response.json({id:"resp_partial",model:"gpt-4.1-mini",status:"incomplete",
+      incomplete_details:{reason:"max_output_tokens"},output:[]},{headers:{"x-request-id":"req_partial"}}));
+    await expect(send(confirm(preview))).rejects.toThrow("输出上限");
+    expect(store.ledger.find(preview.requestId)).toMatchObject({state:"uncertain",response_id:"req_partial"});
+    expect(store.listUnclaimedReceipts("p")).toHaveLength(0);
+    await expect(send(request)).rejects.toThrow("禁止重复提交");
+    const other=await send({...request,question:"聚焦接缝"});
+    expect(other).toMatchObject({kind:"visionReview",review:{reason:expect.stringContaining("未核销")}});
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
   it("sends precisely the approved frames and text once and reuses only the matching receipt", async () => {
     const preview = await prepare();
     expect(preview.paid).toBe(true);
     expect(preview.images.map(i=>i.id)).toEqual(request.frameIds);
     expect(preview.prompt).toContain(question);
+    expect(preview.prompt).toContain("最多四条事实和两条建议");
     expect(JSON.stringify(preview)).not.toMatch(/sk-fake|base64,/);
     expect(transport).not.toHaveBeenCalled();
     expect(store.ledger.find(preview.requestId)).toBeUndefined();

@@ -1,6 +1,6 @@
-import { mapVideoFrame, sourceFrameAtTick, type VideoFrameContributor } from "../timeline";
+import { isRetimed, mapVideoFrame, sourceFrameAtTick, type VideoFrameContributor } from "../timeline";
 import { frameTicks, LOCAL_INPUT_OPTIONS, MEDIA_TICKS_PER_SECOND } from "./process";
-import type { MediaProbe, MediaRenderPlan, MediaSpan, MediaVideoSpan } from "./types";
+import type { LetterTrial, MediaProbe, MediaRenderPlan, MediaSpan, MediaVideoSpan } from "./types";
 
 export type Source = { path: string; probe: MediaProbe };
 export type VideoInfo = NonNullable<MediaProbe["video"]>;
@@ -63,14 +63,68 @@ export function videoSampling(v: VideoInfo, span: MediaVideoSpan, plan: MediaRen
   return { first, last, sourceTicks, remainder, clock };
 }
 
+/** Bind a comparison to a single unambiguous placement before any I/O. */
+export function letterTrialSpan(plan: MediaRenderPlan, trial: LetterTrial): MediaVideoSpan {
+  if (!trial || typeof trial.clipId !== "string" || !trial.clipId.trim() ||
+      ![trial.first, trial.last, trial.sourceStart, trial.sourceStable, trial.outputStart,
+        trial.outputStable, trial.outputFrames].every(x => Number.isSafeInteger(x) && x >= 0)) {
+    throw new Error("纸边节拍对照需要有效片段和非负整数帧号");
+  }
+  const matches = plan.videoSpans.filter(s => s.clipId === trial.clipId);
+  const span = matches[0];
+  if (!span || matches.length !== 1 || plan.videoSpans.some(s => s !== span &&
+      ((span.shotId !== undefined && s.shotId === span.shotId) ||
+       (s.originClipId ?? s.clipId) === (span.originClipId ?? span.clipId)))) {
+    throw new Error("纸边节拍对照仅支持唯一匹配的单段镜头");
+  }
+  if (isRetimed(span.retime) || plan.transitions.some(t => t.leftClipId === span.clipId || t.rightClipId === span.clipId)) {
+    throw new Error("纸边节拍对照要求原速且无叠化的镜头");
+  }
+  if (span.outputFrames !== trial.outputFrames) throw new Error("镜头输出时长已变化，请重新测量纸边");
+  if (!(0 < trial.sourceStart && trial.sourceStart < trial.sourceStable && trial.sourceStable < trial.last - trial.first &&
+        0 < trial.outputStart && trial.outputStart < trial.outputStable && trial.outputStable < trial.outputFrames - 1)) {
+    throw new Error("纸边节拍的首帧、起动、停稳和末帧必须严格递增");
+  }
+  return span;
+}
+
+/** Map the first, motion, stable and last samples exactly. Each threshold is
+ * rounded up to a tick, then up to an output frame. Because a frame is an
+ * integral number of ticks this equals rounding up once on the frame grid.
+ */
+function letterTrialPts(trial: LetterTrial, sourceTicks: number, outputTicks: number): string {
+  const line = (from: number, to: number, start: number, end: number): string => {
+    const steps = to - from;
+    const sourceDuration = BigInt(steps) * BigInt(sourceTicks);
+    const outputDuration = BigInt(end - start) * BigInt(outputTicks);
+    if (sourceDuration > 2n * outputDuration || outputDuration > 2n * sourceDuration) {
+      throw new Error("纸边节拍对照的每段速度必须在 0.5 至 2 倍之间");
+    }
+    if (BigInt(steps) * outputDuration > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error("纸边节拍区间超出精确时间戳范围");
+    }
+    return `${start * outputTicks}+ceil((N-${from})*${outputDuration}/${steps})`;
+  };
+  const { sourceStart: a, sourceStable: b, outputStart: x, outputStable: y, outputFrames } = trial;
+  const last = trial.last - trial.first;
+  const head = line(0, a, 0, x), movement = line(a, b, x, y), tail = line(b, last, y, outputFrames - 1);
+  // The look-ahead clone is stamped exactly one frame past the visible end.
+  return `if(lte(N,${a}),${head},if(lte(N,${b}),${movement},if(lte(N,${last}),${tail},${outputFrames * outputTicks})))`;
+}
+
 export function videoFilter(
-  input: number, source: Source, span: MediaVideoSpan, plan: MediaRenderPlan,
+  input: number, source: Source, span: MediaVideoSpan, plan: MediaRenderPlan, trial?: LetterTrial,
 ): string {
   const v = requireVideo(span, source);
   const { first, last, sourceTicks, remainder, clock } = videoSampling(v, span, plan);
   const fps = `${plan.frameRate.num}/${plan.frameRate.den}`;
   const retime = span.retime;
   const trim = `[${input}:${v.streamIndex}]trim=start_frame=${first}:end_frame=${last + 1}`;
+  if (trial) {
+    if (trial.first !== first || trial.last !== last) throw new Error("纸边节拍的源帧范围已变化，请重新测量");
+    const pts = letterTrialPts(trial, sourceTicks, frameTicks(plan.frameRate));
+    return `${trim},tpad=stop_mode=clone:stop=1,settb=1/${MEDIA_TICKS_PER_SECOND},setpts='${pts}',fps=${fps}:round=up:start_time=0,trim=end_frame=${span.outputFrames},${fit(plan)}`;
+  }
   if (retime?.kind === "hold") {
     // An explicit hold repeats exactly the one selected decoded frame and
     // assigns presentation PTS on the same output frame grid.

@@ -50,25 +50,81 @@ export function prepareOpenAiRequest(cap:ModelCapability,target:Target,attemptId
   const request={task:input.task,scope:Object.freeze({...scope}),target:Object.freeze({...target}),attemptId,body:canonicalJson(payload)};
   return Object.freeze({...request,id:requestId(request)});
 }
-const textResponse=z.object({
-  id:z.string().min(1),model:z.string().min(1),status:z.literal("completed"),
-  output:z.array(z.object({type:z.string(),role:z.string().optional(),status:z.string().optional(),
-    content:z.array(z.object({type:z.string(),text:z.string().optional()})).optional()})),
+const responseEnvelope = z.object({
+  id: z.string().regex(/\S/), model: z.string().regex(/\S/), status: z.string().regex(/\S/),
+  incomplete_details: z.object({ reason: z.string().nullish() }).nullish(),
+  error: z.unknown(), output: z.unknown(),
 });
+const responseOutput = z.array(z.object({
+  type: z.string(), role: z.string().optional(), status: z.string().optional(),
+  content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional(),
+}));
+
+// Use only local messages. Provider errors, refusals and JSON parser exceptions can contain project data.
+function unusable(task: PreparedRequest["task"], reason: string): never {
+  const result = task === "vision" ? "不能采纳为审片意见" : "不能采纳为导演方案";
+  throw new Error(`${reason}${result}。费用待核，未自动重发。`);
+}
+
+function readStructuredResponse(raw: unknown, request: PreparedRequest) {
+  const { task } = request;
+  const parsed = responseEnvelope.safeParse(raw);
+  if (!parsed.success) unusable(task, "OpenAI 响应格式异常，请核对回执、模型和状态字段。");
+  const { id, model, status, incomplete_details: details, error, output } = parsed.data;
+  // A truncated response may contain no message at all, or even a parseable partial answer.
+  if (status === "incomplete") {
+    if (details?.reason === "max_output_tokens") {
+      unusable(task, "OpenAI 已达到输出上限（max_output_tokens），回复不完整。请缩小任务范围或重新评估输出上限和预算。");
+    }
+    if (details?.reason === "content_filter") {
+      unusable(task, "OpenAI 安全过滤中止了输出，请核对所选内容。");
+    }
+    unusable(task, "OpenAI 回复不完整，未提供可识别的中止原因。");
+  }
+  if (status === "queued" || status === "in_progress") unusable(task, "OpenAI 任务仍在排队或处理中，请先核对原请求。");
+  if (status === "failed") unusable(task, "OpenAI 报告任务失败，请核对原请求。");
+  if (status === "cancelled") unusable(task, "OpenAI 报告任务已取消。");
+  if (status !== "completed" || details != null || error != null) {
+    unusable(task, "OpenAI 响应状态异常，无法确认任务已完成。");
+  }
+  if (model !== request.scope.modelVersion) unusable(task, "OpenAI 返回的模型版本与批准版本不一致，请核对模型设置。");
+
+  const items = responseOutput.safeParse(output);
+  if (!items.success) unusable(task, "OpenAI 输出列表格式异常。");
+  const messages = items.data.filter(item => item.type === "message");
+  if (messages.some(message => message.content?.some(part => part.type === "refusal"))) {
+    unusable(task, "OpenAI 模型拒绝回答，请核对任务内容。");
+  }
+  const message = messages[0];
+  if (messages.length !== 1 || message?.role !== "assistant") unusable(task, "OpenAI 未返回唯一的助手消息。");
+  if (message.status !== "completed") unusable(task, "OpenAI 助手消息未完整结束。");
+  if (!message.content?.length || message.content.some(part => part.type !== "output_text" || typeof part.text !== "string")) {
+    unusable(task, "OpenAI 助手消息缺少正文或含无法识别的内容。");
+  }
+  const text = message.content.map(part => part.text).join("");
+  if (!text.trim()) unusable(task, "OpenAI 助手消息正文为空。");
+  let payload: unknown;
+  try { payload = JSON.parse(text); }
+  catch { unusable(task, "OpenAI 回复正文不是有效的结构化 JSON。"); }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    unusable(task, "OpenAI 回复的结构不符合要求，须为 JSON 对象。");
+  }
+  return { id, payload };
+}
 const imageResponse=z.object({data:z.array(z.object({b64_json:z.string().min(1)})).length(1)});
 export async function executeOpenAiText<T>(request:PreparedRequest,deps:ExecutionDependencies,validate:(unknownValue:unknown)=>T):Promise<ExecutionResult<T>>{
   if(request.task!=="director"&&request.task!=="vision") throw new Error("任务类型不匹配。");
   return execute(request,deps,"responses",raw=>{
-    const candidate=textResponse.safeParse(raw);
-    if(!candidate.success||candidate.data.model!==request.scope.modelVersion)throw new Error("模型版本或状态不符合批准。");
-    const messages=candidate.data.output.filter(o=>o.type==="message"&&o.role==="assistant");
-    if(messages.length!==1||messages[0]?.status!=="completed"||messages[0]?.content?.some(p=>p.type!=="output_text"))throw new Error("结构化响应未完整结束或包含拒绝。");
-    const text=messages[0].content?.map(p=>p.text??"").join("")??"";
-    try{
-      const payload:unknown=JSON.parse(text),payloadSha256=digest(canonicalJson(payload));
-      return {value:validate(payload),responseId:candidate.data.id,payloadSha256};
+    const { id, payload } = readStructuredResponse(raw, request);
+    try {
+      const payloadSha256 = digest(canonicalJson(payload));
+      return { value: validate(payload), responseId: id, payloadSha256 };
+    } catch (error) {
+      if (error instanceof z.ZodError) unusable(request.task, "OpenAI 回复字段不符合所要求的结构。");
+      if (request.task === "vision") unusable(request.task, "返回未通过本地业务校验，请核对观察范围和引用的帧。");
+      // director-job uses this exact message to surface a local scene location conflict.
+      throw new Error("返回未通过本地业务校验。");
     }
-    catch{throw new Error("返回未通过本地业务校验。");}
   });
 }
 export async function executeOpenAiImage(request:PreparedRequest,deps:ExecutionDependencies):Promise<ExecutionResult<ImageCandidate>>{
@@ -130,7 +186,12 @@ async function execute<T>(
       responseId=response.headers.get("x-request-id");
       if(request.scope.organizationId&&response.headers.get("openai-organization")!==request.scope.organizationId)
         throw Error("OpenAI 响应组织不符，未采用结果。");
-      const raw:unknown=await response.json();
+      let raw: unknown;
+      try { raw = await response.json(); }
+      catch {
+        if (endpoint === "responses") unusable(request.task, "无法读取 OpenAI 响应，请核对返回的 JSON 格式。");
+        throw new Error("无法读取 OpenAI 生图响应，请核对返回的 JSON 格式。");
+      }
       if(operator&&(!raw||typeof raw!=="object"||(raw as {service_tier?:unknown}).service_tier!=="default"))throw Error("OpenAI 响应未证明标准服务档位，未采用结果并保留待核账本。");
       if(signal.aborted)throw new Error("请求已取消或超时。");
       const parsed=decode(raw,response); responseId=parsed.responseId;

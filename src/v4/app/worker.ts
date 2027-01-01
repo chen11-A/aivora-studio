@@ -1,3 +1,4 @@
+import { verifyTrial } from "./letter-trial-worker";
 import { heldReviewShots } from "../film/feedback";
 import { OperatorWorkerAuthority, runOperatorRequest, type OperatorWorkerRequest } from "./operator-worker";
 import { LocalPreviewJobs, isLocalPreviewRequest } from "./local-preview-jobs";
@@ -340,6 +341,11 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
         : { kind: "cancelled" };
     }
     const renderOpts = request.kind === "preview" ? { ...options, preferHardwareEncode: true } : options;
+    if (request.kind === "export" && request.letterTrial) {
+      if (request.normalizeAudio || request.episodeId) throw Error("节拍试剪仅支持当前集原声。");
+      renderOpts.letterTrial = await verifyTrial(snapshot,request.letterTrial,resolve,tools);
+      if (controller.signal.aborted) throw Error("试剪已取消。");
+    }
     const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal, renderOpts);
     if (request.kind === "preview") {
       return { kind: "preview", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path, durationTick: output.probe.durationTick, subtitleNotes };
