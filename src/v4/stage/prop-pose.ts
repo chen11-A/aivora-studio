@@ -6,7 +6,7 @@ import { parkedY } from "./room-project";
 import type { SceneSample, Vec3 } from "./types";
 
 export type Side = "左"|"右";
-export type Actor = {name:string; origin:Vector3; yaw:number; scale:number; color:string};
+export type Actor = {name:string; origin:Vector3; yaw:number; scale:number; color:string; lean:Vector3};
 export type Placement = {item:Item; point:Vector3; open:number; untied:number; tilt:number};
 export type Grip = {actor:Actor; side:Side; target:Vector3; influence:number; key:string};
 export type Pose = ReturnType<typeof propPose>;
@@ -15,6 +15,9 @@ const smooth=(t:number)=>clamp(t)**2*(3-2*clamp(t));
 export const sign=(side:Side)=>side==="左"?1:-1;
 export const at=(actor:Actor,dx:number,dy:number,dz:number)=>new Vector3(dx,dy,dz)
   .multiplyScalar(actor.scale).applyEuler(new Euler(0,actor.yaw,0)).add(actor.origin);
+export const armLength=(a:Actor)=>.716*a.scale;
+export const shoulderPoint=(a:Actor,side:Side)=>at(a,.177*sign(side),.479,0).add(a.lean);
+export const palmRest=(a:Actor,side:Side)=>at(a,.222*sign(side),-.036,.242);
 function sides(hand:string,alt:Side):Side[] {
   return hand==="双手"?["左","右"]:hand.startsWith("左")?["左"]:hand.startsWith("右")?["右"]:[alt];
 }
@@ -31,10 +34,62 @@ function actorsFor(sample:SceneSample,entities:FilmEntity[],plan:PropPlan) {
     if (obj.position[1]<=parkedY+1) continue;
     const e=entities.find(e=>e.id===obj.entityId && e.kind==="character");
     if (!e || !plan.shot.cast.includes(e.name)) continue;
-    actors.set(e.name,{name:e.name,origin:new Vector3(...obj.position),yaw:obj.rotation[1],
+    actors.set(e.name,{name:e.name,origin:new Vector3(...obj.position),yaw:obj.rotation[1],lean:new Vector3(),
       scale:obj.size[1]/1.7,color:obj.color??["#5276aa","#438379","#a76e42","#9978b8"][actors.size%4]!});
   }
   return actors;
+}
+
+// No authored clock: hold the parcel between both actors for a visible overlap.
+// Only project along the line of exchange. Keep lateral staging and elevation.
+const supportStart=.43, supportEnd=.57;
+function parcelTransfer(before:Actor,after:Actor,from:Side[],to:Side[],key:string,pos:Vector3,t:number) {
+  const line=after.origin.clone().sub(before.origin).setY(0).normalize();
+  const depth=new Vector3(-line.z,0,line.x);
+  const offset=before.origin.clone().lerp(after.origin,.5).sub(pos).dot(line);
+  const meet=pos.clone().addScaledVector(line,offset);
+  const towards=smooth((t-.15)/(supportStart-.15))*(1-smooth((t-supportEnd)/(.85-supportEnd)));
+  pos.lerp(meet,towards);
+  const both:Grip[]=[];
+  const owner=(actor:Actor,list:Side[],influence:number,which:number)=>{
+    if(influence<=.001)return;
+    for (const side of list) {
+      const across=shoulderPoint(actor,side).sub(actor.origin).dot(depth);
+      // Separate patches on the underside. Palm radius and base thickness
+      // match the geometry so that the upper palm touches the underside.
+      const target=pos.clone().addScaledVector(line,which*.075)
+        .addScaledVector(depth,list.length===2 ? Math.sign(across||sign(side))*.05 : 0);
+      target.y-=.0305+.0305*actor.scale;
+      both.push({actor,side,target,influence,key});
+    }
+  };
+  owner(before,from,1-smooth((t-supportEnd)/.18),-1);
+  owner(after,to,smooth((t-supportStart+.18)/.18),1);
+  return both;
+}
+
+// Smallest shoulder movement reachable with a fixed waist and a bounded lean.
+// Re-evaluate from the scene each frame so scrubbing is history-independent.
+function leanFor(actor:Actor,grips:Grip[]) {
+  const arms=grips.filter(g=>g.actor===actor).map(g=>({
+    shoulder:shoulderPoint(actor,g.side),palm:palmRest(actor,g.side).lerp(g.target,g.influence),
+  }));
+  if(!arms.length)return true;
+  const aim=arms.reduce((a,b)=>a.add(b.palm),new Vector3()).divideScalar(arms.length)
+    .sub(actor.origin).setY(0).normalize();
+  const radius=.769*actor.scale;
+  const fits=(angle:number)=>{
+    actor.lean.copy(aim).multiplyScalar(radius*Math.sin(angle)).setY(radius*(Math.cos(angle)-1));
+    return arms.every(a=>a.shoulder.clone().add(actor.lean).distanceTo(a.palm)<=armLength(actor)-.002);
+  };
+  if(fits(0))return true;
+  let lo=0,hi=.44; // Radians, about 25 degrees. Beyond this the actors must step closer.
+  if(!fits(hi))return false;
+  for (let i=0;i<12;i++) {
+    const mid=(lo+hi)/2;
+    if(fits(mid))hi=mid; else lo=mid;
+  }
+  return fits(hi);
 }
 
 /** A deterministic blocking proposal, evaluated from the actual scene clock.
@@ -49,6 +104,7 @@ export function propPose(plan:PropPlan,sample:SceneSample,entities:FilmEntity[],
   const issues:string[]=[];
   const grips:Grip[]=[];
   const placed:Placement[]=[];
+  const blocked:string[]=[];
   const {gestures:g,shot}=plan;
   const cap=shot.seconds;
   const phase=(key:Gesture,atSec=sec)=>{
@@ -91,8 +147,13 @@ export function propPose(plan:PropPlan,sample:SceneSample,entities:FilmEntity[],
       issues.push(name+" 缺少场内坐标或持物人，请先定位。");
       continue;
     }
-    if (!before && !after && !inferred && item.holderIn!=="桌面" && item.holderOut!=="桌面")
+    if (!before && !after && !inferred && !item.entrySupport && item.holderIn!=="桌面" && item.holderOut!=="桌面")
       issues.push(name+" 仍为无主占位，不推定归属。");
+    if (item.entrySupport && sec===0) {
+      const origin=actors.get(item.entrySupport.actor);
+      if (origin) pos.copy(at(origin,0,.28,.34));
+      else issues.push(name+" 起持人缺场内位置，请核对站位。");
+    }
     if (item.holderIn && !before && item.holderIn!=="桌面" || item.holderOut && !after && item.holderOut!=="桌面")
       issues.push(name+" 持物演员未在当前机位调度中找到，请核站位。");
     const untying=phase("untie");
@@ -137,7 +198,21 @@ export function propPose(plan:PropPlan,sample:SceneSample,entities:FilmEntity[],
       }
     };
     const opening=kind==="parcel" && (g.open || g.untie);
-    if (before && after && (before!==after || (!opening && from.join()!==to.join()))) {
+    if (!shot.timing && kind==="parcel" && before && after && before!==after) {
+      const supports=parcelTransfer(before,after,from,to,key,pos,sec/cap);
+      const peers=[before,after];
+      const overlap=parcelTransfer(before,after,from,to,key,pos.clone(),.5);
+      const conflict=grips.some(g=>overlap.some(o=>o.actor===g.actor && o.side===g.side));
+      const impossible=conflict || peers.some(a=>!leanFor(a,overlap));
+      for (const a of peers) a.lean.set(0,0,0);
+      if(impossible || peers.some(a=>!leanFor(a,supports))) {
+        for (const a of peers) a.lean.set(0,0,0);
+        blocked.push(name+" 交接暂停。"+(conflict?"托物手已被占用，请先腾手。":
+          "在现有站位和臂展下无法共同托住盒底，请靠近或调整交接点。"));
+        continue;
+      }
+      grips.push(...supports);
+    } else if (before && after && (before!==after || (!opening && from.join()!==to.join()))) {
       add(before,from,1-leave);
       add(after,to,approach);
       if (received>loose) issues.push(name+" 松手早于接稳。图中为试排接稳后再松手。");
@@ -165,7 +240,8 @@ export function propPose(plan:PropPlan,sample:SceneSample,entities:FilmEntity[],
     }
     placed.push({item,point:pos,open:kind==="parcel"?open:0,untied:untying,tilt});
   }
-  return {actors:[...actors.values()],grips,placed,issues};
+  issues.push(...blocked);
+  return {actors:[...actors.values()],grips,placed,issues,blocked};
 }
 
 export const vec=(v:Vector3):Vec3=>[v.x,v.y,v.z];

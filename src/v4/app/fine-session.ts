@@ -6,6 +6,7 @@ import {digest} from "../providers/contracts";
 import {canonicalJson} from "../core/json";
 import {cutEvidence} from "../media/cut-evidence";
 import {renderDirectorCut,type DirectorCutMapping} from "../media/director-cut";
+import {localChoice} from "../media/fine-local";
 import {solveFine} from "../media/fine-solver";
 import {fingerprint} from "../media/process";
 import {ticksPerFrame} from "../timeline";
@@ -73,7 +74,9 @@ export class FineSession{
     await verify();
     const {runtimeStore:store}=h.ctx;
     const archive=readOpinion(store,projectId,basis,h.owns);
-    const root=join(h.root,digest(h.instanceKey),basis);
+    const local=r.action==="baseline"||((r.action==="feedback"||r.action==="add")&&r.local===true);
+    const token=local?"local-motion-v1":archive?.requestId;
+    const root=join(h.root,digest(h.instanceKey),basis,local?"motion":"director");
     const index=join(root,"record.json"),history=join(root,"feedback.jsonl");
     const paths=(key:string)=>{
       if(!/^[a-f0-9-]{36}$/.test(key))throw Error("精剪记录无效。");
@@ -82,7 +85,7 @@ export class FineSession{
     const existing=async()=>{
       if(!existsSync(index))return;
       const record=JSON.parse(await readFile(index,"utf8")) as RecordFile;
-      if(!archive||archive.requestId!==record.requestId||record.mapping.sources.some((s,i)=>
+      if(!token||token!==record.requestId||record.mapping.sources.some((s,i)=>
         sources[i]?.sha256!==s.sha256||sources[i]?.takeId!==s.takeId))throw Error("原片或审片意见不符，保留历史记录。");
       const files=paths(record.key);
       await checkFile(files.shot,record.sha256);
@@ -96,7 +99,7 @@ export class FineSession{
       await checkFile(movie,record.both);
       const feedback:FineFeedback[]=existsSync(history)?(await readFile(history,"utf8")).trim().split("\n").filter(Boolean).map(x=>JSON.parse(x)):[];
       await current();
-      return {sha256:record.sha256,url:h.publish(movie,"video/mp4"),notes:record.notes,mapping:record.mapping,
+      return {local,sha256:record.sha256,url:h.publish(movie,"video/mp4"),notes:record.notes,mapping:record.mapping,
         feedback:feedback.filter(f=>f.sha256===record.sha256),added:added(record.sha256)};
     };
     if(r.action==="add"||r.action==="feedback"){
@@ -143,10 +146,12 @@ export class FineSession{
       this.pending={bill,scope};
       return bill.review;
     }
-    if(r.action!=="render"||!archive)throw Error("尚无当次实片精剪意见。");
+    if((r.action!=="render"&&r.action!=="baseline")||!token)throw Error("尚无当次实片精剪意见。");
     const cached=await existing();
     if(cached)return {kind:"fineResult",preview:await preview(cached)};
-    const {plan,notes}=solveFine({tracks:evidence.tracks,choice:archive.opinion});
+    const pick=local?await localChoice(h.tools,sources[1]!.path,evidence.tracks,pair.current.shot.cameraIntent):undefined;
+    const {plan,notes}=solveFine({tracks:evidence.tracks,choice:pick?.choice??archive!.opinion});
+    if(pick)notes.unshift(...pick.notes);
     const key=randomUUID(),files=paths(key);
     await mkdir(root,{recursive:true});
     const shot=await renderDirectorCut({tools:h.tools,plan,sources,...output,outputPath:files.shot});
@@ -158,7 +163,7 @@ export class FineSession{
         sourceInTick:0,sourceOutTick:shot.mapping.durationTick}],
       plan:{video:spans.map(span=>({...span,role:"action" as const})),audio:spans},outputPath:files.both});
     await verify();
-    const record:RecordFile={key,requestId:archive.requestId,sha256:shot.sha256,both:both.sha256,mapping:shot.mapping,
+    const record:RecordFile={key,requestId:token,sha256:shot.sha256,both:both.sha256,mapping:shot.mapping,
       notes:[...notes,...shot.mapping.reviewNotes]};
     await writeFile(index,JSON.stringify(record,null,2),{flag:"wx"});
     return {kind:"fineResult",preview:await preview(record)};

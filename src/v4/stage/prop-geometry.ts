@@ -1,6 +1,6 @@
-import { Euler, Quaternion, Vector3 } from "three";
+import { Box3, Euler, Matrix4, Quaternion, Vector3 } from "three";
 import type { FilmEntity } from "../film";
-import { at, propPose, sign, vec, type Placement } from "./prop-pose";
+import { armLength, at, palmRest, propPose, shoulderPoint, sign, vec, type Placement } from "./prop-pose";
 import type { PropPlan } from "./prop-rehearsal";
 import { roomProjection } from "./room-project";
 import type { SceneSample, Vec3 } from "./types";
@@ -88,21 +88,29 @@ function itemGeometry(out:ReturnType<typeof geometry>, placement:Placement, tied
 export function propGeometry(plan:PropPlan,sample:SceneSample,entities:FilmEntity[],aspect:number,sec:number,
   view:PropView="camera",focusKey?:string) {
   const pose=propPose(plan,sample,entities,sec);
-  const {issues,actors,grips}=pose;
+  const {issues,actors,grips,blocked}=pose;
   const out=geometry();
   const {put,segment}=out;
   const hands:string[]=[];
+  const palms:{name:string;point:Vector3;key?:string;touch:boolean}[]=[];
   for (const actor of actors) {
-    const {name,color,scale:s,yaw}=actor;
-    put(name+"躯干",at(actor,0,.095,0),[.412*s,.77*s,.25*s],color,"sphere",[0,yaw,0]);
-    put(name+"头部",at(actor,0,.68,0),[.222*s,.299*s,.24*s],skin,"sphere",[0,yaw,0]);
-    put(name+"面向",at(actor,0,.667,.116),[.044*s,.049*s,.041*s],skin,"sphere");
+    const {name,color,scale:s,yaw,lean}=actor;
+    const waist=at(actor,0,-.29,0), neck=at(actor,0,.479,0).add(lean);
+    const tilt=new Quaternion().setFromUnitVectors(up,neck.clone().sub(waist).normalize())
+      .multiply(new Quaternion().setFromAxisAngle(up,yaw));
+    const turn=new Euler().setFromQuaternion(tilt);
+    put(name+"躯干",at(actor,0,.095,0).addScaledVector(lean,.5),[.412*s,.77*s,.25*s],color,"sphere",
+      lean.lengthSq()?[turn.x,turn.y,turn.z]:[0,yaw,0]);
+    put(name+"头部",at(actor,0,.68,0).add(lean),[.222*s,.299*s,.24*s],skin,"sphere",[0,yaw,0]);
+    put(name+"面向",at(actor,0,.667,.116).add(lean),[.044*s,.049*s,.041*s],skin,"sphere");
+    segment(name+"颈部",neck.clone().lerp(waist,.12),at(actor,0,.577,0).add(lean),.127*s,skin);
+    segment(name+"肩部",shoulderPoint(actor,"左"),shoulderPoint(actor,"右"),.142*s,color);
     for (const side of ["左","右"] as const) {
       const q=sign(side);
       const title=name+side+"手";
-      put(name+side+"耳",at(actor,.108*q,.674,.014),[.031*s,.062*s,.044*s],skin,"sphere");
-      const shoulder=at(actor,q*.177,.479,0);
-      const palm=at(actor,q*.222,-.036,.242);
+      put(name+side+"耳",at(actor,.108*q,.674,.014).add(lean),[.031*s,.062*s,.044*s],skin,"sphere");
+      const shoulder=shoulderPoint(actor,side);
+      const palm=palmRest(actor,side);
       const targets=grips.filter(g=>g.actor===actor && g.side===side).sort((a,b)=>b.influence-a.influence);
       const first=targets[0];
       if (first) {
@@ -112,16 +120,18 @@ export function propGeometry(plan:PropPlan,sample:SceneSample,entities:FilmEntit
         const total=same.reduce((n,g)=>n+g.influence,0);
         const centre=same.reduce((p,g)=>p.addScaledVector(g.target,g.influence/total),new Vector3());
         palm.lerp(centre,Math.min(1,total));
-        hands.push(title+" → "+first.key+(total<.99?"（接近或撤回）":"（拟接触）"));
       }
       const axis=palm.clone().sub(shoulder);
       const reach=axis.length();
       axis.normalize();
-      const bone=.358*s;
+      const bone=armLength(actor)/2;
       if (reach>2*bone) {
         issues.push(title+" 距目标还差约 "+Math.ceil((reach-2*bone)*100)+" 厘米。靠近对方或把交接点移近。");
         palm.copy(shoulder).addScaledVector(axis,2*bone);
       }
+      const touch=!!first && first.influence>=.999999 && first.target.distanceTo(palm)<.001;
+      palms.push({name:title,point:palm.clone(),key:first?.key,touch});
+      if (first) hands.push(title+" → "+first.key+(reach>2*bone?"（够不到）":touch?"（拟接触）":"（接近或撤回）"));
       const pole=at(actor,.3*q,.12,-.11).sub(shoulder);
       pole.addScaledVector(axis,-axis.dot(pole)).normalize();
       const elbow=shoulder.clone().lerp(palm,.5).addScaledVector(pole,Math.sqrt(Math.max(0,bone**2-reach**2/4)));
@@ -160,10 +170,24 @@ export function propGeometry(plan:PropPlan,sample:SceneSample,entities:FilmEntit
     return {key:item.key,mark};
   });
   const centre=focusKey ? pose.placed.find(p=>p.item.key===focusKey)?.point : pose.placed[0]?.point;
-  if (view!=="camera" && centre) {
-    const offset=view==="above"?new Vector3(0,1.5,.004):view==="side"?new Vector3(1.45,.28,.08):
+  if (view==="above" && out.objects.length) {
+    // Fit the actual hand, arm, head and prop bounds. Ignore the floor, walls
+    // and parked scene objects. Keep the production camera untouched.
+    const box=new Box3();
+    for (const o of out.objects) {
+      const ext=new Vector3(...o.size).multiplyScalar(.5);
+      const world=new Matrix4().makeRotationFromEuler(new Euler(...o.rotation)).setPosition(...o.position);
+      box.union(new Box3(ext.clone().negate(),ext).applyMatrix4(world));
+    }
+    const span=box.getSize(new Vector3());
+    const distance=Math.max(span.z,span.x/aspect)*.56/Math.tan(21*Math.PI/180);
+    const target=box.getCenter(new Vector3());
+    const eye=new Vector3(target.x,box.max.y+distance+.08,target.z+.001);
+    proxy.camera={...sample.camera,fov:42,position:vec(eye),target:vec(target)};
+  } else if (view!=="camera" && centre) {
+    const offset=view==="side"?new Vector3(1.45,.28,.08):
       new Vector3(...sample.camera.position).sub(centre).normalize().multiplyScalar(.8);
     proxy.camera={...sample.camera,fov:42,position:vec(centre.clone().add(offset)),target:vec(centre)};
   }
-  return {sample:proxy,issues:[...new Set(issues)],hands,projected,placed:pose.placed};
+  return {sample:proxy,issues:[...new Set(issues)],hands,palms,blocked,projected,placed:pose.placed};
 }

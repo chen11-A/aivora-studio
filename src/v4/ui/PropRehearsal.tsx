@@ -34,14 +34,20 @@ function Player({sample,range,period,aspect,entities,onSeek,saved,refs,note,plan
   const [focus,select]=useState("");
   const [playing,play]=useState(false);
   const current=plan.items.find(i=>i.key===focus)??plan.items[0]!;
-  const {sample:proxy,issues,hands,projected,placed}=propGeometry(plan,sample,entities,aspect,frame*dt,view,current.key);
+  const {sample:proxy,issues,hands,projected,placed,blocked}=propGeometry(plan,sample,entities,aspect,frame*dt,view,current.key);
+  const stopped=blocked.length>0;
   const seek=(f:number)=>{play(false);onSeek(Math.min(last,Math.max(0,f)));};
   useEffect(()=>{
+    if (stopped) {
+      if (playing) play(false);
+      if (!saved) onSeek(frame);
+      return;
+    }
     if (!playing) return;
     if (frame>=last) {play(false);return;}
     const timer=window.setTimeout(()=>onSeek(frame+1),dt*1000);
     return ()=>window.clearTimeout(timer);
-  },[playing,frame,last,dt,onSeek]);
+  },[playing,frame,last,dt,onSeek,stopped,saved]);
   const node=plan.nodes.find(n=>n.start<=frame*dt && n.end>frame*dt);
   const live=placed.some(p=>p.item.key===current.key);
   const moment=(s:number)=>Math.min(last,Math.round(s/dt));
@@ -56,6 +62,7 @@ function Player({sample,range,period,aspect,entities,onSeek,saved,refs,note,plan
         {plan.items.map(item=><option key={item.key} value={item.key}>{item.name}{item.provisional?"（拟议）":""}</option>)}
       </select>
     </div>
+    {stopped && <p role="alert" data-testid="prop-handoff-stopped">{blocked.join(" ")}</p>}
     <div className="stage-view" style={{height:320}}>
       <ThreePreview sample={{...proxy,frame}} aspect={aspect}/>
       <span className="stage-overlay">{live?views.find(([id])=>id===view)?.[1]:"物件尚未定位"} · 镜内 {frame} / {last} 帧<br/>
@@ -64,7 +71,7 @@ function Player({sample,range,period,aspect,entities,onSeek,saved,refs,note,plan
     <input aria-label="持物镜内帧" type="range" style={{width:"100%"}} min={0} max={last}
       value={frame} onChange={e=>seek(Number(e.target.value))}/>
     <div className="row wrap">
-      {saved && <button type="button" onClick={()=>{if (!playing && frame===last) onSeek(0);play(!playing);}}>{playing?"暂停本镜":"播放持物"}</button>}
+      {saved && <button type="button" disabled={stopped} onClick={()=>{if (!playing && frame===last) onSeek(0);play(!playing);}}>{playing?"暂停本镜":"播放持物"}</button>}
       <button type="button" onClick={()=>seek(0)}>持物起幅</button>
       <button type="button" disabled={!frame} onClick={()=>seek(frame-1)}>前一帧</button>
       <button type="button" disabled={frame===last} onClick={()=>seek(frame+1)}>后一帧</button>
@@ -76,6 +83,9 @@ function Player({sample,range,period,aspect,entities,onSeek,saved,refs,note,plan
       {!!plan.shot.timing && plan.shot.timing.speechMs>=0 &&
         <button type="button" onClick={()=>seek(moment(plan.shot.timing!.speechMs/1000))}>开口</button>}
     </div>
+    {!plan.shot.timing && placed.some(p=>p.item.kind==="parcel" && p.item.holderIn && p.item.holderOut &&
+      p.item.holderIn!==p.item.holderOut && ![p.item.holderIn,p.item.holderOut].includes("桌面")) &&
+      <p className="hint">无交接时码，试排在镜长 43%–57% 共同托盒，允许有限前倾。核对实片后再决定。</p>}
     <p>{hands.join(" ")||"当前帧缺少手与物件的接触目标。"}</p>
     {plan.cues.map(c=><p key={c} className="hint">{c}</p>)}
     {placed.filter(p=>p.item.kind==="parcel").map(p=><p key={p.item.key} className="hint">

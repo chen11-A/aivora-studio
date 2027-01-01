@@ -6,7 +6,10 @@ import type { WriterDraft, WriterShot } from "../story/writers-room";
 import type { TimelineDocument } from "../timeline";
 
 export type ItemKind = "parcel" | "comb" | "chain" | "other";
-export type Item = PropCue & { kind: ItemKind; provisional: boolean; look: string };
+export type Item = PropCue & {
+  kind: ItemKind; provisional: boolean; look: string;
+  entrySupport?: {actor:string;clause:string};
+};
 type Node = { action:string; start:number; end:number };
 export type Gesture = "untie" | "open" | "extract" | "ear" | "lower" | "offer" | "receive" | "release";
 export interface PropPlan {
@@ -113,6 +116,26 @@ function design(shot:WriterShot, art:WriterDraft["art"], issues:string[]) {
   return {items,unlisted};
 }
 
+// A legacy secondary prop has no dedicated holder fields. Use only a unique,
+// explicit subject + holding verb + exact prop in the opening, confirmed by
+// the immediately preceding shot. Never promote it into a saved prop cue.
+function corroboratedEntry(shot:WriterShot,prior:PropCue[],item:Item) {
+  if (shot.propCues || item.provisional || item.holderIn || item.holderOut ||
+      shot.props.indexOf(item.name)<1) return;
+  const previous=prior.filter(p=>p.key===item.key);
+  if (previous.length!==1 || !previous[0]!.holderOut) return;
+  const matching=clauses(shot.start).filter(c=>c.includes(item.name));
+  if (matching.length!==1 || !positive(matching[0]!)) return;
+  const clause=matching[0]!;
+  const actors=shot.cast.filter(a=>clause.includes(a));
+  if (actors.length!==1 || actors[0]!==previous[0]!.holderOut) return;
+  const actor=actors[0]!;
+  const verb=clause.slice(clause.indexOf(actor)+actor.length,clause.indexOf(item.name));
+  if (!/^(?:的)?(?:手里|手中|[左右双]手|用[左右双]手)?(?:仍然|仍|还|正)?(?:有|拿|持|握|攥|捏|握住|捧|托)(?:着|住)?$/u.test(verb)) return;
+  if (verb.endsWith("有") && !/手里|手中/u.test(verb)) return;
+  return {actor,clause};
+}
+
 /** Review the current shot and the preceding cut only. Never use a private
  * note, another shot's prop or the locally inferred hand as a prompt. */
 export function propPlan(draft:WriterDraft,index:number):PropPlan {
@@ -128,7 +151,11 @@ export function propPlan(draft:WriterDraft,index:number):PropPlan {
   for (const item of items.filter(i=>!i.provisional)) {
     const {key,name,holderIn:a,holderOut:b,handIn:u,handOut:v,stateIn:s,stateOut:e}=item;
     const before=prior.find(c=>c.key===key);
-    if (!a || !b) issues.push(name+" 起止承载者不全。核对桌面、落点与起手。");
+    const entry=corroboratedEntry(shot,prior,item);
+    if (entry) {
+      item.entrySupport=entry;
+      issues.push(name+" 起持依据为上镜落持与本镜“"+entry.clause+"”。仅示意起幅，手别、落持待核。");
+    } else if (!a || !b) issues.push(name+" 起止承载者不全。核对桌面、落点与起手。");
     if (a && a!=="桌面" && !u || b && b!=="桌面" && !v) issues.push(name+" 手别不全。指定人物自身的手，反打不换手。");
     if (!item.look) issues.push(name+" 缺统一外观。补材质、颜色和形状，核对裁后实帧。");
     if (!before && prior.length && prior.some(c=>c.holderOut===a && a && a!=="桌面"))
@@ -140,7 +167,7 @@ export function propPlan(draft:WriterDraft,index:number):PropPlan {
           (before.stateOut && s && before.stateOut!==s)) issues.push(key+" 与上镜落幅不符。核对换手、拆封或另补过渡。");
     }
     const show=(actor:string,side:string,state:string)=>[actor||"承载待定",side,state].filter(Boolean).join("·");
-    cues.push(name+"　"+show(a,u,s)+" → "+show(b,v,e));
+    cues.push(name+"　"+(entry?entry.actor+"（上镜与起幅互证，手别待核）":show(a,u,s))+" → "+show(b,v,e));
     if (a && b && ![a,b].includes("桌面") && (a!==b || (u && v && u!==v))) {
       if (!gestures.receive || !gestures.release || gestures.receive.end>gestures.release.end)
         issues.push(name+" 缺先接稳再松开的独立时点。补出双方同时接触的瞬间。");

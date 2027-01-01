@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Euler, PerspectiveCamera, Vector3 } from "three";
 import { writerFilm, type WriterDraft, type WriterShot } from "../story/writers-room";
 import { type PropCue } from "../story/shot-cues";
 import { ticksPerFrame } from "../timeline";
@@ -25,10 +26,10 @@ const useComb:WriterShot={...giving,title:"取物",props:["纸包","发梳"],pro
   action:"解开棉绳，打开纸包，取出发梳，举到耳侧",start:"周芸双手托住纸包",end:"梳子停在耳侧",
   timing:timing([["解开棉绳",500],["打开纸包",1000],["取出发梳",1700],["举到耳侧",2700]]),
   holderIn:"周芸",focus:"发梳"};
-function scene(shots:WriterShot[]) {
+function scene(shots:WriterShot[],fps=24) {
   const draft:WriterDraft={round:2,analysis:[],shots};
   let i=0;
-  const frameRate={num:24,den:1};
+  const frameRate={num:fps,den:1};
   const period=ticksPerFrame(frameRate);
   const {outline,proposal}=writerFilm(draft,{scriptRevision:"local",frameRate,episodeId:"e",
     targetSeconds:shots.length*4,id:()=>"local-"+(++i)});
@@ -36,11 +37,84 @@ function scene(shots:WriterShot[]) {
   const world=worlds[0]!;
   const at=(index:number,frame:number)=>samplePlannedStage(world,
     world.planning!.shots[index]!.performanceInTick/period+frame,period)!;
-  const draw=(index:number,frame:number)=>propGeometry(propPlan(draft,index),at(index,frame),outline.entities,16/9,frame/24);
+  const draw=(index:number,frame:number)=>propGeometry(propPlan(draft,index),at(index,frame),outline.entities,16/9,frame/fps);
   return {draft,at,draw,world,outline,review};
 }
 
 describe("手物排练只供本机核对",()=>{
+  const oldHandoff={...giving,propCues:undefined,timing:undefined,
+    action:"青夏向右递出方礼盒，周芸双手接稳后青夏松手。"};
+  it("无时码交接保留每帧托点，片中双方共同接触后才撤手，反向拖动也一致",()=>{
+    const {draw}=scene([oldHandoff],30);
+    const meet=draw(0,66);
+    for (let f=0;f<120;f++) {
+      const s=draw(0,f);
+      expect(s.blocked,"frame "+f).toEqual([]);
+      const box=s.placed[0]!.point;
+      const holding=s.palms.filter(p=>p.touch);
+      expect(holding.length,"frame "+f).toBeGreaterThan(0);
+      for(const palm of holding) {
+        expect(palm.point.y+.0305).toBeCloseTo(box.y-.0305,6);
+        expect(Math.abs(palm.point.x-box.x)).toBeLessThan(.1175);
+        expect(Math.abs(palm.point.z-box.z)).toBeLessThan(.0755);
+      }
+      if(f>=52 && f<=68) {
+        expect(holding.some(p=>p.name.startsWith("青夏"))).toBe(true);
+        expect(holding.filter(p=>p.name.startsWith("周芸"))).toHaveLength(2);
+      }
+    }
+    expect(draw(0,119).hands.join(" ")).not.toContain("青夏");
+    expect(draw(0,66)).toEqual(meet);
+  });
+  it("站位过远时暂停整段交接，不显示仍在空中移动的盒子",()=>{
+    const {draft,at,outline}=scene([oldHandoff],30);
+    for (const f of [0,66,119]) {
+      const sample=at(0,f);
+      sample.objects.filter(o=>o.shape==="capsule").forEach(o=>{o.position[0]*=2;});
+      const result=propGeometry(propPlan(draft,0),sample,outline.entities,16/9,f/30);
+      expect(result.blocked.join(" ")).toContain("无法共同托住盒底");
+      expect(result.placed).toEqual([]);
+      expect(result.palms.some(p=>p.touch)).toBe(false);
+    }
+  });
+  it("举梳时俯看覆盖手、头和两物的实际边界，横竖画幅都不改主机位",()=>{
+    const {draft,at,outline}=scene([useComb],30);
+    const src=at(0,90);
+    for (const aspect of [16/9,9/16]) {
+      const view=propGeometry(propPlan(draft,0),src,outline.entities,aspect,3,"above","礼盒");
+      expect(view.projected).toEqual(propGeometry(propPlan(draft,0),src,outline.entities,aspect,3).projected);
+      const eye=view.sample.camera;
+      const cam=new PerspectiveCamera(eye.fov,aspect,.05,300);
+      cam.position.set(...eye.position);
+      cam.lookAt(...eye.target);
+      cam.updateMatrixWorld();
+      for (const o of view.sample.objects.filter(o=>o.id.startsWith("prop-proxy:"))) {
+        for (const a of [-1,1]) for (const b of [-1,1]) for (const c of [-1,1]) {
+          const p=new Vector3(o.size[0]*a/2,o.size[1]*b/2,o.size[2]*c/2)
+            .applyEuler(new Euler(...o.rotation)).add(new Vector3(...o.position)).project(cam);
+          expect(Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z))).toBeLessThan(1);
+        }
+      }
+    }
+  });
+  it("旧稿次物件只凭同句唯一手持与上镜落持互证起幅，保留手别和落持未知",()=>{
+    const first={...oldHandoff,props:["表链"],holderOut:"周芸",focus:"表链"};
+    const next={...oldHandoff,props:["梳子","表链"],start:"两人坐下，周芸手中仍有表链，青夏仍握梳子",
+      action:"两人慢慢靠坐",end:"两人相视",holderIn:"青夏",holderOut:"青夏",focus:"梳子"};
+    const d:WriterDraft={round:2,analysis:[],shots:[first,next]};
+    const p=propPlan(d,1);
+    expect(p.items[1]).toMatchObject({entrySupport:{actor:"周芸",clause:"周芸手中仍有表链"},
+      holderIn:"",handIn:"",holderOut:"",handOut:""});
+    expect(p.direction).toBe("");
+    expect(p.cues.join(" ")).toContain("上镜与起幅互证");
+    const v=scene([first,next]).draw(1,0);
+    expect(v.issues.join(" ")).not.toContain("无主");
+    expect(v.hands.join(" ")).not.toContain("表链");
+    for (const start of ["青夏手中仍有表链","周芸和青夏手中有表链","周芸没有表链","周芸提到表链","周芸手中空空，表链在桌上"]) {
+      expect(propPlan({...d,shots:[first,{...next,start}]},1).items[1]?.entrySupport).toBeUndefined();
+    }
+    expect(propPlan({...d,shots:[{...first,location:"前厅"},next]},1).items[1]?.entrySupport).toBeUndefined();
+  });
   it("用同一实体排先接稳再松手，承接别名并在取出前隐藏梳子",()=>{
     const {world,outline,draw,at}=scene([giving,useComb]);
     expect(outline.entities.filter(e=>e.kind==="prop").map(e=>e.name)).toEqual(["礼盒","木梳"]);
