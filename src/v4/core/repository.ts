@@ -9,6 +9,7 @@ import { schema, observationSchema, speechEvidenceSchema, generatedVoiceSchema, 
 import { DirectorDraftStore } from "./director-draft";
 import { ContinuityReceiptStore } from "./continuity-receipts";
 import { initialFilm } from "./film-state";
+import { verifyRoomCutFiles } from "../film/room-cut-files";
 import { initialStage } from "./stage-state";
 import { applyJobCommand, initialProduction } from "./production-state";
 import { applyMutation, assertText, durableJobOwnsAsset, type Mutation, validateContent } from "./model";
@@ -84,7 +85,7 @@ export class ProjectRepository<Timeline> {
     if (!["renameProject", "setProjectIntent", "setCharacterVoice", "reorderProjectShots", "editScript", "addEpisode", "addScene", "removeEmptyScene", "addShot", "addAsset", "addAssets", "addImportedAssetCandidate", "replaceTimeline",
       "setFilmOutline", "addDirectorProposal", "adoptDirectorProposal", "addAssetCandidate", "adoptAssetCandidate", "addDirectorRevisionCard",
       "editStudio", "directorDecision", "setSceneStage", "setStageBinding", "addFilmVariant", "selectEpisode", "setEpisodeSubtitles", "setEpisodeOverlay",
-      "addShotTake", "registerShotGroup", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
+      "addShotTake", "applyRoomCut", "adoptWriterDraft", "recordWriterResult", "registerShotGroup", "adoptShotTake", "setShotLock", "queueShotJobs", "markShotJobRunning", "finishShotJob"]
       .includes(request.command.type)) throw new Error("未知或不允许的工程命令。");
     const { operationId, expectedRevision, command } = request;
     return this.perform(operationId, expectedRevision, { kind: "execute", expectedRevision, command }, (row) => {
@@ -110,6 +111,7 @@ export class ProjectRepository<Timeline> {
       const mutation = applyMutation(content, forward);
       if (!mutation.inverse) return row.revision;
       validateContent(mutation.content, this.validateTimeline);
+      if (command.type === "applyRoomCut") verifyRoomCutFiles(this.projectDir,mutation.content,command);
       if (command.type === "registerShotGroup") this.verifyGroupSource(mutation.content, command.takes[0]!.assetId, command.sourceSha256);
       if (command.type === "adoptShotTake") {
         const take = mutation.content.production.takes.find((take) => take.id === command.takeId);
@@ -361,6 +363,7 @@ export class ProjectRepository<Timeline> {
         }
       }
       validateContent(result.content, this.validateTimeline);
+      if (mutation.type === "applyRoomCut") verifyRoomCutFiles(this.projectDir,result.content,mutation);
       if (mutation.type === "registerShotGroup") this.verifyGroupSource(result.content, mutation.takes[0]!.assetId, mutation.sourceSha256);
       if (mutation.type === "adoptShotTake") {
         const take = result.content.production.takes.find((take) => take.id === mutation.takeId);

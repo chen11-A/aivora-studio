@@ -54,6 +54,8 @@ export type HandoffPayload =
   | {format:"kdenlive";result:KdenliveExactVideoPackageResult|KdenliveExactAvStemPackageResult}
   | {format:"fcpxml"|"premiere"|"jianying"|"all";result:MultiNleHandoffResult};
 export type RevisionEdit =
+  | import('../film/room-cut').RoomCutCommand
+  | import('../story/writer-session').AdoptWriterDraft
   | { type: "editScript"; scriptText: string }
   | { type: "renameProject"; title: string }
   | { type: "setProjectIntent"; intent: import("../core").ProjectIntent }
@@ -109,6 +111,7 @@ export type RevisionEdit =
   | { type: "redo" };
 /** These messages only compile and quote. Only confirmCloud can authorize a normal desktop request. */
 export type SingleCloudRequest =
+  | { kind: 'cloudWriter'; projectId: string; revision: number; brief: string; targetSeconds: number; round: 1|2|3 }
   | { kind: "cloudDirector"; projectId: string; revision: number; targetSeconds?: number; maximumShotSeconds?: number }
   | { kind: "cloudImage"; projectId: string; revision: number; entityId: string; role: string; variantId?: string; visualDirection: string }
   | { kind: "cloudVideo"; projectId: string; revision: number; shotId: string; reshootMode?: "seam-bridge" | "tail-extend" | "local-comfy-control" | "shot-endpoints"; splitAtFrame?: number; nextShotId?: string; instruction?: string }
@@ -125,6 +128,7 @@ export interface SingleCloudReview {
   remoteProjectId: string; billingScope: string; model: string; modelVersion: string;
   checkedAt: number; expiresAt: number;
   paid: boolean; ceilingMicrosUsd: number; priceSource: string; reason?: string;
+  independentWork?:{stamp:string;heldMicrosUsd:number;count:number};
   separateReview?: {oldId:string;visionId:string;heldMicrosUsd:number;stamp:string};
   bodySha256: string; requestText: string; details: string;
   media: {role:string; mimeType:string; sha256:string; byteLength:number}[];
@@ -151,7 +155,7 @@ export type DesktopRequest = GroupSemanticRequest | ReleaseGroupSemantic | Group
   | { kind: "animatic"; projectId: string; revision: number; guideVoices?: AnimaticVoiceSelection[] }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number }
-  | { kind: "preview"; projectId: string; revision: number; normalizeAudio?:boolean }
+  | { kind: "preview"; projectId: string; revision: number; roomCut?: import("../film/room-cut").RoomCutCommand; normalizeAudio?:boolean }
   | { kind: "export"; projectId: string; revision: number; normalizeAudio?:boolean; letterTrial?:import("./letter-trial").TrialRequest }
   | { kind:"subtitleExport";projectId:string;revision:number }
   | { kind: "handoff"; projectId: string; revision: number; format?: HandoffFormat;normalizeAudio?:boolean }
@@ -198,7 +202,7 @@ export type WorkerRequest = (GroupSemanticRequest&{outputPath:string;modelDirect
   | { kind: "animatic"; projectId: string; revision: number; outputPath: string; guideVoices?: AnimaticVoiceSelection[] }
   | { kind: "edit"; projectId: string; revision: number; operationId: string; edit: RevisionEdit }
   | { kind: "frame"; projectId: string; revision: number; frame: number; outputPath: string }
-  | { kind: "preview"; projectId: string; revision: number; outputPath: string;normalizeAudio?:boolean }
+  | { kind: "preview"; projectId: string; revision: number; outputPath: string;roomCut?: import("../film/room-cut").RoomCutCommand;normalizeAudio?:boolean }
   | { kind: "export"; projectId: string; revision: number; episodeId?:string; validateOnly?:boolean; outputPath: string;normalizeAudio?:boolean; letterTrial?:import("./letter-trial").TrialRequest }
   | {kind:"subtitleExport";projectId:string;revision:number;outputPath:string}
   | { kind: "handoff"; projectId: string; revision: number; outputPath: string; format?: HandoffFormat;normalizeAudio?:boolean }

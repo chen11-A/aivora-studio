@@ -1,3 +1,4 @@
+import { applyRoomCut } from "../film/room-cut-apply";
 import { candidateTrialRender,verifyTrial } from "./letter-trial-worker";
 import { heldReviewShots } from "../film/feedback";
 import { OperatorWorkerAuthority, runOperatorRequest, type OperatorWorkerRequest } from "./operator-worker";
@@ -269,6 +270,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
   await queue.catch(() => {});
   assertWritableDiskSpace(request.outputPath, request.kind === "frame" ? 4 * 1024 * 1024 : 32 * 1024 * 1024);
   let snapshot = snapshotAt(request.projectId, request.revision);
+  if (request.kind === "preview" && request.roomCut) applyRoomCut(snapshot,request.roomCut);
   if(request.kind==="export" && request.episodeId && request.episodeId!==snapshot.production.activeEpisodeId) {
     const {episodeTimelines}=snapshot.production;
     const record=episodeTimelines.find(e=>e.episodeId===request.episodeId);

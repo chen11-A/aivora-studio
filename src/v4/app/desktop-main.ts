@@ -436,7 +436,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   } else if (response.kind === "animatic") {
     const { path, ...rest } = response; return { ...rest, url: publishPreview(path, "video/mp4") };
   } else if (response.kind === "frame" || response.kind === "preview") {
-    const { path, ...rest } = response; return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4", response.kind === "preview") };
+    const { path, ...rest } = response; return { ...rest, url: publishPreview(path, response.kind === "frame" ? "image/png" : "video/mp4", response.kind === "preview" && !(request.kind === "preview" && request.roomCut)) };
   } else if (response.kind === "receiptsIngested") {
     return { kind: "project", directory: response.directory, snapshot: response.snapshot, instanceKey:requireInstance() };
   } else if (response.kind === "externalUnchanged" || response.kind === "observationSession" || response.kind==="seriesValidated") {

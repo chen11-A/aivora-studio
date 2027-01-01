@@ -1,3 +1,5 @@
+import { applyRoomCut } from "../film/room-cut-apply";
+import { applyWriterResult, adoptWriterDraft } from "./writer-state";
 import {emptySceneRemovalIssue} from "./scene-removal";
 import { applyProductionCommand, productionBundle, registerShotGroup, removeShotGroup, removeManualTake, restoreProduction, validateProductionState, type ProductionBundle } from "./production-state";
 import { applyStageCommand, validateStageState } from "./stage-state";
@@ -103,6 +105,7 @@ export type Mutation<T> =
   | { type: "restoreProjectRecord"; project: import("./types").ProjectRecord; timeline: T }
   | { type: "restoreShots"; shots: ProjectShot[] }
   | { type: "restoreFilm"; bundle: FilmBundle }
+  | { type: "restoreWriterAdoption"; bundle: FilmBundle; stage: StageState }
   | { type: "restoreStage"; stage: StageState }
   | { type: "restoreProduction"; bundle: ProductionBundle<T>; removeManualTakeId?: string; addManualTake?: import("../production").ShotTake }
   | { type: "removeManualTake"; id: string }
@@ -273,6 +276,23 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
     case "setShotLock":
       inverse = { type: "restoreProduction", bundle: productionBundle(content) };
       if (!applyProductionCommand(content, mutation)) return { content, inverse: null };
+      break;
+    case "applyRoomCut":
+      inverse = {type:"restoreProduction", bundle:productionBundle(content)};
+      applyRoomCut(content,mutation);
+      break;
+    case "recordWriterResult":
+      inverse = {type:"restoreFilm",bundle:filmBundle(content)};
+      applyWriterResult(content,mutation.entry);
+      break;
+    case "adoptWriterDraft":
+      inverse = {type:"restoreWriterAdoption",bundle:filmBundle(content),stage:detached(content.stage)};
+      adoptWriterDraft(content,mutation);
+      break;
+    case "restoreWriterAdoption":
+      inverse = {type:"restoreWriterAdoption",bundle:filmBundle(content),stage:detached(content.stage)};
+      restoreFilmBundle(content,mutation.bundle);
+      content.stage=detached(mutation.stage);
       break;
     case "adoptShotTake": {
       const createdNewTake = mutation.createTake !== undefined &&

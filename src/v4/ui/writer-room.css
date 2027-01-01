@@ -1,0 +1,20 @@
+.writer-room{display:grid;gap:15px;min-width:0;line-height:1.6}
+.writer-room h2,.writer-room h3,.writer-room p{margin:0}
+.writer-room details{min-width:0}
+.writer-room summary{cursor:pointer;font-weight:600;padding:9px 0}
+.writer-room .wr-fields{display:grid;grid-template-columns:minmax(0,1fr) 114px;gap:14px}
+.writer-room .wr-fields textarea{width:100%;min-height:74px;resize:vertical;line-height:1.6}
+.writer-room .wr-steps{display:flex;flex-wrap:wrap;gap:4px}
+.writer-room .wr-steps span{flex:1 0 174px;padding:10px 12px;border-left:3px solid #ae9058;background:#b88d3010}
+.writer-room .wr-steps .has-result{background:#2c936516;border-color:#438466}
+.writer-room .wr-record,.writer-room .wr-preview{border-top:1px solid #8b847638;padding-top:14px;min-width:0}
+.writer-room .wr-note,.writer-room blockquote{font-size:13px;opacity:.84}
+.writer-room blockquote{padding:0 12px;border-left:2px solid #b1895a;margin:10px 0 0}
+.writer-room .wr-shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:12px}
+.writer-room .wr-shots article{background:#bda67710;padding:14px;border:1px solid #93774628;border-radius:8px}
+.writer-room pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto}
+.writer-room .wr-result{padding:12px 16px;background:#aa8b3912}
+.writer-room .wr-accept{display:flex;gap:10px;align-items:center;cursor:pointer}
+.writer-room>.primary{justify-self:start}
+.writer-room li{margin-bottom:5px}
+@media(max-width:740px){.writer-room .wr-fields{grid-template-columns:1fr}}

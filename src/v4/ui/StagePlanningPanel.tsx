@@ -7,6 +7,7 @@ import type {SceneStage,Vec3} from "../stage";
 import {assertCurrentStagePlan,createStageProposal,samplePlannedStage,setPlannedCameraPose,setPlannedObjectPose,stagePlanningContext,suggestBlocking,type BlockingAction} from "../stage/planning";
 import {StageContinuity} from "./StageContinuity";
 import {ThreePreview} from "./StageView";
+import {RoomStageRebind} from "./RoomStage";
 
 type Props={snapshot:Snapshot;busy:boolean;edit(command:RevisionEdit,description:string):void};
 const nameOf=(snapshot:Snapshot,id:string)=>snapshot.film.outline?.entities.find(e=>e.id===id)?.name??id;
@@ -77,6 +78,7 @@ function ScenePlan({snapshot,busy,edit,sceneId}:Props&{sceneId:string}){
     }}>确认保存场次调度</button>}
   </div>
   {saved?.planning&&!draft&&<p className="hint">{current?"场次调度已确认保存；编辑后仅为草案。":"已保存历史场次调度；当前导演计划或参考已变化。"}</p>}
+  {saved&&!draft&&!current&&!hasMediaBinding&&<RoomStageRebind {...{saved,context,busy,edit}}/>}
   {draft&&!current&&<p role="alert">调度草案依据已经失效，不能保存。放弃草案后可生成当前版本，不改变旧轨迹。</p>}
   {replacesWorld&&hasMediaBinding&&<p className="hint">场次已有实际视频关联，新草案仅供对照，不能覆盖原调度与绑定。</p>}
   {world&&current&&sample&&<>

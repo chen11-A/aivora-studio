@@ -56,6 +56,7 @@ export interface ProductionState<Timeline> {
   episodeOverlays: EpisodeOverlay[];
 }
 export type ProductionCommand<Timeline> =
+  | import("../film/room-cut").RoomCutCommand
   | { type: "selectEpisode"; episodeId: string; initialTimeline?: Timeline }
   | { type: "setEpisodeSubtitles"; episodeId: string; document: SubtitleDocument }
   | { type: "setEpisodeOverlay"; episodeId: string; document: OverlayDocument; timelineBasis: string }

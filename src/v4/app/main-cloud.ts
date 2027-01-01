@@ -1,3 +1,4 @@
+import { dispatchWriter } from "./writer-gateway";
 import { withCloudDecision } from "./single-cloud-review";
 import { reviewCloud } from "./cloud-review";
 import { prepareBatchReview } from "../production/batch-review";
@@ -22,6 +23,7 @@ export type CloudDesktopRequest = Extract<
   DesktopRequest,
   {
     kind:
+      | "cloudWriter"
       | "cloudDirector"
       | "cloudImage"
       | "cloudVideo"
@@ -37,6 +39,7 @@ export type CloudDesktopRequest = Extract<
 
 export function isCloudDesktopRequest(request: { kind: string }): request is CloudDesktopRequest {
   return [
+    "cloudWriter",
     "cloudDirector",
     "cloudImage",
     "cloudVideo",
@@ -91,6 +94,9 @@ async function executeSingleCloudRequest(
   current: Extract<WorkerResponse, {kind:"project"}>,
 ): Promise<WorkerResponse> {
   switch (request.kind) {
+    case "cloudWriter":
+      await dispatchWriter(ctx,current.snapshot,request);
+      return current;
     case "cloudDirector": {
       await dispatchCloudDirectorProposal(ctx, current.snapshot, {
         targetSeconds: request.targetSeconds,
@@ -180,7 +186,7 @@ export async function executeMainCloudRequest(
   };
 
   switch (request.kind) {
-    case "cloudDirector": case "cloudImage": case "cloudVideo": case "cloudVoice": case "cloudSpeechAlign":
+    case "cloudWriter": case "cloudDirector": case "cloudImage": case "cloudVideo": case "cloudVoice": case "cloudSpeechAlign":
     case "confirmCloud": case "cancelCloud":
       return withCloudDecision(host, request,
         draft => currentProjectSnapshot(host.send,draft.projectId,draft.revision),

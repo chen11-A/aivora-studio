@@ -1,6 +1,7 @@
 import { ArrowRight, Clapperboard, FileText, Save, Upload } from "lucide-react";
 import type { DesktopRequest, DesktopResponse, RevisionEdit, Snapshot } from "../app/contracts";
 import type { ProjectIntent } from "../core";
+import { WriterRoomPanel } from "./WriterRoomPanel";
 import { OutlinePanel } from "./OutlinePanel";
 import { StoryReview } from "./StoryReview";
 
@@ -261,6 +262,9 @@ export function ScriptStageView({
         </div>
       </div>
 
+      {!!snapshot.project.scriptText.trim() &&
+        <WriterRoomPanel key={JSON.stringify([snapshot.project.id,snapshot.film.scriptRevision,snapshot.production.activeEpisodeId])}
+          snapshot={snapshot} busy={busy} dirty={script!==snapshot.project.scriptText} act={act} edit={edit} />}
       {!!snapshot.project.scriptText.trim() && (
         <OutlinePanel
           key={`${snapshot.project.id}:${snapshot.film.scriptRevision}:${snapshot.film.outline?.id ?? ""}`}

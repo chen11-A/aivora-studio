@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import type { CloudDecision, DesktopRequest, DesktopResponse, SingleCloudReview } from "../app/contracts";
 
 const actions = {
-  cloudDirector:"云端导演提案", cloudImage:"生成设定图", cloudVideo:"生成镜头视频",
+  cloudWriter:"云端编剧", cloudDirector:"云端导演提案", cloudImage:"生成设定图", cloudVideo:"生成镜头视频",
   cloudVoice:"生成角色配音", cloudSpeechAlign:"语音词级对齐",
 };
 
@@ -21,13 +21,14 @@ export function CloudReviewDialog({review,decide}:{
   const [consent,setConsent] = useState(false);
   const [preserve,setPreserve] = useState(false);
   const prior = review.separateReview;
+  const work = review.independentWork;
   const [expired,setExpired] = useState(Date.now() >= review.expiresAt);
   useEffect(() => {
     const timer = window.setTimeout(()=>setExpired(true),Math.max(0,review.expiresAt-Date.now()));
     return () => window.clearTimeout(timer);
   },[review.expiresAt]);
   const limit = parseUsd(value);
-  const valid = (!review.paid || limit >= review.ceilingMicrosUsd) && (!prior || preserve);
+  const valid = (!review.paid || limit >= review.ceilingMicrosUsd) && (!(prior || work) || preserve);
   const reason = review.reason || (expired ? "核价已过期。请取消后重新核价。" : "");
   return <section className="stack-8" data-testid="cloud-review" style={{overflowWrap:"anywhere"}}>
     <h2 id="single-cloud-title">{actions[review.action]} · 本地核价</h2>
@@ -62,6 +63,14 @@ export function CloudReviewDialog({review,decide}:{
         <p className="hint">{limit < review.ceilingMicrosUsd && value ? "请输入不低于本笔报价的有效金额。" : ""}
           可能扣实付。上限仅用于本地核价，供应商未承诺硬封顶。</p>
       </>}
+      {work && <section className="stack-8">
+        <strong>保留 {work.count} 笔既有预占 USD {(work.heldMicrosUsd/1e6).toFixed(6)}</strong>
+        <small>含本笔报价的累计预占上界 USD {((work.heldMicrosUsd+review.ceilingMicrosUsd)/1e6).toFixed(6)}。
+          预占不代表已扣费。旧单摘要 {work.stamp.slice(0,16)}。</small>
+        <label><input type="checkbox" data-testid="cloud-preserve-work" checked={preserve}
+          onChange={event=>{setPreserve(event.target.checked);setConsent(false);}}/>
+          我确认保留全部旧预占，不结算、不重发。只批准本次独立任务，不授权后续轮次或其他镜头。</label>
+      </section>}
       {prior && <section className="stack-8">
         <strong>OpenAI 审片仍预留 USD {(prior.heldMicrosUsd/1_000_000).toFixed(6)}</strong>
         <small>原单 {prior.oldId.slice(0,12)} 待核，跨镜审片 {prior.visionId.slice(0,12)} 已收。两家合计预留上限
@@ -102,7 +111,8 @@ async function choose(review:SingleCloudReview):Promise<CloudDecision> {
     });
     return limit === undefined ? {...basis,kind:"cancelCloud"} : {...basis,kind:"confirmCloud",consent:true,
       ...(review.paid ? {paidLimitMicrosUsd:limit} : {}),
-      ...(review.separateReview ? {preserveReviewStamp:review.separateReview.stamp} : {})};
+      ...(review.independentWork ? {preserveReviewStamp:review.independentWork.stamp} :
+        review.separateReview ? {preserveReviewStamp:review.separateReview.stamp} : {})};
   } finally {
     if (dialog.open) dialog.close();
     root.unmount();

@@ -1,0 +1,61 @@
+import { canonicalJson } from "../core/json";
+import type { ProjectContent } from "../core/types";
+import { roomLayout } from "../stage/room-layout";
+import type { TimelineDocument } from "../timeline";
+import { writerFilm, type WriterInput, type WriterRound, type WriterDraft, type WriterReview } from "./writers-room";
+
+type Work = ProjectContent<TimelineDocument>;
+export type WriterEntry = {
+  requestId: string; responseId: string; model: string; bodyDigest: string; createdAt: number;
+  sourceId: string; episodeId: string; brief:string; targetSeconds:number; parentId: string | null;
+  projectBasis:string; stageNotes?: string;
+  result: WriterDraft | WriterReview | {round: WriterRound; invalid: string; received: unknown};
+};
+export type AdoptWriterDraft = {type:"adoptWriterDraft"; reviewId:string; draftId:string; planReviewed:true};
+export type WriterRequest = {brief:string; targetSeconds:number; round:WriterRound};
+export const writerBasis=(w:Work) => canonicalJson({id:w.project.id,source:w.film.scriptRevision,
+  intent:w.project.intent,episode:w.production.activeEpisodeId ?? w.episodes[0]?.id,
+  rate:w.timeline.frameRate,width:w.timeline.width,height:w.timeline.height});
+
+export function activeEntries(w:Work) {
+  const basis=writerBasis(w);
+  return (w.film.writers?.entries ?? []).filter(e=>e.projectBasis===basis);
+}
+export function writerPreview(w:Work,entry:WriterEntry) {
+  const draft=entry.result;
+  if(!("shots" in draft))throw Error("尚无可排练的拍摄稿。");
+  let next=0;
+  const scriptRevision="draft-"+entry.requestId;
+  const {frameRate,width,height}=w.timeline;
+  const film=writerFilm(draft,{scriptRevision,frameRate,episodeId:entry.episodeId,
+    targetSeconds:entry.targetSeconds,id:()=>scriptRevision+"-"+(++next)});
+  const input={outline:film.outline,proposal:film.proposal,frameRate,width,height};
+  return {film,draft,input,layout:roomLayout(input,draft)};
+}
+
+export function writerContext(w:Work,request:WriterRequest) {
+  const {round,brief,targetSeconds}=request;
+  const source=w.project.scriptText;
+  const episodeId=w.production.activeEpisodeId ?? w.episodes[0]?.id;
+  if(!episodeId||!source.trim()||source.length>60000||typeof brief!=="string"||!brief.trim()||brief.length>1600||
+    !Number.isInteger(targetSeconds)||targetSeconds<6||targetSeconds>90||![1,2,3].includes(round))
+    throw Error("请先保存 1 至 60000 字原文，填写拍摄要求和 6 至 90 秒的目标时长。长篇请先选段。");
+  const entries=activeEntries(w), last=entries.at(-1);
+  if(last&&"invalid" in last.result)throw Error("上一单需先核对，不能自动续写。");
+  const retry=last?.result.round===3&&"pass" in last.result&&!last.result.pass;
+  if((!last&&round!==1)||(last&&round!==(retry?2:last.result.round+1)))
+    throw Error("需要按顺序完成两稿和终审，已返回的步骤不会再次发送。");
+  if(last&&(brief!==last.brief||targetSeconds!==last.targetSeconds))
+    throw Error("本轮的拍摄要求或时长发生变化，禁止沿用其他版本。");
+  const input:WriterInput={source,brief,targetSeconds};
+  if (last) {
+    const prior=retry?entries.find(item=>item.result.round===1):last;
+    if (!prior||!("shots" in prior.result))throw Error("缺少上轮导出的完整拍摄稿。");
+    input.previous=prior.result;
+    const {layout,film}=writerPreview(w,prior);
+    const corrections=retry&&"blockers" in last.result ?
+      ["上版未通过，结合以下终审反馈重新修订第一稿。",...last.result.blockers] : [];
+    input.stageNotes=[layout.review,...film.warnings,...corrections].join("\n");
+  }
+  return {input,sourceId:w.film.scriptRevision,episodeId,parentId:last?.requestId??null,projectBasis:writerBasis(w)};
+}

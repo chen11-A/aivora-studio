@@ -1,3 +1,4 @@
+import { inspectIndependent, bindIndependent, assertIndependentSubmission, type WorkContext } from "../providers/independent-work";
 import { randomUUID } from "node:crypto";
 import { canonicalJson, detached } from "../core/json";
 import { digest } from "../providers/contracts";
@@ -71,6 +72,7 @@ function requestSummary(source: SingleCloudRequest, prepared: PreparedRequest, p
           source.reshootMode === "seam-bridge" ? "接缝桥接 · 下一镜 " + source.nextShotId : "完整镜头";
         return [source.shotId,mode,params.durationSec+" 秒",params.resolution,wire.ratio ?? wire.response_format?.aspect_ratio].join(" · ");
       }
+      case "cloudWriter": return "编剧第 " + source.round + " 轮 · " + source.targetSeconds + " 秒 · 最多 " + params.maxOutputTokens + " tokens";
       case "cloudDirector": return "当前提纲全部节拍 · 输出最多 " + params.maxOutputTokens + " tokens";
       case "cloudImage": return [source.entityId,source.variantId,source.role,wire.size,wire.quality].filter(Boolean).join(" · ");
       case "cloudVoice": return [source.shotId,source.beatId,source.subtitle?.language,wire.generation_config.speech_config[0].voice,
@@ -113,9 +115,20 @@ function compileReview(
     ? {shotId:card.shotId,evidenceDigest:card.evidence.evidenceDigest,basis:canonicalJson(card.evidence.basis)} : undefined;
   const separateReview = link && host.ownsRequest ?
     reviewedRetake(store.ledger.database,pending,request,link,host.ownsRequest) : undefined;
+  const work = draft.kind==="cloudWriter" && task==="director" && provider==="openai"
+    ? {kind:"writer" as const, round:draft.round}
+    : draft.kind==="cloudVideo" && task==="video" && provider==="google" ? {kind:"video" as const,shotId:draft.shotId} : undefined;
+  if(draft.kind==="cloudWriter" && (!work || !host.ownsRequest)) throw Error("编剧单缺少可核对的来源或任务绑定。");
+  const ctx:WorkContext|undefined = paid && work && host.ownsRequest && !separateReview && !store.getPolicy().grantOnlyMode
+    ? {work,owns:host.ownsRequest,grantOnly:()=>store.getPolicy().grantOnlyMode,
+       written:(id,response,round)=>snapshot.film.writers?.entries.some(e=>
+         e.requestId===id && e.responseId===response && !("invalid" in e.result) && e.result.round===round)===true} : undefined;
+  const hold=ctx ? inspectIndependent(store.ledger.database,request,ctx) : undefined;
+  if(hold && !Number.isSafeInteger(hold.heldMicrosUsd+amount))throw Error("累计预占超出可核对范围。");
+  const independentWork=hold?.count ? hold : undefined;
   const reason = paid && store.getPolicy().grantOnlyMode ? "仅赠金已启用，此账户不能保证仅扣赠金。" :
     !paid && !proof ? "缺少独立有效的资金证明，自填等级不能授权发送。" :
-    paid && pending.held > 0 && !separateReview ? "仍有未核对的预占，请先核对原单。" :
+    paid && pending.held > 0 && !separateReview && !independentWork ? "仍有未核对的预占，请先核对原单。" :
     account.fundingTier === "tier2_isolated_grant" &&
     usage.heldMicrosUsd + usage.settledMicrosUsd + amount > account.grantCeilingMicrosUsd ? "剩余隔离赠金不足。" : undefined;
   const expiresAt = Math.min(ticket.issuedAt+120000, account.checkedAt+1800000, proof?.expiresAt ?? Infinity, quote?.expiresAt ?? Infinity);
@@ -125,12 +138,12 @@ function compileReview(
     requestId:request.id, provider, account:account.label, accountId:scope.accountId, credentialRevision:scope.credentialRevision,
     remoteProjectId:scope.remoteProjectId, billingScope:scope.billingScope, model:scope.model, modelVersion:scope.modelVersion,
     checkedAt:account.checkedAt, expiresAt, paid, ceilingMicrosUsd:amount, priceSource:zero?"独立零实付证明":quote!.priceSource,
-    ...(reason ? {reason}:{}), ...(separateReview ? {separateReview}:{}),
+    ...(independentWork ? {independentWork}:{}), ...(reason ? {reason}:{}), ...(separateReview ? {separateReview}:{}),
     bodySha256:digest(request.body), ...summary,
   };
   const hash = digest(canonicalJson([ticket.request, ticket.attemptId, ticket.issuedAt, host.instanceKey ?? null,
     host.sessionEpoch ?? null, store.ledger.identity(), seal, inputBasis ?? null, task, params, usage, review]));
-  return {review:{...review,digest:hash},link};
+  return {review:{...review,digest:hash},link,ctx,hold};
 }
 
 /** Consume before awaiting any snapshot, file decode, network operation or key lookup. */
@@ -167,6 +180,7 @@ export async function withCloudDecision<T>(
       throw Error("工程实例或待确认请求已变化，请重新核对。");
   };
   let approval: {task:RuntimeTask; expiresAt:number; bodySha256:string} | undefined;
+  let preflight: (()=>void)|undefined;
   let preview = false;
   try {
     const project = await snapshotFor(ticket.request);
@@ -176,12 +190,12 @@ export async function withCloudDecision<T>(
       authorize(request,task,params,seal,basis) {
         current();
         if (approval || request.target.projectId !== ticket.request.projectId) throw Error("禁止重复授权或跨工程提交。");
-        const {review,link} = compileReview(host,ticket,project.snapshot,request,task,params,seal,basis);
+        const {review,link,ctx,hold} = compileReview(host,ticket,project.snapshot,request,task,params,seal,basis);
         if (input.kind !== "confirmCloud") throw new QuoteReady(review);
         if (review.reason) throw Error(review.reason);
         if (review.digest !== input.digest) throw Error("实际输入、模型、目录、账户或费用已变化，请重新核价。");
-        if (input.preserveReviewStamp!==review.separateReview?.stamp)
-          throw Error("需要单独确认保留原审片预占，未提交视频。");
+        if (input.preserveReviewStamp!==(review.independentWork?.stamp ?? review.separateReview?.stamp))
+          throw Error("需要单独确认保留全部旧预占，未提交。");
         if (review.paid && (!Number.isSafeInteger(input.paidLimitMicrosUsd) ||
             input.paidLimitMicrosUsd! < review.ceilingMicrosUsd)) throw Error("缺少有效实付上限或本笔报价超限。");
         const auth = host.runtimeStore.authorizeRequest(request, task, params, {
@@ -189,6 +203,11 @@ export async function withCloudDecision<T>(
         });
         if (auth.approval.maxMicrosUsd !== review.ceilingMicrosUsd || auth.credit.boundMicrosUsd !== review.ceilingMicrosUsd ||
             review.paid !== (auth.credit.funding === "explicit-paid-once")) throw Error("预占金额或费用来源已变化。");
+        if(ctx && hold){
+          const binding={ctx,hold,request,expiresAt:review.expiresAt,amount:review.ceilingMicrosUsd};
+          bindIndependent(auth.credit,binding);
+          preflight=()=>assertIndependentSubmission(host.runtimeStore.ledger.database,binding);
+        }
         if (review.separateReview) {
           if (!link || !host.ownsRequest) throw Error("无法复核原审片，请重新核价。");
           bindRetake(auth.credit,{request,link,hold:review.separateReview,owns:host.ownsRequest,expiresAt:review.expiresAt});
@@ -200,6 +219,7 @@ export async function withCloudDecision<T>(
         current();
         if (!approval || task !== approval.task || typeof body !== "string" || digest(body) !== approval.bodySha256 ||
             Date.now() >= approval.expiresAt || Date.now() < ticket.issuedAt) throw Error("本笔授权已失效或正文变化，未提交。");
+        preflight?.();
       },
     }, project);
     return result;

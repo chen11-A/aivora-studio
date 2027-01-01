@@ -13,6 +13,7 @@ import type { TimelineDocument } from "../timeline";
 type Repo = ProjectRepository<TimelineDocument>;
 
 export type StagedReceiptPayload =
+  | { kind: "writer-entry"; entry: import("../story/writer-session").WriterEntry }
   | { kind: "director-proposal"; proposal: DirectorProposal }
   | { kind: "director-outline"; outline: FilmOutline }
   | { kind: "image-candidate"; entityId: string; role: string; variantId?: string; scriptRevision: string; outlineId: string }
@@ -54,6 +55,19 @@ export async function ingestProjectReceipts(
     if (receipt.projectId !== initial.project.id) continue;
     const payload = JSON.parse(receipt.payloadJson) as StagedReceiptPayload;
 
+    if (payload.kind === "writer-entry") {
+      const {entry}=payload;
+      if (receipt.requestId!==entry.requestId || receipt.task!=="director" || receipt.targetId!=="writer:"+entry.result.round)
+        throw Error("编剧单号与入库回执不符。");
+      if(!initial.film.writers?.entries.some(e=>e.requestId===entry.requestId)){
+        if(initial.film.scriptRevision!==entry.sourceId ||
+           (initial.production.activeEpisodeId??initial.episodes[0]?.id)!==entry.episodeId)continue;
+        repo.execute({expectedRevision:initial.revision,operationId:"receipt:"+receipt.receiptId+":writer",
+          command:{type:"recordWriterResult",entry}});
+      }
+      claimedIds.push(receipt.receiptId);
+      continue;
+    }
     if (payload.kind === "director-proposal") {
       const { proposal } = payload;
       const snap = repo.snapshot();

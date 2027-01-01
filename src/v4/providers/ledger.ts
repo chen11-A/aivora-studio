@@ -1,3 +1,4 @@
+import {consumeIndependent,recordIndependent} from "./independent-work";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {isOperatorPromoEvidence} from "./operator-promo";
@@ -100,6 +101,10 @@ export class DispatchLedger {
         request_id TEXT PRIMARY KEY REFERENCES provider_dispatch(request_id),
         project_id TEXT NOT NULL, task TEXT NOT NULL, created_at INTEGER NOT NULL,
         scope_json TEXT NOT NULL, target_json TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS provider_independent_work (
+        request_id TEXT PRIMARY KEY REFERENCES provider_dispatch(request_id),
+        body_sha TEXT NOT NULL,work_json TEXT,approved_stamp TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS provider_video_context (
         request_id TEXT PRIMARY KEY REFERENCES provider_video_receipt(request_id),
@@ -225,7 +230,8 @@ export class DispatchLedger {
       if (this.find(request.id)) throw new Error("该请求已保留或提交，禁止重复请求。");
       const row = this.pendingForApproval(proof.billingScope,vendor);
       if(proof.funding==="operator-verified-openai-promo-only"&&row.pending)throw Error("此独立操作员组织已有未核销请求，不允许开始单次核证。");
-      const separate = consumeSeamApproval(this.db,row,request,proof) || consumeRetake(this.db,row,request,proof) || consumeRenderReview(this.db,row,request,proof);
+      const work = consumeIndependent(this.db,request,proof);
+      const separate = !!work || consumeSeamApproval(this.db,row,request,proof) || consumeRetake(this.db,row,request,proof) || consumeRenderReview(this.db,row,request,proof);
       if (!validMoney(row.held) || proof.boundMicrosUsd > proof.availableMicrosUsd - (separate ? 0 : row.held))
         throw new Error("该结算范围的赠金额度不足或仍有未核销请求。");
       this.db.prepare(`INSERT INTO provider_dispatch
@@ -235,6 +241,7 @@ export class DispatchLedger {
         proof.funding === "operator-verified-openai-promo-only" ? canonicalJson(proof.signed) : null, vendor ?? null);
       this.db.prepare("INSERT INTO provider_order_origin VALUES(?,?,?,?,?,?)")
         .run(request.id,request.target.projectId,request.task,Date.now(),canonicalJson(request.scope),canonicalJson(request.target));
+      recordIndependent(this.db,request,work);
       if (request.task === "video") {
         const parsedBody = (() => { try { return JSON.parse(request.body) as Record<string, unknown>; } catch { return {}; } })();
         this.db.prepare("INSERT INTO provider_video_receipt (request_id,scope_json,target_json,expected_json) VALUES (?,?,?,?)")
