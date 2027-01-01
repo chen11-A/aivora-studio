@@ -82,7 +82,7 @@ function Player({sample,range,period,aspect,entities,onSeek,saved,refs,note,plan
       {p.item.name} · {plan.gestures.untie?"解绳 "+Math.round(p.untied*100)+"%":"未排解绳"} · {plan.gestures.open?"开盖 "+Math.round(p.open*100)+"%":"未排开盖"}
     </p>)}
     <p className="hint">投影始终按本镜机位核对。转动观察视角不会改变实际机位。中心未被挡住也不能证明接触、可读性或回片一致。</p>
-    {projected.map(({key,mark})=><div key={key}>{key}　{!mark?.onScreen?"观察点未入画":
+    {projected.map(({key,mark})=><div key={key}>{key} {!mark?.onScreen?"观察点未入画":
       "观察点横向 "+Math.round(mark.x*100)+"% · 纵向 "+Math.round(mark.y*100)+"% · "+(mark.obstruction?"疑被"+mark.obstruction+"挡住":"仍需看实帧")}</div>)}
     <details>
       <summary>造型与参考依据</summary>

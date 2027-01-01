@@ -80,7 +80,14 @@ describe("手物排练只供本机核对",()=>{
     const held:PropCue={...comb,holderIn:"周芸",handIn:"左臂",stateIn:"握住",handOut:"左臂"};
     const shot={...useComb,props:["银表链","发梳"],propCues:[chain,held],focus:"银表链",
       action:"收好发梳，展示表链",timing:timing([["周芸展开表链",1500]])};
-    const view=scene([shot]).draw(0,60);
+    // The old opening still mentions a paper parcel. Warn on the conflict
+    // without adding it to the explicitly supplied two-item inventory.
+    const {draft,draw,review}=scene([shot]);
+    const view=draw(0,60);
+    expect(review).toContain("纸包 见于起落或动作文字，但未列入本镜持物清单");
+    expect(propPlan(draft,0).direction).toBe("");
+    const consistent={...shot,start:"周芸左臂夹着发梳，右手托着银表链",end:"周芸展示表链，左臂夹着发梳"};
+    expect(propPlan({...draft,shots:[consistent]},0).direction).toContain("各件外观与持物关系分开保持");
     expect(view.placed.map(p=>p.item.kind)).toEqual(["chain","comb"]);
     expect(view.hands.join(" ")).toContain("周芸右手 → 表链");
     expect(view.hands.join(" ")).toContain("周芸左手 → 木梳");

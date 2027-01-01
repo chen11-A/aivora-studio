@@ -79,6 +79,7 @@ function timing(shot:WriterShot) {
 
 function design(shot:WriterShot, art:WriterDraft["art"], issues:string[]) {
   const cues = propCues(shot);
+  let unlisted = false;
   const text = [shot.start,shot.action,shot.end,...(shot.timing?.nodes.map(n=>n.action)??[])].join("，");
   const visible = clauses(text).filter(positive).join("，");
   const items:Item[]=cues.map((cue,i)=>{
@@ -93,6 +94,13 @@ function design(shot:WriterShot, art:WriterDraft["art"], issues:string[]) {
   for (const [kind,pattern] of [["comb",comb],["chain",chain],["parcel",parcel]] as const) {
     const name=pattern.exec(visible)?.[0];
     if (!name || items.some(s=>s.kind===kind)) continue;
+    // The structured inventory is exhaustive. Inherited prose can conflict
+    // with it, but cannot assign a third object to already occupied hands.
+    if (shot.propCues !== undefined) {
+      unlisted = true;
+      issues.push(name+" 见于起落或动作文字，但未列入本镜持物清单。请核对原文与道具，排练不自动补入。");
+      continue;
+    }
     const atStart=pattern.test(shot.start);
     const clause=clauses(visible).find(c=>pattern.test(c))??"";
     const holder=shot.cast.find(n=>clause.includes(n)) ?? (kind==="comb" && (items.some(i=>i.kind==="parcel") ||
@@ -102,7 +110,7 @@ function design(shot:WriterShot, art:WriterDraft["art"], issues:string[]) {
       handIn:atStart?side??"":"",handOut:side??"",stateIn:"",stateOut:""});
     issues.push(name+" 只见于动作文字，身份、手别和位置均为示意。请在道具表分件登记。");
   }
-  return items;
+  return {items,unlisted};
 }
 
 /** Review the current shot and the preceding cut only. Never use a private
@@ -110,7 +118,7 @@ function design(shot:WriterShot, art:WriterDraft["art"], issues:string[]) {
 export function propPlan(draft:WriterDraft,index:number):PropPlan {
   const shot=draft.shots[index]!;
   const issues:string[]=[];
-  const items=design(shot,draft.art,issues);
+  const {items,unlisted}=design(shot,draft.art,issues);
   const {nodes,gestures}=timing(shot);
   const prev=draft.shots[index-1];
   const prior=prev && prev.location===shot.location ? propCues(prev):[];
@@ -162,7 +170,7 @@ export function propPlan(draft:WriterDraft,index:number):PropPlan {
     issues.push("取物前未排开盖或展开包装，首次露出待核。");
   if (items.filter(i=>i.kind==="parcel").length>1 && (gestures.open || gestures.untie))
     issues.push("出现多件包装，拆封对象不唯一。请拆分动作或逐件核对。");
-  return {shot,items,nodes,gestures,issues:[...new Set(issues)],cues,direction:[...instructions].join("")};
+  return {shot,items,nodes,gestures,issues:[...new Set(issues)],cues,direction:unlisted?"":[...instructions].join("")};
 }
 
 export function revealTime(plan:PropPlan,item:Item) {
