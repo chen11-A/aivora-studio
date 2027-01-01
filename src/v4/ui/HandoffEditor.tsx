@@ -9,6 +9,7 @@ export function HandoffEditor({input,disabled,rendered,render,invalidate}:Props)
   const {track,notes}=input;
   const {frames,fps,width,height}=track;
   const [frame,setFrame]=useState(0);
+  const [original,setOriginal]=useState(false);
   const [draft,setDraft]=useState<HandoffDraft>(()=>input.draft??{
     revealEnd:0, reactionStart:frames, protectFrom:0,protectTo:frames,riskFrom:input.riskFrom??null,
     detail:frameBox(track,.5,.5,.74),listener:frameBox(track,.625,.5,.30)});
@@ -22,7 +23,7 @@ export function HandoffEditor({input,disabled,rendered,render,invalidate}:Props)
     setFrame(at);
   }
   function update(value:Partial<HandoffDraft>,at?:number){
-    invalidate();
+    invalidate();setOriginal(false);
     setDraft({...draft,...value});
     if(at!==undefined)seek(at);
   }
@@ -50,7 +51,7 @@ export function HandoffEditor({input,disabled,rendered,render,invalidate}:Props)
     }
     return <fieldset className="stack-8" disabled={key==="detail"?!revealEnd:reactionStart>=frames}>
       <legend>{key==="detail"?"开头物件":"尾段反应"} · {box.width} × {box.height}</legend>
-      <button type="button" onClick={()=>seek(at)}>查看该取景</button>
+      <button type="button" onClick={()=>{setOriginal(false);seek(at);}}>查看该取景</button>
       <label>保留画宽 {Math.round(box.width/width*100)}%
         <input type="range" min={40} max={95} value={box.width/width*100}
           onChange={e=>update({[key]:frameBox(track,Number(e.currentTarget.value)/100,
@@ -64,7 +65,7 @@ export function HandoffEditor({input,disabled,rendered,render,invalidate}:Props)
     {notes.map((n,i)=><p key={i}>{n}</p>)}
     <div className="row wrap">
       {input.draft&&<button type="button" disabled={disabled} data-testid="handoff-auto" onClick={()=>{
-        setDraft(input.draft!);render(input.draft!);
+        setOriginal(false);setDraft(input.draft!);render(input.draft!);
       }}>按本机建议试剪 · 原声不动</button>}
       <small>仅本机试排，保留每一帧的时间顺序。裁出画面的动作无法补拍。</small>
     </div>
@@ -72,7 +73,7 @@ export function HandoffEditor({input,disabled,rendered,render,invalidate}:Props)
       <summary>逐帧核对交接与取景 · {frames} 帧 / {fps} fps</summary>
       <div style={{position:"relative",overflow:"hidden",maxWidth:720,aspectRatio:"16/9",background:"#151515"}}>
         <video ref={player} muted playsInline preload="auto" src={input.url} style={{width:"100%",display:"block"}}/>
-        {crop&&<div style={{position:"absolute",left:crop.x/width*100+"%",top:crop.y/height*100+"%",
+        {crop&&!original&&<div data-testid="handoff-crop" style={{position:"absolute",left:crop.x/width*100+"%",top:crop.y/height*100+"%",
           width:crop.width/width*100+"%",height:crop.height/height*100+"%",border:"2px solid #ffcf6e",
           boxShadow:"0 0 0 100vmax #0008",boxSizing:"border-box"}}/>}
       </div>
@@ -81,20 +82,21 @@ export function HandoffEditor({input,disabled,rendered,render,invalidate}:Props)
         <input type="range" aria-label="本镜原片帧" min={0} max={frames-1} value={frame} style={{flex:1}}
           onChange={e=>seek(Number(e.currentTarget.value))}/>
         <button type="button" onClick={()=>seek(frame+1)}>下一帧</button>
-        <output>原片 {frame} · {view==="listener"?"反应":view?"特写":"全画幅"}{frame>=protectFrom&&frame<protectTo?" · 保护中":""}</output>
+        <output>原片 {frame} · {original?"未遮挡原图":view==="listener"?"反应":view?"特写":"全画幅"}{frame>=protectFrom&&frame<protectTo?" · 保护中":""}</output>
       </div>
       <div className="row wrap">
-        <button type="button" onClick={()=>seek(protectFrom)}>看接触</button>
-        <button type="button" onClick={()=>seek(protectTo-1)}>看承接</button>
+        <button type="button" aria-pressed={original} onClick={()=>setOriginal(!original)}>{original?"显示取景框":"隐藏取景框看原图"}</button>
+        <button type="button" onClick={()=>seek(protectFrom)}>看保护首帧</button>
+        <button type="button" onClick={()=>seek(protectTo-1)}>看保护末帧</button>
         {riskFrom!==null&&<button type="button" onClick={()=>seek(riskFrom)}>看疑点 {riskFrom}</button>}
         {rendered&&<button type="button" onClick={()=>update(rendered,0)}>载入已渲染取景</button>}
         {input.draft&&<button type="button" onClick={()=>update(input.draft!,0)}>恢复本机建议</button>}
       </div>
-      <p className="hint">从第 0 帧编号，结束帧不含。先标出必须看全的接触到承接，再调前后两个剪点。特写结束设为 0 或反应起点设为总帧数可取消对应近景。标出疑点帧后，反应不能晚于该帧。</p>
+      <p className="hint">保护区内显示完整画幅。建议边界只用于试剪，实际接触、托稳和松手时间请逐帧核对。帧号从 0 开始，终点不含。特写结束设为 0 或反应起点设为总帧数可取消对应近景。标出疑点帧后，反应不能晚于该帧。</p>
       <fieldset className="stack-8" disabled={disabled}>
         <legend>剪点与保护范围</legend>
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(120px,1fr))",gap:8}}>
-          {mark("接触起帧","protectFrom")}{mark("承接结束","protectTo")}{mark("特写结束","revealEnd")}
+          {mark("保护起帧","protectFrom")}{mark("保护终点","protectTo")}{mark("特写结束","revealEnd")}
           {mark("反应起帧","reactionStart")}{mark("疑点起帧（可空）","riskFrom")}
         </div>
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(225px,1fr))",gap:8}}>
