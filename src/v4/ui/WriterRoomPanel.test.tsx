@@ -91,6 +91,7 @@ it("原稿只给一个入口，保存后可以交给导演，仍可展开逐轮�
 
 it("二稿直接续审，退回后按原要求继续，不通过手工采用",async()=>{
   await show(scene(first,second));
+  expect(host.querySelector('[data-testid="writer-staging"]')).toBeNull();
   expect(host.querySelector('input[type="checkbox"]')).toBeNull();
   expect(host.textContent).not.toContain(first.analysis[0]);
   await click("交给导演");
@@ -124,6 +125,7 @@ it("终审通过显示最新稿的实际排练时长，只有本修订核对后�
 
 it("同稿同问题停下，保留可排练稿和具体冲突",async()=>{
   await show(scene(first,second,fail,second,fail));
+  expect(host.querySelector('[data-testid="writer-staging"]')).toBeNull();
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("镜2必须交代桌子");
   expect(host.querySelector('[data-testid="room-stage"]')).toBeTruthy();
   expect(button("交给导演")).toBeUndefined();
@@ -139,5 +141,61 @@ it("引句大小写误差仍可本地修复，不重新派发",async()=>{
   await click("校正短引");
   expect(edit.mock.calls[0]?.[0]).toMatchObject({type:"repairWriterQuotes",requestId:"req-0",responseId:"resp-0",
     changes:[{shot:2,exact:"She put it down."}]});
+  expect(act).not.toHaveBeenCalled();
+});
+
+async function stageNotes(value:string){
+  const box=host.querySelector<HTMLTextAreaElement>('textarea[aria-label="本机调度修正"]')!;
+  await React.act(async()=>{
+    box.closest("details")!.open=true;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(box,value);
+    box.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+}
+
+it("只在终审后开放调度，重排后须重新核对，错误行不能沿用上次预览",async()=>{
+  const w=scene(first,second,pass);
+  await show(w);
+  expect(host.querySelector<HTMLDetailsElement>('[data-testid="writer-staging"]')!.open).toBe(false);
+  const check=host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await React.act(async()=>check.click());
+  const notes="1|机位|站在窗边\n2|机位|向桌面俯拍";
+  await stageNotes(notes);
+  expect(check.checked).toBe(false);
+  expect(button("采用第二稿")?.disabled).toBe(true);
+  expect(host.textContent).toContain("GPT 只审过原稿");
+  expect(host.textContent).toContain("排练 7.00 秒");
+  expect(host.querySelector(".wr-preview")?.textContent).toContain("向桌面俯拍");
+  expect(host.querySelector('[data-testid="room-stage"]')).toBeTruthy();
+  await React.act(async()=>check.click());
+  await stageNotes("1|台词|替换原句");
+  expect(host.querySelector('[role="alert"]')).toBeTruthy();
+  expect(host.querySelector('[data-testid="room-stage"]')).toBeNull();
+  expect(button("采用第二稿")?.disabled).toBe(true);
+  expect(check.disabled).toBe(true);
+  await stageNotes(notes);
+  expect(check.checked).toBe(false);
+  await React.act(async()=>check.click());
+  await click("采用第二稿");
+  expect(edit.mock.calls[0]?.[0]).toEqual({type:"adoptWriterDraft",draftId:"req-1",reviewId:"req-2",
+    planReviewed:true,stagingNotes:notes});
+  expect(second.shots.map(s=>s.camera)).toEqual(["向窗","向窗"]);
+  expect(act).not.toHaveBeenCalled();
+});
+
+it("调度修正在修订变化后不套用，还原后沿用原采用命令",async()=>{
+  const w=scene(first,second,pass);
+  await show(w);
+  await stageNotes("1|机位|朝左侧窗户");
+  await show({...w,revision:w.revision+1});
+  const box=host.querySelector<HTMLTextAreaElement>('textarea[aria-label="本机调度修正"]')!;
+  expect(box.value).toBe("");
+  await stageNotes("1|机位|站在窗边");
+  await click("还原终审稿");
+  expect(box.value).toBe("");
+  expect(host.textContent).not.toContain("GPT 只审过原稿");
+  await React.act(async()=>host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  await click("采用第二稿");
+  expect(edit.mock.calls[0]?.[0]).not.toHaveProperty("stagingNotes");
   expect(act).not.toHaveBeenCalled();
 });

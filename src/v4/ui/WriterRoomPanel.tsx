@@ -94,12 +94,20 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
   const [checked,setChecked]=useState("");
   const [expanded,setExpanded]=useState(false);
   const draft=entries.findLast(x=>draftRecord(x.result));
+  const current=JSON.stringify([w.project.id,w.revision,draft?.requestId,last?.requestId]);
+  const canStage=run.state==="ready"&&!!draft&&!!last;
+  const [adjustment,setAdjustment]=useState({basis:"",text:""});
+  const noteText=canStage&&adjustment.basis===current?adjustment.text:"";
+  const stagingNotes=noteText.trim();
+  const adjust=(value:string)=>{
+    setChecked("");
+    setAdjustment({basis:current,text:value});
+  };
   const preview=useMemo(()=>{
     if(!draft)return;
-    try{return writerPreview(w,draft);}catch(e){return e instanceof Error?e.message:"排练依据无法恢复。";}
-  },[draft,w]);
+    try{return writerPreview(w,draft,stagingNotes||undefined);}catch(e){return e instanceof Error?e.message:"排练依据无法恢复。";}
+  },[draft,w,stagingNotes]);
   const review=last?.result&&typeof last.result==="object"&&"pass" in last.result ? last.result:undefined;
-  const current=JSON.stringify([w.project.id,w.revision,draft?.requestId,last?.requestId]);
   const approved=checked===current&&!!draft;
   const locked=dirty||busy;
   const past=(w.film.writers?.entries??[]).filter(e=>!entries.includes(e));
@@ -111,11 +119,11 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
   const valid=!!brief.trim()&&Number.isInteger(Number(seconds))&&Number(seconds)>=6&&Number(seconds)<=90;
   const request={projectId:w.project.id,revision:w.revision,brief:brief.trim(),targetSeconds:Number(seconds)};
   const approval=<label className="wr-accept">
-    <input type="checkbox" disabled={locked} checked={approved} onChange={e=>setChecked(e.target.checked?current:"")}/>
+    <input type="checkbox" disabled={locked||!good} checked={approved&&good} onChange={e=>setChecked(e.target.checked?current:"")}/>
     我已核对第二稿和 3D 机位、持物、出入动作，认可当前排练方案</label>;
   const stage=good&&<section className="wr-preview">
     <div className="row between wrap">
-      <h3>{ready?"终审稿":"最近拍摄稿"} · {preview.draft.shots.length} 镜</h3>
+      <h3>{stagingNotes?"本机调整稿":ready?"终审稿":"最近拍摄稿"} · {preview.draft.shots.length} 镜</h3>
       <span>排练 {preview.film.estimatedSeconds.toFixed(2)} 秒 · 目标 {seconds} 秒</span>
     </div>
     <pre className="wr-script">{preview.film.script}</pre>
@@ -128,7 +136,7 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
     <div className="row between wrap">
       <h2>AI 编剧与导演</h2>
       <small className={ready?"wr-ok":blocked?"wr-warning":""}>
-        {ready?"终审通过，待你采用":blocked?"需要你判断":last?"已保存进度":"两稿 · 3D 排练 · 独立终审"}
+        {blocked?"需要你判断":stagingNotes?"人工调度待核对":ready?"终审通过，待你采用":last?"已保存进度":"两稿 · 3D 排练 · 独立终审"}
       </small>
     </div>
     {dirty&&<p role="status">请先保存原文，未保存的文字不会外发。</p>}
@@ -147,6 +155,19 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
         <p className="wr-note">确认费用后，OpenAI 按原文和排练摘要编剧、改稿，最多终审三次。仅发文字，由你决定是否采用。</p>
       </div>
     </>}
+    {canStage&&<details key={current} data-testid="writer-staging">
+      <summary>拍前调整调度</summary>
+      <p className="wr-note">每行填写 镜号|项目|内容。修改后在本机重新排练 3D，台词、镜数和时长保持不变。清空可还原。</p>
+      <p className="wr-note">可调站位、道具、起持、落持、起幅、落幅、机位、焦点、景别、表演和造型。站位按画面从左到右列人名，造型写作 人物名=描述。</p>
+      <label className="field">本机调度修正
+        <textarea aria-label="本机调度修正" rows={5} value={noteText} disabled={locked}
+          aria-invalid={blocked} style={{width:"100%",resize:"vertical"}}
+          placeholder={"1|机位|站在窗边\n1|站位|吉姆、德拉\n1|起持|德拉\n1|落持|德拉\n1|造型|吉姆=深色旧大衣"}
+          onChange={e=>adjust(e.target.value)}/>
+      </label>
+      <button type="button" disabled={locked||!noteText} onClick={()=>adjust("")}>还原终审稿</button>
+    </details>}
+    {stagingNotes&&<p className="wr-warning">GPT 只审过原稿。人工调整的调度未经模型审核，请按本次排练核对。</p>}
     {blocked&&<div className="wr-result" role="alert">
       {run.state==="blocked"&&<strong>{run.reason}</strong>}
       {typeof preview==="string"&&<p>{preview}</p>}
@@ -160,10 +181,10 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
         responseId:repair.entry.responseId,changes:repair.changes},echo?"本地合并重复对白":"本地校正原文短引")}>{echo?"保留一份对白":"按上方原文校正短引"} · 不重发，可撤销</button>
     </article>)}
     {!canRun&&stage}
-    {ready&&last&&draft&&<>
+    {canStage&&last&&draft&&<>
       {approval}
-      <button className="primary" disabled={locked||!approved} onClick={()=>edit({type:"adoptWriterDraft",
-        reviewId:last.requestId,draftId:draft.requestId,planReviewed:true},"采用第二稿、分镜和场次调度")}>
+      <button className="primary" disabled={locked||!ready||!approved} onClick={()=>edit({type:"adoptWriterDraft",
+        reviewId:last.requestId,draftId:draft.requestId,planReviewed:true,...(stagingNotes?{stagingNotes}:{})},"采用第二稿、分镜和场次调度")}>
         采用第二稿与 3D 调度 · 可撤销</button>
       <p className="wr-note">采用后另存拍摄稿，保留小说原文、现有素材和时间线。</p>
     </>}

@@ -6,6 +6,8 @@ import { activeRevisionCards } from "../film/feedback";
 import { currentDirectorProposal } from "../film/validation";
 import { directorRunState } from "../story/director-run";
 import { activeEntries, writerPreview } from "../story/writer-session";
+import { stagePlanningContext } from "../stage/planning";
+import { rebindRoom } from "../stage/room-direction";
 import { bindRetake, reviewedRetake } from "../providers/reviewed-retake";
 import { quoteMaxCostCeiling, type PreparedRequest, type QuoteParameters, type RuntimeStore, type RuntimeTask } from "../providers";
 import type { CloudDecision, SingleCloudRequest, SingleCloudResponse, SingleCloudReview, Snapshot } from "./contracts";
@@ -46,22 +48,43 @@ class QuoteReady extends Error {
 // only for a shot of that adopted plan. Its superseded pairs still cost money.
 function adoptedRejections(snapshot: Snapshot, shotId: string, store: RuntimeStore) {
   const { film } = snapshot;
-  const none = new Set<string>();
+  const staging = film.writers?.staging;
+  const reject = () => {
+    if (staging !== undefined) throw Error("旧单归属或拍前调度与本次采用稿不符，请核对原稿、终审及机位。");
+    return new Set<string>();
+  };
   const proposal = currentDirectorProposal(film);
   const draft = film.writers?.entries.find(e => film.scriptRevision === "draft-" + e.requestId);
   if (!proposal || !draft || !("shots" in draft.result) || draft.result.round !== 2 ||
-      draft.episodeId !== (snapshot.production.activeEpisodeId ?? snapshot.episodes[0]?.id)) return none;
+      draft.episodeId !== (snapshot.production.activeEpisodeId ?? snapshot.episodes[0]?.id)) return reject();
   const source = film.scriptSources.find(s => s.id === draft.sourceId);
-  if (!source || digest(source.text) !== source.sha256) return none;
+  if (!source || digest(source.text) !== source.sha256) return reject();
   const original = { ...snapshot, project: { ...snapshot.project, scriptText: source.text },
     film: { ...film, scriptRevision: source.id } };
   const entries = activeEntries(original);
-  if (entries.length < 5 || entries.at(-2) !== draft || directorRunState(entries).state !== "ready") return none;
+  if ((!staging && entries.length < 5) || entries.at(-2) !== draft || directorRunState(entries).state !== "ready")
+    return reject();
   const review = entries.at(-1)!;
-  const { film: expected, layout } = writerPreview(original, draft);
-  if (expected.script !== snapshot.project.scriptText || expected.proposal.id !== proposal.id ||
-      expected.outline.id !== proposal.outlineId || !expected.proposal.shots.some(s => s.id === shotId) ||
-      review.stageNotes !== [layout.review, ...expected.warnings].join("\n")) return none;
+  // The remote review saw the unedited draft. Never substitute a later local rehearsal for it.
+  const reviewed = writerPreview(original, draft);
+  if (review.stageNotes !== [reviewed.layout.review, ...reviewed.film.warnings].join("\n")) return reject();
+  if (staging !== undefined && (!staging || staging.draftId !== draft.requestId || staging.reviewId !== review.requestId ||
+      typeof staging.notes !== "string" || !staging.notes.trim() || digest(staging.notes) !== staging.notesSha256))
+    return reject();
+  const { film: expected, layout } = staging ? writerPreview(original, draft, staging.notes) : reviewed;
+  if (expected.script !== snapshot.project.scriptText || canonicalJson(expected.proposal) !== canonicalJson(proposal) ||
+      canonicalJson(expected.outline) !== canonicalJson(film.outline) || !expected.proposal.shots.some(s => s.id === shotId))
+    return reject();
+  if (staging) {
+    for (const world of layout.worlds) {
+      const saved = snapshot.stage.worlds.find(w => w.sceneId === world.sceneId);
+      if (!saved) return reject();
+      if (canonicalJson(world) === canonicalJson(saved)) continue;
+      // A later change of approved art references can rebind the same camera and marks.
+      const rebound = rebindRoom(world, stagePlanningContext(snapshot, world.sceneId));
+      if (!rebound || canonicalJson(rebound) !== canonicalJson(saved)) return reject();
+    }
+  }
 
   // A project copy or a fabricated pass cannot make an unrelated hold eligible.
   const orders = new Map(openOrders(store.ledger.database).map(r => [r.request_id, r]));
@@ -70,9 +93,9 @@ function adoptedRejections(snapshot: Snapshot, shotId: string, store: RuntimeSto
     if (!order || order.project_id !== snapshot.project.id || order.response_id !== entry.responseId ||
         order.body_sha !== entry.bodyDigest || order.claimed_at == null ||
         order.received_task !== "director" || order.target_id !== "writer:" + entry.result.round ||
-        order.received_project !== snapshot.project.id) return none;
+        order.received_project !== snapshot.project.id) return reject();
   }
-  if (orders.get(review.requestId)?.validated_payload_sha256 !== digest(canonicalJson(review.result))) return none;
+  if (orders.get(review.requestId)?.validated_payload_sha256 !== digest(canonicalJson(review.result))) return reject();
   return new Set(entries.slice(1, -2).map(e => e.requestId));
 }
 

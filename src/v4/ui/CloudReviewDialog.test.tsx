@@ -31,6 +31,9 @@ it("展示实际双帧单号，改动上限后须重勾，过期或仅赠金阻�
   });
   try {
     await render(review());
+    expect(field("limit").value).toBe("0.100001");
+    expect(field("consent").checked).toBe(false);
+    expect(field("confirm").disabled).toBe(true);
     expect(host.textContent).toContain("首帧");
     expect(host.textContent).toContain("尾帧");
     expect(host.textContent).toContain("order-1");
@@ -61,6 +64,14 @@ it("展示实际双帧单号，改动上限后须重勾，过期或仅赠金阻�
     expect(field("confirm").disabled).toBe(false);
     await input("0.12");
     expect(field("preserve").checked).toBe(false);
+    expect(field("confirm").disabled).toBe(true);
+    await render({...review(),requestId:"work",independentWork:{count:3,heldMicrosUsd:1230000,stamp:"verified-work"}});
+    expect(host.textContent).toContain("保留全部旧预占");
+    expect(field("confirm").disabled).toBe(true);
+    await React.act(async()=>field("consent").click());
+    expect(field("confirm").disabled).toBe(false);
+    await input("0.20");
+    expect(field("consent").checked).toBe(false);
     expect(field("confirm").disabled).toBe(true);
     await render({...review(),requestId:"order-2",reason:"仅赠金已启用"});
     expect(field("confirm")).toBeNull();

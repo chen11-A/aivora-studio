@@ -8,7 +8,7 @@ import { detached } from "../core/json";
 import { createProject, openProject } from "../core/repository";
 import { RuntimeStore } from "../providers";
 import { digest } from "../providers/contracts";
-import { activeEntries, type WriterEntry } from "../story/writer-session";
+import { activeEntries, writerPreview, type WriterEntry } from "../story/writer-session";
 import type { WriterRound } from "../story/writers-room";
 import type { TimelineDocument } from "../timeline";
 import type { SingleCloudReview, Snapshot } from "./contracts";
@@ -38,9 +38,11 @@ function draft(round: 1 | 2, action: string, analysis: string) {
 }
 
 it.each([
-  { name: "改动作后独立重审，明确采用并重开才能按重修链核价首镜", changed: true },
-  { name: "只改分析不改变送审正文，拦截重复审稿", changed: false },
-])("编剧退回与收件恢复 · $name", async ({ changed }) => {
+  { name: "改动作后独立重审，明确采用并重开才能按重修链核价首镜", changed: true, stagingNotes: "" },
+  { name: "终审后仅改机位景别，按本地调度核价但保留原审结论", changed: true,
+    stagingNotes: "1|机位|桌侧窄景，保持同轴\n1|景别|近景" },
+  { name: "只改分析不改变送审正文，拦截重复审稿", changed: false, stagingNotes: "" },
+])("编剧退回与收件恢复 · $name", async ({ changed, stagingNotes }) => {
   const root = mkdtempSync(join(tmpdir(), "v4-writer-chain-"));
   const directory = join(root, "project"), owners = join(root, "owners");
   const store = new RuntimeStore(join(root, "runtime.sqlite"));
@@ -170,8 +172,11 @@ it.each([
       state: "candidate", bound_micros_usd: q.ceilingMicrosUsd,
     });
     if (changed) {
+      const original = repo.snapshot();
+      const reviewed = writerPreview(original, activeEntries(original)[3]!);
       repo.execute({ operationId: randomUUID(), expectedRevision: repo.snapshot().revision,
-        command: { type: "adoptWriterDraft", draftId: reviews[3]!.requestId, reviewId: reviews[4]!.requestId, planReviewed: true } });
+        command: { type: "adoptWriterDraft", draftId: reviews[3]!.requestId, reviewId: reviews[4]!.requestId,
+          planReviewed: true, ...(stagingNotes ? { stagingNotes } : {}) } });
       repo.close();
       repo = openProject<TimelineDocument>(directory);
       const adopted = repo.snapshot();
@@ -193,23 +198,54 @@ it.each([
       expect(preview.review.requestText).toContain("构图");
       expect(preview.review.requestText).toContain("搪瓷白杯");
       expect(store.ledger.find(preview.review.requestId)).toBeFalsy();
+      expect(adopted.film.writers!.entries).toEqual(original.film.writers!.entries);
+      if (stagingNotes) {
+        expect(adopted.film.writers!.staging).toEqual({ draftId: reviews[3]!.requestId, reviewId: reviews[4]!.requestId,
+          notes: stagingNotes, notesSha256: digest(stagingNotes) });
+        expect(adopted.project.scriptText).toBe(reviewed.film.script);
+        expect(adopted.stage.worlds[0]!.cameras).not.toEqual(reviewed.layout.worlds[0]!.cameras);
+        expect(preview.review.requestText).toContain("桌侧窄景，保持同轴");
+      }
 
       const corruptions: Array<(chain: WriterEntry[]) => void> = [
         chain => { chain[2]!.sourceId = adopted.film.scriptRevision; },
         chain => { chain[3]!.parentId = chain[0]!.requestId; },
         chain => { chain[2]!.episodeId = "different-episode"; },
         chain => { chain[3]!.bodyDigest = chain[1]!.bodyDigest; },
+        chain => { chain[4]!.stageNotes = "伪造终审排练"; },
         chain => { chain[4]!.result = { round: 3, pass: false, blockers: [blocker], analysis: ["退回"] }; },
         chain => { chain[4]!.result = { round: 3, pass: true, blockers: [], analysis: ["伪造通过记录"] }; },
       ];
-      for (const corrupt of corruptions) {
-        const snapshot: Snapshot = detached(adopted);
-        corrupt(snapshot.film.writers!.entries);
+      const rejectSnapshot = async (snapshot: Snapshot) => {
         const damaged: MainCloudHost = { ...host, send: async msg => {
           if (msg.kind !== "snapshot") throw Error("核价不得写入");
           return { kind: "project", directory, snapshot };
         } };
         await expect(executeMainCloudRequest(request, damaged)).rejects.toThrow("旧单归属");
+      };
+      for (const corrupt of corruptions) {
+        const snapshot = detached(adopted);
+        corrupt(snapshot.film.writers!.entries);
+        await rejectSnapshot(snapshot);
+      }
+      if (stagingNotes) {
+        const edits: Array<(s: Snapshot) => void> = [
+          s => { s.film.writers!.staging!.draftId = reviews[1]!.requestId; },
+          s => { s.film.writers!.staging!.reviewId = reviews[2]!.requestId; },
+          s => { s.film.writers!.staging!.notes += "\n1|造型|杯子=蓝色陶杯"; },
+          s => {
+            const note = s.film.writers!.staging!;
+            note.notes = "1|机位|背向窗台";
+            note.notesSha256 = digest(note.notes);
+          },
+          s => { s.stage.worlds[0]!.cameras[0]!.fov += 1; },
+          s => { delete s.film.writers!.staging; },
+        ];
+        for (const edit of edits) {
+          const snapshot = detached(adopted);
+          edit(snapshot);
+          await rejectSnapshot(snapshot);
+        }
       }
       expect(transport).toHaveBeenCalledTimes(5);
       expect(store.ledger.scopeUsage(scope.billingScope)).toEqual({ heldMicrosUsd: held, settledMicrosUsd: 0 });

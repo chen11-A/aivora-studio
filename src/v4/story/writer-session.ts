@@ -1,3 +1,4 @@
+import { stagedDraft } from "./staging-notes";
 import { canonicalJson } from "../core/json";
 import type { ProjectContent } from "../core/types";
 import { roomLayout } from "../stage/room-layout";
@@ -12,7 +13,7 @@ export type WriterEntry = {
   projectBasis:string; stageNotes?: string;
   result: WriterDraft | WriterReview | {round: WriterRound; invalid: string; received: unknown};
 };
-export type AdoptWriterDraft = {type:"adoptWriterDraft"; reviewId:string; draftId:string; planReviewed:true};
+export type AdoptWriterDraft = {type:"adoptWriterDraft"; reviewId:string; draftId:string; planReviewed:true; stagingNotes?:string};
 export type WriterRequest = {brief:string; targetSeconds:number; round:WriterRound};
 export const writerBasis=(w:Work) => canonicalJson({id:w.project.id,source:w.film.scriptRevision,
   intent:w.project.intent,episode:w.production.activeEpisodeId ?? w.episodes[0]?.id,
@@ -22,14 +23,21 @@ export function activeEntries(w:Work) {
   const basis=writerBasis(w);
   return (w.film.writers?.entries ?? []).filter(e=>e.projectBasis===basis);
 }
-export function writerPreview(w:Work,entry:WriterEntry) {
-  const draft=entry.result;
-  if(!("shots" in draft))throw Error("尚无可排练的拍摄稿。");
+export function writerPreview(w:Work,entry:WriterEntry,notes?:string) {
+  if(!("shots" in entry.result))throw Error("尚无可排练的拍摄稿。");
+  if(notes!==undefined&&typeof notes!=="string")throw Error("调度修订格式有误。");
+  const draft=notes?.trim()?stagedDraft(entry.result,notes):entry.result;
   let next=0;
   const scriptRevision="draft-"+entry.requestId;
   const {frameRate,width,height}=w.timeline;
   const film=writerFilm(draft,{scriptRevision,frameRate,episodeId:entry.episodeId,
     targetSeconds:entry.targetSeconds,id:()=>scriptRevision+"-"+(++next)});
+  if(notes?.trim()){
+    const original=writerFilm(entry.result,{scriptRevision,frameRate,episodeId:entry.episodeId,targetSeconds:entry.targetSeconds,id:()=>scriptRevision+"-"+(++next)}).proposal;
+    if(film.proposal.shots.length!==original.shots.length||film.proposal.shots.some((shot,i)=>
+      shot.durationTick!==original.shots[i]!.durationTick))
+      throw Error("调度改变了原镜时长，请只调整机位、动作与道具。");
+  }
   const input={outline:film.outline,proposal:film.proposal,frameRate,width,height};
   return {film,draft,input,layout:roomLayout(input,draft)};
 }

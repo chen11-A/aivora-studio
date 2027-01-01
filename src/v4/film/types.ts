@@ -203,7 +203,7 @@ export type DirectorDecision =
   | { kind: "compact"; proposalId: string; id: string };
 
 export interface FilmState {
-  writers?: { entries: import("../story/writer-session").WriterEntry[] };
+  writers?: { entries: import("../story/writer-session").WriterEntry[]; staging?: {draftId:string; reviewId:string; notes:string; notesSha256:string} };
   scriptRevision: string;
   scriptSources: ScriptSource[];
   outline?: FilmOutline;

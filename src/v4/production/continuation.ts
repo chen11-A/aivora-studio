@@ -5,6 +5,8 @@ import type { ProjectAsset, ProjectSnapshot } from "../core";
 import { currentDirectorProposal, type DirectorShot } from "../film";
 import { findPlan, plannedContinuity, shotStudio } from "../stage/studio";
 import { rehearsalDirection } from "../stage/direction";
+import { shotSecrets } from "./shot-secrets";
+import { stagedDraft } from "../story/staging-notes";
 import { writerArt } from "../story/writers-room";
 import { roomDirection } from "../stage/room-direction";
 import { eventPrompt } from "../film/events";
@@ -164,9 +166,10 @@ function buildShotNarrativePrompt(
   const source=snapshot.film.writers?.entries.find(e=>"draft-"+e.requestId===outline.scriptRevision);
   const plan=snapshot.film.proposals.find(p=>p.id===snapshot.film.adoptedProposalId);
   const index=plan?.shots.findIndex(s=>s.id===shot.id)??-1;
+  const adjustment=snapshot.film.writers?.staging;
   const look=source&&"shots" in source.result&&source.result.round===2&&index>=0&&
     shot.beatIds.length===1&&outline.beats[index]?.id===shot.beatIds[0]
-    ? writerArt(source.result,index) : "";
+    ? writerArt(adjustment?.draftId===source.requestId?stagedDraft(source.result,adjustment.notes):source.result,index) : "";
   const beatLines = beats.map((b) => {
     if (b.kind === "dialogue") {
       const speaker = outline.entities.find((e) => e.id === b.speakerId)?.name ?? "角色";
@@ -181,7 +184,7 @@ function buildShotNarrativePrompt(
     `镜头类型：${shot.category ?? shot.title}${camera ? `，机位运动：${camera}` : ""}。`,
     ...(source?["一个连续镜头，不分屏，不叠加描述文字、字幕或配乐。保持同一角色与物件的外观和持物方向。"]:[]),
     look ? "本镜造型与光线："+look+"。" : "",
-    continuityNote, eventPrompt(outline, shot),
+    continuityNote, source ? shotSecrets(outline,beats,eventPrompt(outline,shot)) : eventPrompt(outline,shot),
     roomDirection(snapshot,shot,offset),
     rehearsal ? rehearsalDirection(rehearsal.plan, offset) : "",
     (offset ? "整镜背景（仅续接锚点后尚未完成的动作）" : "必演叙事节拍") + "：\n" + beatLines.join("\n"),
