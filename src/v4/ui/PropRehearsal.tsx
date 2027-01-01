@@ -47,7 +47,7 @@ function Player({sample,range,period,aspect,entities,onSeek,saved,refs,note,plan
   const moment=(s:number)=>Math.min(last,Math.round(s/dt));
   const work=[plan.shot.location,...plan.shot.cast,...plan.items.filter(i=>!i.provisional).map(i=>i.key)];
   return <section aria-label="逐帧查看持物" data-testid="prop-playback" data-frame={frame} data-shot={range.shotId}>
-    <p className="hint">{note}　{plan.shot.timing?"按编导动作时间排练，同一节点内的细节为推算。":"本稿没有动作时码，按句试排。"}
+    <p className="hint">{note} {plan.shot.timing?"按编导动作时间排练，同一节点内的细节为推算。":"本稿没有动作时码，按句试排。"}
       局部简模按场次站位估算身形、手别与尺寸。仅构图和明确的动作文字可用于生成，模型未接收这段动画。</p>
     <div className="row wrap">
       {views.map(([id,label])=><button type="button" key={id} aria-pressed={id===view}
@@ -76,7 +76,7 @@ function Player({sample,range,period,aspect,entities,onSeek,saved,refs,note,plan
       {!!plan.shot.timing && plan.shot.timing.speechMs>=0 &&
         <button type="button" onClick={()=>seek(moment(plan.shot.timing!.speechMs/1000))}>开口</button>}
     </div>
-    <p>{hands.join("　")||"当前帧缺少手与物件的接触目标。"}</p>
+    <p>{hands.join(" ")||"当前帧缺少手与物件的接触目标。"}</p>
     {plan.cues.map(c=><p key={c} className="hint">{c}</p>)}
     {placed.filter(p=>p.item.kind==="parcel").map(p=><p key={p.item.key} className="hint">
       {p.item.name} · {plan.gestures.untie?"解绳 "+Math.round(p.untied*100)+"%":"未排解绳"} · {plan.gestures.open?"开盖 "+Math.round(p.open*100)+"%":"未排开盖"}

@@ -4,7 +4,7 @@ import { exportDialog } from "./export-dialog";
 import { renderSession } from "./render-session";
 import { exportSeriesDialog } from "./series-main";
 import { instanceKey } from "../core/instance";
-import { bindRequest, ownsRequest } from "./request-owner";
+import { scopeRequests, ownsRequest } from "./request-owner";
 import { executeOrder } from "./order-service";
 import { confirmReviewedOrder } from "./order-dialog";
 let activeInstance: string | undefined;
@@ -56,17 +56,7 @@ function requireInstance() {
     throw Error("工程已移动或替换，请手动打开。");
   return activeInstance;
 }
-function scopedRuntime() {
-  const epoch = sessionEpoch;
-  const instance = requireInstance();
-  const scoped = Object.create(runtimeStore) as RuntimeStore;
-  scoped.authorizeRequest = (...args) => {
-    if (epoch !== sessionEpoch || requireInstance() !== instance) throw Error("工程会话已失效。");
-    bindRequest(ownerRoot,args[0].id,instance);
-    return runtimeStore.authorizeRequest(...args);
-  };
-  return scoped;
-}
+const scopedRuntime=()=>scopeRequests(runtimeStore,ownerRoot,requireInstance,()=>sessionEpoch);
 const providers = new ProviderSettingsStore(runtimeStore);
 const cloudStagingRoot = join(app.getPath("userData"), "staged-media");
 let mainWindow: BrowserWindow | undefined;

@@ -18,3 +18,16 @@ export function bindRequest(root: string, id: string, instance: string) {
     if (!ownsRequest(root,id,instance)) throw error;
   }
 }
+
+import type { RuntimeStore } from "../providers";
+export function scopeRequests(runtimeStore:RuntimeStore,ownerRoot:string,requireInstance:()=>string,getEpoch:()=>number) {
+  const epoch = getEpoch();
+  const instance = requireInstance();
+  const scoped = Object.create(runtimeStore) as RuntimeStore;
+  scoped.authorizeRequest = (...args) => {
+    if (epoch !== getEpoch() || requireInstance() !== instance) throw Error("工程会话已失效。");
+    bindRequest(ownerRoot,args[0].id,instance);
+    return runtimeStore.authorizeRequest(...args);
+  };
+  return scoped;
+}
