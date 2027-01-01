@@ -147,7 +147,8 @@ async function workerDriver(seeded){
    close:()=>request({kind:"close"})};
 }
 async function nativeDriver(seeded){
- const app=await electron.launch({args:["--use-angle=swiftshader",resolve("out-v4/main/index.js")],
+ const scaleCheck=process.argv.includes("--standard-dpi")?["--force-device-scale-factor=1"]:[];
+ const app=await electron.launch({args:["--use-angle=swiftshader",...scaleCheck,resolve("out-v4/main/index.js")],
    env:{...process.env,AIVORA_V4_USER_DATA:join(root,"profile"),AIVORA_V4_FFMPEG:tools.ffmpegPath,AIVORA_V4_FFPROBE:tools.ffprobePath},timeout:60000});
  let page;const pageErrors=[];
  async function captureFailure(){
@@ -217,19 +218,7 @@ async function nativeDriver(seeded){
   await choose([seeded.directory]);await click("打开工程");await status("打开工程完成");
   const resize=(width,height,content,apply=true)=>app.evaluate(({BrowserWindow},o)=>{
    const window=BrowserWindow.getAllWindows()[0];
-   if(o.apply){
-    if(o.content)window.setContentSize(o.width,o.height);
-    else{
-     window.setSize(o.width,o.height);
-     // A fractional-DPI frame can round the non-client border outward.
-     // Compensate through Electron's content bounds and still measure the
-     // exact native outer dimensions twice. Do not change the system DPI.
-     if(process.platform==="win32"){
-      const [w,h]=window.getSize(),[cw,ch]=window.getContentSize();
-      if(w!==o.width||h!==o.height)window.setContentSize(cw+o.width-w,ch+o.height-h);
-     }
-    }
-   }
+   if(o.apply){if(o.content)window.setContentSize(o.width,o.height);else window.setSize(o.width,o.height);}
    return {outer:window.getSize(),content:window.getContentSize(),min:window.getMinimumSize()};
   },{width,height,content,apply});
   return {snapshot,visual:()=>visualChecks({page,resize,snapshot,evidence,mode,sameProject,frameTick,clip,pageErrors}),adopt,undo:async()=>{await click("撤销");await status("撤销完成");},redo:async()=>{await click("重做");await status("重做完成");},
