@@ -2,7 +2,13 @@ import type { LetterResponse } from "./letter-motion";
 import type { MediaRenderOptions } from "../media";
 import { ticksPerFrame, TICKS_PER_SECOND, type VideoRenderSpan } from "../timeline";
 
-export interface TrialRequest {
+export interface TrialTiming {
+  /** Absolute frame on the original video. A visual mark is not a physical contact measurement. */
+  touchFrame?: number;
+  waitForStable?: boolean;
+}
+
+export interface TrialRequest extends TrialTiming {
   session: string;
   clipId: string;
   basis: string;
@@ -11,7 +17,7 @@ export interface TrialRequest {
 // All coordinates are relative to the measured window. The first displayable
 // project frame at or after each beat is the constraint, never a fractional frame.
 export function trialPlan(r: LetterResponse, rate: {num:number;den:number},
-  span: Pick<VideoRenderSpan, "clipId"|"assetId"|"outputFrames"|"sourceInTick"|"sourceOutTick">) {
+  span: Pick<VideoRenderSpan, "clipId"|"assetId"|"outputFrames"|"sourceInTick"|"sourceOutTick">, choice:TrialTiming={}) {
   const m = r.motion;
   if (m.status !== "measured" || !r.rehearsal) throw Error("没有可对比的稳定纸边和已核对的排练节拍。");
   if (span.clipId !== r.clipId || span.assetId !== r.assetId ||
@@ -19,13 +25,20 @@ export function trialPlan(r: LetterResponse, rate: {num:number;den:number},
     throw Error("画面或裁点已变，请重新测量。");
   const frameTicks = ticksPerFrame(rate);
   const frame = (sec:number) => Math.ceil((Math.round(sec*TICKS_PER_SECOND)-r.sourceInTick)/frameTicks);
+  if (choice.waitForStable!==undefined && typeof choice.waitForStable!=="boolean") throw Error("停稳选择无效。");
+  const stable=choice.waitForStable ? Math.max(m.stable,...m.stableRange) : m.stable;
+  const hasTouch=choice.touchFrame!==undefined;
+  if (hasTouch && (!Number.isSafeInteger(choice.touchFrame) || r.rehearsal.touchSec===undefined))
+    throw Error("请核实触纸原片帧号与排练时点。");
+  const touch=hasTouch ? {source:choice.touchFrame!-r.first,output:frame(r.rehearsal.touchSec!)} : undefined;
   const mapping: NonNullable<MediaRenderOptions["letterTrial"]> = {
-    clipId:r.clipId, first:r.first, last:r.last, sourceStart:m.start, sourceStable:m.stable,
+    clipId:r.clipId, first:r.first, last:r.last, sourceStart:m.start, sourceStable:stable,
+    ...(touch?{touch}:{}),
     outputStart:frame(r.rehearsal.startSec), outputStable:frame(r.rehearsal.stopSec),
     outputFrames:span.outputFrames,
   };
-  const input = [0,m.start,m.stable,r.last-r.first];
-  const output = [0,mapping.outputStart,mapping.outputStable,span.outputFrames-1];
+  const input = [0,...(touch?[touch.source]:[]),m.start,stable,r.last-r.first];
+  const output = [0,...(touch?[touch.output]:[]),mapping.outputStart,mapping.outputStable,span.outputFrames-1];
   const speeds = input.slice(1).map((value,i) => {
     const source = value-input[i]!, dest = output[i+1]!-output[i]!;
     const speed = source*rate.num/(r.fps*rate.den*dest);

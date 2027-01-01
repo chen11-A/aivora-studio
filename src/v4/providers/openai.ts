@@ -120,7 +120,7 @@ export async function executeOpenAiText<T>(request:PreparedRequest,deps:Executio
       const payloadSha256 = digest(canonicalJson(payload));
       return { value: validate(payload), responseId: id, payloadSha256 };
     } catch (error) {
-      if (error instanceof z.ZodError) unusable(request.task, "OpenAI 回复字段不符合所要求的结构。");
+      if (error instanceof z.ZodError) unusable(request.task, "返回未通过本地业务校验，OpenAI 回复字段不符合所要求的结构。");
       if (request.task === "vision") unusable(request.task, "返回未通过本地业务校验，请核对观察范围和引用的帧。");
       // director-job uses this exact message to surface a local scene location conflict.
       throw new Error("返回未通过本地业务校验。");

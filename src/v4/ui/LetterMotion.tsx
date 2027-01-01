@@ -60,14 +60,27 @@ function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;d
   const [running,run]=useState(false);
   const [status,setStatus]=useState("");
   const [approved,approve]=useState(false);
+  const [touch,mark]=useState("");
+  const [waitForStable,wait]=useState(false);
   const plan=compileTimeline(snapshot.timeline);
   const span=plan.videoSpans.find(s=>s.clipId===data.clipId);
   if(!span || !data.session) return null;
+  const timing={...(touch.trim()?{touchFrame:/^\d+$/.test(touch.trim())?Number(touch):NaN}:{}),waitForStable};
+  const fields=<fieldset disabled={disabled||running} className="stack-8">
+    <legend>只用于试剪的动作依据</legend>
+    {data.rehearsal?.touchSec!==undefined&&<label className="field">
+      原片首次触纸帧号（从 0 计，可留空） · 排练 {sec(data.rehearsal.touchSec)}
+      <input type="text" inputMode="numeric" value={touch} placeholder="看清指尖贴上纸边后再标，留空只对齐纸边"
+        onChange={e=>{mark(e.target.value);approve(false);setStatus("");}}/>
+    </label>}
+    <label><input type="checkbox" checked={waitForStable}
+      onChange={e=>{wait(e.target.checked);approve(false);setStatus("");}}/> 取各组测量中最晚的停稳帧，给细小余动留出时间</label>
+  </fieldset>;
   let settings;
-  try { settings=trialPlan(data,plan.frameRate,span); }
-  catch(e){ return <p>{e instanceof Error?e.message:"请复核动作窗。"}</p>; }
+  try { settings=trialPlan(data,plan.frameRate,span,timing); }
+  catch(e){ return <div className="stack-8">{fields}<p role="alert">{e instanceof Error?e.message:"请复核动作窗。"}</p></div>; }
   const {mapping,speeds,basis}=settings;
-  const trial={session:data.session,clipId:data.clipId,basis};
+  const trial={session:data.session,clipId:data.clipId,basis,...timing};
   async function exportTrial() {
     if(disabled||running||!approved)return;
     run(true);setStatus("正在准备对照文件…");
@@ -82,9 +95,11 @@ function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;d
     finally{run(false);approve(false);}
   }
   return <div className="stack-8">
+    {fields}
     <strong>按排练节拍试剪 · 只导出对照</strong>
+    {mapping.touch&&<p>手动触纸标记 · 原片第 {data.first+mapping.touch.source} 帧对齐成片本镜第 {mapping.touch.output} 帧。</p>}
     <p>镜内从零计。首动和停稳从所选源窗第 {mapping.sourceStart}、{mapping.sourceStable} 帧映射到成片本镜第 {mapping.outputStart}、{mapping.outputStable} 帧。
-      准备、平抽、停留依次为 {speeds.map(v=>v.toFixed(2)+"×").join(" / ")}。</p>
+      {mapping.touch?"接近、贴纸、平抽、停留":"准备、平抽、停留"}依次为 {speeds.map(v=>v.toFixed(2)+"×").join(" / ")}。</p>
     <p>只在本次导出按原帧取样，可能跳帧或重复帧。保持首末画面、镜长、邻镜、原声和固定叠图。请复看手指接触、纸声和字幕。不会覆盖工程、切换采用版或付费。</p>
     <label><input type="checkbox" checked={approved} disabled={disabled||running} onChange={e=>approve(e.target.checked)}/>
       仅试调本镜画面速度，保持原声</label>

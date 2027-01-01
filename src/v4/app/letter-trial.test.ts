@@ -24,3 +24,13 @@ it("rejects missing observation or rehearsal, stale selection, invalid timing an
     expect(()=>trialPlan({...source,...patch},rate,span)).toThrow();
   expect(()=>trialPlan(source,rate,{...span,sourceInTick:0})).toThrow("裁点");
 });
+
+it("uses an original frame for contact, preserves the measured range and distinguishes the two trial approvals",()=>{
+  const report={...source,rehearsal:{...source.rehearsal!,touchSec:1.35}};
+  const a=trialPlan(report,rate,span),b=trialPlan(report,rate,span,{touchFrame:36,waitForStable:true});
+  expect(a.mapping.sourceStable).toBe(101);
+  expect(b.mapping).toMatchObject({touch:{source:12,output:11},sourceStable:102,outputStable:120});
+  expect(a.basis).not.toEqual(b.basis);
+  for(const touchFrame of [0,24,95,99,30.3,NaN])expect(()=>trialPlan(report,rate,span,{touchFrame})).toThrow();
+  expect(()=>trialPlan(source,rate,span,{touchFrame:36})).toThrow();
+});

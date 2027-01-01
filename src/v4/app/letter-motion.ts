@@ -15,7 +15,7 @@ export type LetterResponse=LetterRequest & {
   shotId:string;takeId:string;assetId:string;sha256:string;
   sourceInTick:number;sourceOutTick:number;first:number;last:number;fps:number;width:number;height:number;
   motion:ReturnType<typeof measureLetterBand>;
-  rehearsal?:{startSec:number;stopSec:number};
+  rehearsal?:{startSec:number;stopSec:number;touchSec?:number};
   comparisonNote:string;
   session?:string;
   observeSec:number[];
@@ -72,7 +72,10 @@ export async function analyzeLetter(snapshot:Snapshot,request:LetterRequest,reso
       else if(start*TICKS_PER_SECOND<span.sourceInTick||stop*TICKS_PER_SECOND>=span.sourceOutTick)
         comparisonNote="排练动作未完整落在当前源窗，未比较。";
       else {
-        rehearsal={startSec:start,stopSec:stop};
+        const touch=stage.plan.contactMode==="first-touch" && stage.plan.touchSec!==undefined
+          ? take.sourceInTick/TICKS_PER_SECOND+stage.plan.touchSec : undefined;
+        rehearsal={startSec:start,stopSec:stop,
+          ...(touch!==undefined && touch*TICKS_PER_SECOND>span.sourceInTick && touch<start ? {touchSec:touch} : {})};
         comparisonNote="排练按候选起点换算到原片秒钟，纸边越过阈值与手指接触不是同一事件。";
       }
     }

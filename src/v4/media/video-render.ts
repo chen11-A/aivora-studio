@@ -70,6 +70,12 @@ export function letterTrialSpan(plan: MediaRenderPlan, trial: LetterTrial): Medi
         trial.outputStable, trial.outputFrames].every(x => Number.isSafeInteger(x) && x >= 0)) {
     throw new Error("纸边节拍对照需要有效片段和非负整数帧号");
   }
+  if (trial.touch !== undefined) {
+    const touch = trial.touch;
+    if (!touch || !Number.isSafeInteger(touch.source) || !Number.isSafeInteger(touch.output) ||
+        touch.source<=0 || touch.source>=trial.sourceStart || touch.output<=0 || touch.output>=trial.outputStart)
+      throw Error("触纸帧必须位于起始画面与纸边首动之间");
+  }
   const matches = plan.videoSpans.filter(s => s.clipId === trial.clipId);
   const span = matches[0];
   if (!span || matches.length !== 1 || plan.videoSpans.some(s => s !== span &&
@@ -107,7 +113,11 @@ function letterTrialPts(trial: LetterTrial, sourceTicks: number, outputTicks: nu
   };
   const { sourceStart: a, sourceStable: b, outputStart: x, outputStable: y, outputFrames } = trial;
   const last = trial.last - trial.first;
-  const head = line(0, a, 0, x), movement = line(a, b, x, y), tail = line(b, last, y, outputFrames - 1);
+  const contact = trial.touch;
+  const head = contact
+    ? `if(lte(N,${contact.source}),${line(0,contact.source,0,contact.output)},${line(contact.source,a,contact.output,x)})`
+    : line(0, a, 0, x);
+  const movement = line(a, b, x, y), tail = line(b, last, y, outputFrames - 1);
   // The look-ahead clone is stamped exactly one frame past the visible end.
   return `if(lte(N,${a}),${head},if(lte(N,${b}),${movement},if(lte(N,${last}),${tail},${outputFrames * outputTicks})))`;
 }

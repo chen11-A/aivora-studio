@@ -34,6 +34,10 @@ function graph(patch: Partial<LetterTrial>, p: MediaRenderPlan = plan) {
 }
 
 describe("纸边节拍对照导出", () => {
+  it("拒绝越界、倒序和超速的触纸标记",()=>{
+    for(const touch of [{source:0,output:1},{source:72,output:11},{source:5,output:99},{source:12.1,output:11},
+      {source:10,output:0},{source:55,output:6}])expect(()=>graph({touch})).toThrow();
+  });
   it("拒绝过期源窗、时长、非整数和倒序或重叠的锚点", () => {
     expect(() => graph({ first: 1, last: 120 })).toThrow(/源帧范围/);
     expect(() => graph({ last: 118 })).toThrow(/源帧范围/);
@@ -104,6 +108,11 @@ describe("纸边节拍对照导出", () => {
       const control = pcm(original);
       expect(control.some(x => x !== 0)).toBe(true);
       expect(pcm(output).equals(control)).toBe(true);
+      const marked=join(root,"touch.mp4");
+      await exportMp4(plan,()=>input,marked,tools,undefined,{letterTrial:{...trial,touch:{source:12,output:11},sourceStable:102}});
+      const afterMark=frameIds(marked).slice(15,165);
+      expect([0,10,11,98,99,120,149].map(i=>afterMark[i])).toEqual([0,10,12,70,71,102,119]);
+      expect(pcm(marked).equals(control)).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

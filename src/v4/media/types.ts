@@ -60,6 +60,7 @@ export interface LetterTrial {
   clipId: string;
   first: number;
   last: number;
+  touch?: { source: number; output: number };
   sourceStart: number;
   sourceStable: number;
   outputStart: number;
