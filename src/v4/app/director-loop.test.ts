@@ -28,8 +28,10 @@ function setup(){
   const host:LoopHost={now:()=>clock.now,seal:()=>clock.seal,orders:()=>new Map(orders),approve,async dispatch(r){
     if(r.kind==="snapshot")return snapshot();
     if(r.kind==="cloudWriter"){
-      review={...r,action:"cloudWriter",requestId:"a"+entries.length,provider:"openai",model:"gpt-4.1",bodySha256:"a"+entries.length,
-        checkedAt:1,expiresAt:1200,media:[],digest:"q"+r.round,paid:true,ceilingMicrosUsd:clock.cost,independentWork:{stamp:"keep",count:3,heldMicrosUsd:80}} as unknown as SingleCloudReview;
+      review={...r,projectTitle:"剧本",target:"writer:"+r.round,accountId:"a",account:"a",credentialRevision:"1",
+        remoteProjectId:"p",billingScope:"scope",modelVersion:"model1",priceSource:"catalog",requestText:"稿",details:"",
+        action:"cloudWriter",requestId:"a"+entries.length,provider:"openai",model:"gpt-4.1",bodySha256:"a"+entries.length,
+        checkedAt:1,expiresAt:1200,media:[],digest:"q"+r.round,paid:true,ceilingMicrosUsd:clock.cost,independentWork:{stamp:"keep",count:3,heldMicrosUsd:80}};
       return {kind:"cloudReview",review};
     }
     if(r.kind==="confirmCloud"){

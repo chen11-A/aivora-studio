@@ -77,7 +77,7 @@ export function directorRunState(entries: readonly WriterEntry[]): DirectorRunSt
         entry.sourceId !== first.sourceId || entry.episodeId !== first.episodeId ||
         entry.projectBasis !== first.projectBasis || entry.brief !== first.brief ||
         entry.targetSeconds !== first.targetSeconds) return broken();
-    const r = entry.result;
+    const r: WriterEntry["result"] = entry.result;
     if ("invalid" in r) return stop("上一轮未能校验，先核对原单。是否需要人工校正原文短引或稿件内容？");
     if (!strings(r.analysis) || !r.analysis.length) return malformed();
     requests.add(entry.requestId);
