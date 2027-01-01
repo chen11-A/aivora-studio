@@ -1,4 +1,6 @@
 import {heldReviewShots} from "../film/feedback";
+import {generateLipPicture,includeSessionPicture,type SessionPicture} from "../lip-sync/candidate";
+import {installedMuseTalk,museTalkRevision} from "../lip-sync/musetalk";
 import {languagePictureBasis,languagePictureReviewSchema} from "../production/language-picture";
 import {prepareFixedWindowAdoption} from "../production/guided-adoption";
 import {currentDirectorProposal} from "../film";
@@ -8,7 +10,7 @@ import {saveContinuityReference,reviewContinuity,openContinuityReference,continu
 import {listSpeechReview,suggestSpeechReview} from "./speech-review";
 import {randomUUID,createHash} from "node:crypto";
 import {mkdir,writeFile,readFile} from "node:fs/promises";
-import {join,relative} from "node:path";
+import {dirname,join,relative} from "node:path";
 import {compileTimeline,isRetimed,type TimelineDocument} from "../timeline";
 import {exportDeliveryBundle} from "../delivery-bundle";
 import {inspectSelectedReferences,createReferenceContactSheet,inspectMultiAngleConsistency} from "../reference-qc";
@@ -21,6 +23,7 @@ import {prepareVisionObservationJob} from "../production/vision-job";
 import type {ModelCapability} from "../providers";
 import {inspectVfrSource,mapVfrFrames,normalizeVfr,sourceDuration,type VfrSourceInspection} from "../vfr";
 import {importMedia,detectVideoSceneCuts,renderTitleCardPng,type MediaTools} from "../media";
+import {runExperimentalSpeech} from "../speech-align/qwen-local";
 import {selectedSpeechSource} from "./speech-audition";
 import {extractClipMonoWav,alignTranscriptLocallyByEnergy} from "../speech-align";
 import {mkdtemp,rm} from "node:fs/promises";
@@ -45,7 +48,7 @@ export function isExtraRequest(request:{kind:string}):request is ExtraWorkerRequ
   "inspectVfr","normalizeVfr","storySegments","approveStorySegments",
   "previewOutlineRequest","dispatchOutlineChunk","cancelOutlineChunk","confirmOutlineCandidate",
   "previewDirectorRequest","dispatchDirectorCandidate","cancelDirectorCandidate","finalizeDirectorDraft",
-  "portableDelivery","referenceInspect","referenceConsistency","referenceSheet",
+  "generateLipPicture","portableDelivery","referenceInspect","referenceConsistency","referenceSheet",
   "exportAssetBundle","importAssetBundle","detectShotGroupCuts","extractClipWav",
   "localSpeechAlign","listGeneratedVoices","generateTitleCard",
  ].includes(request.kind);
@@ -89,6 +92,8 @@ export function observationBasis(snapshot:Snapshot,selection:ObservationSelectio
  return {...identity(snapshot),purpose:selection.purpose,targets};
 }
 export class WorkerExtras{
+ private lipPictures=new Map<string,SessionPicture>();
+ private discardLip(ticket:string){const p=this.lipPictures.get(ticket);if(p){this.lipPictures.delete(ticket);void rm(dirname(p.path),{recursive:true,force:true}).catch(()=>{});}}
  private vfr?:PendingVfr;
  private outlineSession?:OutlineSession;
  // Optional trusted backend composition only. The packaged Worker supplies none.
@@ -108,19 +113,41 @@ export class WorkerExtras{
   if(!entry||entry.manifest.basis.projectId!==repo.snapshot().project.id)throw Error("观察证据已离开当前工程会话。");
   return prepareVisionObservationJob(repo,capability,entry,approval,maxOutputTokens,signal,now);
  }
- reset(){this.vfr=undefined;this.outlineSession?.invalidate();this.outlineSession=undefined;this.directorSession.invalidate();this.directorSession=new DirectorSession(this.directorAuthority);this.observations.clear();this.continuity.clear();}
+ reset(){for(const ticket of this.lipPictures.keys())this.discardLip(ticket);this.vfr=undefined;this.outlineSession?.invalidate();this.outlineSession=undefined;this.directorSession.invalidate();this.directorSession=new DirectorSession(this.directorAuthority);this.observations.clear();this.continuity.clear();}
  async execute(request:ExtraWorkerRequest,ctx:Context):Promise<WorkerResponse>{
   const {snapshot,repo,directory,tools,signal}=ctx;
   const at=identity(snapshot);
   switch(request.kind){
+   case "generateLipPicture":{
+    const model=await installedMuseTalk();
+    const picture=await generateLipPicture(snapshot,request.basis,id=>repo.resolveAssetPath(id),request.outputPath,model,tools,signal);
+    let added=false;
+    try{
+     if(signal?.aborted)throw Error("口型生成已取消；未发布候选。");
+     includeSessionPicture(repo.snapshot(),picture);
+     for(const [key,p] of this.lipPictures)if(p.basis.revision!==snapshot.revision||p.basis.projectId!==at.projectId||(p.basis.language===picture.basis.language&&p.basis.shotId===picture.basis.shotId))this.discardLip(key);
+     if(this.lipPictures.size>=16)throw Error("单次最多保留 16 个待复核语种镜头；先完成本批交付。");
+     const ticket=randomUUID();this.lipPictures.set(ticket,picture);added=true;
+     return {kind:"lipPicture",...at,ticket,language:picture.basis.language,shotId:picture.basis.shotId,imageId:picture.imageId,modelRevision:picture.modelRevision,path:picture.preview};
+    }finally{if(!added)await rm(dirname(picture.path),{recursive:true,force:true});}
+   }
    case "portableDelivery":{
+    const tickets=request.reviewedLipTickets??[];
+    if(!Array.isArray(tickets)||tickets.length>16||new Set(tickets).size!==tickets.length)throw Error("语种口型回片确认重复或无效。");
+    let snapshot=ctx.snapshot;const session=new Map<string,SessionPicture>();
+    const accepted=tickets.map(ticket=>{
+     const p=this.lipPictures.get(ticket);if(!p||!request.languages.includes(p.basis.language))throw Error("语种口型候选不属于本次交付，请重新生成并核对。");
+     snapshot=includeSessionPicture(snapshot,p);session.set(p.asset.id,p);
+     return {...languagePictureBasis(snapshot,p.basis.language,p.take.id),localGeneration:{engine:"MuseTalk 1.5",imageId:p.imageId,revision:museTalkRevision} as const,manualReviewed:true as const};
+    });
     const episodeId=snapshot.production.activeEpisodeId;
     const doc=snapshot.production.subtitleDocuments.find(item=>item.episodeId===episodeId)?.document;
     if(!episodeId||!doc||!doc.lines.length)throw new Error("请先为当前分集建立已锚定字幕。");
     if(!request.languages.length||new Set(request.languages).size!==request.languages.length)throw new Error("请选择有效语种。");
-    const reviews=languagePictureReviewSchema.array().parse(request.manualPictureReviews??[]);
+    const manual=languagePictureReviewSchema.array().parse(request.manualPictureReviews??[]);
+    const reviews=[...manual,...accepted];
     if(new Set(reviews.map(r=>r.language+"\0"+r.shotId)).size!==reviews.length||new Set(reviews.map(r=>r.candidate.takeId)).size!==reviews.length||reviews.some(r=>!request.languages.includes(r.language)))throw Error("语种回片确认重复或不属于本次语种。");
-    for(const review of reviews)if(canonicalJson(review)!==canonicalJson({...languagePictureBasis(snapshot,review.language,review.candidate.takeId),manualReviewed:true}))throw Error("语种回片原片、配音或修订依据已变化，请重新确认。");
+    for(const review of manual)if(canonicalJson(review)!==canonicalJson({...languagePictureBasis(ctx.snapshot,review.language,review.candidate.takeId),manualReviewed:true}))throw Error("语种回片原片、配音或修订依据已变化，请重新确认。");
     const basePlan=compileTimeline(snapshot.timeline);
     // A stale V2 basis still blocks export. Recompile the same confirmed
     // picture document per language because native audio ownership may change.
@@ -153,7 +180,7 @@ export class WorkerExtras{
     const issues=await repo.verifyAssets();
     if(issues.some(issue=>selected.has(issue.assetId)))throw new Error("交付所用实际素材已改变。");
     const assets=snapshot.assets.filter(asset=>selected.has(asset.id)).map(({id,sha256,byteLength})=>({id,sha256,byteLength}));
-    const manifest=await exportDeliveryBundle({projectId:snapshot.project.id,episodeId,revision:snapshot.revision,assets,variants},id=>repo.resolveAssetPath(id),request.outputPath,tools,signal);
+    const manifest=await exportDeliveryBundle({projectId:snapshot.project.id,episodeId,revision:snapshot.revision,assets,variants},id=>session.get(id)?.path??repo.resolveAssetPath(id),request.outputPath,tools,signal);
     return {kind:"portableDelivery",...at,directory:request.outputPath,manifest};
    }
    case "referenceInspect":{
@@ -328,6 +355,7 @@ export class WorkerExtras{
     const tracks=compileVoiceTracks({version:1,language:variant.language,lines:[{...line,variants:[selected]}]},compileTimeline(snapshot.timeline),[asset]);
     const timelineStartTick=tracks[0]?.clips[0]?.timelineStartTick;
     if(timelineStartTick===undefined)throw Error("字幕没有可核对的主时间线位置。");
+    if(request.experimentalQwen===true)return {kind:"experimentalSpeechAligned",...at,alignment:await runExperimentalSpeech(repo,snapshot,request.selection,variant.text,timelineStartTick,tools,signal)};
     const alignment=await alignTranscriptLocallyByEnergy(repo.resolveAssetPath(asset.id),variant.text,
       {sourceInTick,timelineStartTick,clipDurationTick:sourceOutTick-sourceInTick},signal,asset);
     if(repo.snapshot().revision!==snapshot.revision)throw Error("工程已变化，请重新核对字幕。");

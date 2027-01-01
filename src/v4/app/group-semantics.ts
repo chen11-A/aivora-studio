@@ -47,7 +47,7 @@ export class GroupSemanticSession{
    const {evidence,sampleSelection}=await adaptSemanticEvidence(captured,staging,native,snapshot,selection,baseline,tools,signal,limits.preparationMs-(performance.now()-started));
    assertCurrent();
    const prompt=semanticPrompt(target.targets,evidence.samples),schema=semanticSchema(target.targets,evidence.samples.length);
-   const response=await this.adapter({modelDirectory:request.modelDirectory,staging,clip:evidence.clip,inputSha256:evidence.inputSha256,prompt,schema,sampleCount:evidence.samples.length},signal);
+   const response=await this.adapter({requireVulkan:request.requireVulkan,modelDirectory:request.modelDirectory,staging,clip:evidence.clip,inputSha256:evidence.inputSha256,prompt,schema,sampleCount:evidence.samples.length},signal);
    assertCurrent();
    if(response.model.inputSha256!==evidence.inputSha256)throw Error("模型候选与实际采样片不匹配。");
    const findings=decodeSemanticFindings(response.raw,target.targets,evidence.samples.length);
@@ -57,7 +57,7 @@ export class GroupSemanticSession{
     await verifyLive();assertCurrent();
    });
    published=true;assertCurrent();if(!sheet)throw Error("剧情采样证据未发布。");
-   return {kind:"groupSemantic",projectId:request.projectId,revision:request.revision,episodeId:request.episodeId,assetId:request.assetId,shotIds:[...request.shotIds],requestId:request.requestId,startFrame:request.startFrame,endFrame:request.endFrame,path:request.outputPath,
+   return {kind:"groupSemantic",projectId:request.projectId,revision:request.revision,episodeId:request.episodeId,assetId:request.assetId,requireVulkan:request.requireVulkan,shotIds:[...request.shotIds],requestId:request.requestId,startFrame:request.startFrame,endFrame:request.endFrame,path:request.outputPath,
     review:{assetId:asset.id,sourceSha256:asset.sha256,sourceByteLength:asset.byteLength,scriptRevision:target.scriptRevision,outlineId:target.outlineId,proposalId:target.proposalId,targets:target.targets,targetDigest:target.targetDigest,nativeTimeBase:native.base,nativeFrameCount:native.pts.length,samples:evidence.samples,sampleSelection,sampleBounds:selection.bounds,model:response.model,findings,orderConflicts:semanticOrderConflicts(findings),sheet}};
   }catch(error){if(published)await unlink(request.outputPath);throw error;}
   finally{if(this.active===job)this.active=undefined;if(staging)await rm(staging,{recursive:true,force:true});}

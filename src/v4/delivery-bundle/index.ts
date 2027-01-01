@@ -29,7 +29,7 @@ async function decodedPictureHash(path: string, tools: MediaTools, signal?: Abor
 }
 /** Compare actual decoded source-window pictures. A copy/remux with new audio
  * is not a distinct picture. Different pixels are NOT evidence of lip sync. */
-async function verifyManualPicture(review:LanguagePictureReview,plan:RenderPlan,local:ResolveMedia,tools:MediaTools,signal?:AbortSignal){
+export async function verifyManualPicture(review:LanguagePictureReview,plan:RenderPlan,local:ResolveMedia,tools:MediaTools,signal?:AbortSignal){
   const inspect=async(r:LanguagePictureReview["original"])=>{
     const path=await local(r.assetId),probe=await probeMedia(path,tools,signal,{requireUniformVideoDimensions:true});
     const v=probe.video;if(!v||v.startTick!==0||ticksPerFrame(v.frameRate)!==ticksPerFrame(plan.frameRate)||r.sourceInTick%ticksPerFrame(v.frameRate)||r.sourceOutTick%ticksPerFrame(v.frameRate)||r.sourceOutTick>probe.durationTick)throw Error("语种回片必须使用与当前剪辑相同的实际帧率、完整源帧及零起始时间戳。");

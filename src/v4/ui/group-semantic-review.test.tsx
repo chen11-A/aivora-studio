@@ -134,6 +134,7 @@ it("actual App stage navigation preserves scoped read-only evidence and draft, n
   expect(button("选择离线模型并分析剧情候选").disabled).toBe(true);
   await toggle("登记组镜头 1");await toggle("登记组镜头 2");
   expect(button("选择离线模型并分析剧情候选").disabled).toBe(false);
+  expect(checkbox("要求本地 Vulkan GPU").checked).toBe(false);await toggle("要求本地 Vulkan GPU");
   await press("选择离线模型并分析剧情候选");await React.act(async()=>{await uiFlight;});
   if(!received)throw Error("missing review");
   expect(received.review.targets.map(t=>[t.shotId,t.beatId])).toEqual([["shot-a","start"],["shot-a","dialogue"],["shot-b","stop"]]);
@@ -142,7 +143,8 @@ it("actual App stage navigation preserves scoped read-only evidence and draft, n
   expect(host.textContent).toContain("未核对白");expect(host.textContent).toContain("不是剪辑起终帧");
   expect(host.querySelector<HTMLInputElement>('input[aria-label="镜头组 1 源起帧"]')!.value).toBe("");
   expect(edits).toEqual([]);expect(mockAdapter).toHaveBeenCalledTimes(1);expect(chooseModel).toHaveBeenCalledTimes(1);expect(urls.size).toBe(1);
-  expect(seen[0]).toMatchObject({kind:"groupSemantic",shotIds:["shot-a","shot-b"],modelDirectory:"/native-selected-model-test-only"});
+  expect(mockAdapter.mock.calls[0]![0].requireVulkan).toBe(true);
+  expect(seen[0]).toMatchObject({kind:"groupSemantic",requireVulkan:true,shotIds:["shot-a","shot-b"],modelDirectory:"/native-selected-model-test-only"});
   expect(await request({kind:"snapshot"})).toEqual(opened);
   // Completed review: actual PNG URL and draft survive navigation, never approval.
   const node=group(),completeUrl=evidenceImage()!.src,completeFile=urls.get(completeUrl)!;

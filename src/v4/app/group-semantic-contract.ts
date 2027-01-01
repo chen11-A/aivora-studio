@@ -1,5 +1,5 @@
 /** Renderer supplies current project identity and a selection, never media paths or a model command. */
-export type GroupSemanticRequest={kind:"groupSemantic";projectId:string;revision:number;episodeId:string;assetId:string;requestId:string;shotIds:string[];startFrame?:number;endFrame?:number};
+export type GroupSemanticRequest={kind:"groupSemantic";projectId:string;revision:number;episodeId:string;assetId:string;requestId:string;shotIds:string[];requireVulkan?:true;startFrame?:number;endFrame?:number};
 export type ReleaseGroupSemantic=Pick<GroupSemanticRequest,"projectId"|"revision"|"requestId">&{kind:"releaseGroupSemantic"};
 export type SemanticTarget={key:string;shotId:string;beatId:string;shotTitle:string;kind:"action"|"dialogue";text:string;description:string};
 export type SemanticSample={id:number;sourceFrame:number;nativePts:string;relativeTickNumerator:string;relativeTickDenominator:string;projectFrame:number|null;sha256:string};

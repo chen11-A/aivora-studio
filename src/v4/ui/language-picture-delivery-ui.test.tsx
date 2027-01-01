@@ -4,7 +4,7 @@ import {createRoot} from "react-dom/client";
 import {expect,it,vi} from "vitest";
 import {PortableDelivery} from "./PortableDelivery";
 import {compileTimeline} from "../timeline";
-import type {Snapshot} from "../app/contracts";
+import type {Snapshot,DesktopRequest,DesktopResponse} from "../app/contracts";
 import {languagePictureBasis} from "../production/language-picture";
 const T=240000;
 it("only selected language receives the explicitly reviewed local candidate; cancellation and project switch discard selection",async()=>{
@@ -18,7 +18,7 @@ it("only selected language receives the explicitly reviewed local candidate; can
   film:{scriptRevision:"r",outline:{id:"o",scriptRevision:"r"},proposals:[{id:"p",outlineId:"o",scriptRevision:"r",shots:[shot]}],adoptedProposalId:"p",candidates:[],adoptions:[]},
   production:{activeEpisodeId:"e",takes:[prior,candidate],takeSelections:[{shotId:"shot",takeId:"old",locked:false}],episodeOverlays:[],subtitleDocuments:[{episodeId:"e",document:{version:1,language:"zh-CN",lines:[{id:"l",beatId:"b",sourceText:"走吧。",sourceInTick:0,sourceOutTick:T,originClipId:"clip",videoAssetId:"old-asset",takeId:"old",shotId:"shot",variants:[{language:"zh-CN",text:"走吧。",revision:0,manual:true,voice:{assetId:"zh",sourceInTick:0,sourceOutTick:T/2}},{language:"en",text:"Go.",revision:1,manual:true,voice:{assetId:"en",sourceInTick:0,sourceOutTick:T/2}}]}]}}]},
   timeline:{version:1,width:64,height:64,frameRate:{num:30,den:1},audioMode:"mixed",tracks:[{id:"v",kind:"video",clips:[clip]}]}} as unknown as Snapshot;
- const request=vi.fn(async()=>({kind:"cancelled"}));vi.stubGlobal("aivoraV4",{request});
+ const request=vi.fn<(_req:DesktopRequest)=>Promise<DesktopResponse>>().mockResolvedValue({kind:"cancelled"});vi.stubGlobal("aivoraV4",{request});
  const confirm=vi.spyOn(window,"confirm"),container=document.createElement("div");document.body.append(container);const root=createRoot(container);
  vi.stubGlobal("React",React);vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
  const render=async(s:Snapshot)=>React.act(async()=>root.render(React.createElement(PortableDelivery,{snapshot:s,plan:compileTimeline(s.timeline),busy:false})));
@@ -36,6 +36,14 @@ it("only selected language receives the explicitly reviewed local candidate; can
   confirm.mockReturnValueOnce(true);await React.act(async()=>button().click());
   expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("en.wav"));
   expect(request).toHaveBeenLastCalledWith({kind:"portableDelivery",projectId:"fixture",revision:4,languages:["zh-CN","en"],manualPictureReviews:[{...languagePictureBasis(snapshot,"en","new"),manualReviewed:true}]});
+  request.mockResolvedValueOnce({kind:"lipPicture",projectId:"fixture",revision:4,language:"en",shotId:"shot",ticket:"T1",imageId:"sha256:"+"1".repeat(64),modelRevision:"69963839c0cdb66f63a6530c98a329dc3015138b",url:"aivora-preview://local/T1"});
+  await React.act(async()=>container.querySelector<HTMLButtonElement>('[aria-label="生成口型 en shot"]')!.click());
+  expect(request).toHaveBeenLastCalledWith(expect.objectContaining({kind:"generateLipPicture",basis:expect.objectContaining({language:"en",original:expect.objectContaining({assetId:"old-asset"})})}));
+  expect(container.querySelector('video[aria-label="口型试听 en shot"]')?.getAttribute("src")).toBe("aivora-preview://local/T1");
+  expect(pick()?.value).toBe("new"); // generating does not select the new result
+  await React.act(async()=>{pick()!.value="lip:T1";pick()!.dispatchEvent(new Event("change",{bubbles:true}));});
+  confirm.mockReturnValueOnce(true);await React.act(async()=>button().click());
+  expect(request).toHaveBeenLastCalledWith({kind:"portableDelivery",projectId:"fixture",revision:4,languages:["zh-CN","en"],reviewedLipTickets:["T1"]});
   await render({...snapshot,project:{...snapshot.project,id:"other"}});expect(pick()).toBeNull();
   await React.act(async()=>button().click());expect(request).toHaveBeenLastCalledWith({kind:"portableDelivery",projectId:"other",revision:4,languages:["zh-CN"]});
  }finally{await React.act(async()=>root.unmount());container.remove();confirm.mockRestore();vi.unstubAllGlobals();}

@@ -50,6 +50,9 @@ export function SubtitlePanel({
   const [voiceAsset, setVoiceAsset] = useState("");
   const [voiceEnd, setVoiceEnd] = useState("");
   const [alignNote, setAlignNote] = useState("");
+  const [experimentalRunning,setExperimentalRunning]=useState<string>();
+  const experimentId=useRef<string|undefined>(undefined);
+  const [experimentalTimes,setExperimentalTimes]=useState<string[]>([]);
   const [audition, setAudition] = useState<{ scope: string; request: SpeechAuditionRequest }>();
 
   const scope = JSON.stringify([snapshot.project.id, snapshot.revision, episodeId, lineId, lang, voiceAsset, voiceEnd, clip?.id, programmePlayback]);
@@ -84,8 +87,8 @@ export function SubtitlePanel({
   const alignScope = JSON.stringify([snapshot.revision, draftScope, translation, voiceAsset, voiceEnd, clip?.id]);
   const alignJob = useRef(0);
   useLayoutEffect(() => {
-    setAlignNote("");
-    return () => { alignJob.current++; };
+    setAlignNote("");setExperimentalTimes([]);
+    return () => { alignJob.current++;const id=experimentId.current;if(id)void window.aivoraV4.request({kind:"cancelRender",experimentalSpeechRequestId:id}).catch(()=>{}); };
   }, [alignScope]);
   const candidate = snapshot.assets.find((a) => a.id === voiceAsset && a.kind === "audio");
   let candidateEnd = 0;
@@ -185,24 +188,34 @@ export function SubtitlePanel({
     }
   };
 
-  const runLocalAlign = async () => {
+  const runLocalAlign = async (experimentalQwen = false) => {
     if (!alignSelection) return;
     const job = ++alignJob.current;
-    setAlignNote("");
+    setAlignNote("");setExperimentalTimes([]);
+    const experimentalSpeechRequestId=experimentalQwen?crypto.randomUUID():undefined;
+    if(experimentalSpeechRequestId){experimentId.current=experimentalSpeechRequestId;setExperimentalRunning(experimentalSpeechRequestId); }
     try {
       const res = await window.aivoraV4.request({
         kind: "localSpeechAlign",
+        ...(experimentalSpeechRequestId?{experimentalQwen:true,experimentalSpeechRequestId}:{}),
         projectId: snapshot.project.id,
         revision: snapshot.revision,
         selection: alignSelection,
       });
+      if(job===alignJob.current&&res.kind==="experimentalSpeechAligned"&&res.projectId===snapshot.project.id&&res.revision===snapshot.revision){
+        const {tokens,wordDerivation,transcript}=res.alignment;
+        const derivation=wordDerivation.kind==="zh-character-derived"?` · 本地分词推导 ${wordDerivation.words.length} 词（由首末原始单位时间聚合，不是模型直接预测词边界）`:wordDerivation.kind==="unavailable"?` · ${wordDerivation.reason}`:"";
+        setAlignNote(`实验性未验收模型 · ${transcript} · ${tokens.length} 个模型原始时间单位${derivation}（未写入字幕）`);
+        const format=(t:typeof tokens[number])=>`${t.text} · ${ticksToSeconds(t.timelineStartTick).toFixed(3)}–${ticksToSeconds(t.timelineEndTick).toFixed(3)} s（主时间线） · ${ticksToSeconds(t.sourceStartTick).toFixed(3)}–${ticksToSeconds(t.sourceEndTick).toFixed(3)} s（原声）`;
+        setExperimentalTimes(wordDerivation.kind==="zh-character-derived"?[...wordDerivation.words.map(w=>`推导词 · ${format(w)}`),...tokens.map(t=>`原始单位 · ${format(t)}`)]:tokens.map(format));
+      }
       if (job === alignJob.current && res.kind === "localSpeechAligned" && res.projectId === snapshot.project.id && res.revision === snapshot.revision) {
         const result = res.alignment;
         setAlignNote(`${alignSelection.language} · ${result.degradedToLineLevel ? "" : `估算 ${result.tokens.length} 个字词位置。`}${result.reason}`);
       }
     } catch (e) {
       if (job === alignJob.current) setAlignNote(e instanceof Error ? e.message : String(e));
-    }
+    }finally{if(experimentalQwen){experimentId.current=undefined;setExperimentalRunning(undefined);}}
   };
 
   return (
@@ -361,9 +374,10 @@ export function SubtitlePanel({
               {variant?.voice && selectedScope && (
                 <button disabled={busy} onClick={() => chooseAudition({ ...selectedScope, mode: "bound" })}>试听当前绑定音频</button>
               )}
-              <button disabled={busy || !alignSelection} onClick={() => void runLocalAlign()}>
+              <button disabled={busy || !!experimentalRunning || !alignSelection} onClick={() => void runLocalAlign()}>
                 <AudioWaveform size={14} strokeWidth={1.75} aria-hidden="true" /> 本地能量对齐
               </button>
+              <details><summary>实验性离线语音核对（默认未启用）</summary><button disabled={busy||!!experimentalRunning||!alignSelection} onClick={()=>void runLocalAlign(true)}>核对真实识别及字词时间候选</button>{experimentalRunning&&<button onClick={()=>void window.aivoraV4.request({kind:"cancelRender",experimentalSpeechRequestId:experimentalRunning})}>取消实验核对</button>}<small>需预置 Linux 模型与隔离运行环境；不会下载、联网或修改字幕。准确性尚未验收。</small></details>
               {act && (
                 <button
                   disabled={busy || !saved}
@@ -400,6 +414,7 @@ export function SubtitlePanel({
           )}
 
           {alignNote && <small>{alignNote}</small>}
+          {experimentalTimes.length>0&&<ul>{experimentalTimes.map((text,i)=><li key={i}>{text}</li>)}</ul>}
 
           <label className="field">
             当前烧录语言

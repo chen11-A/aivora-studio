@@ -26,18 +26,19 @@ export class GroupSemanticPreviewSession{
   let published=false;
   try{
    if(!Array.isArray(request.shotIds)||request.shotIds.length<2||request.shotIds.length>limits.shots||new Set(request.shotIds).size!==request.shotIds.length||request.shotIds.some(id=>typeof id!=="string"))throw Error("请选择当前导演镜头。");
+   if(request.requireVulkan!==undefined&&request.requireVulkan!==true)throw Error("未知的本地剧情模型后端。");
    const modelDirectory=await this.deps.chooseModel();
    if(this.current!==lease||!modelDirectory)return {kind:"cancelled"};
-   const {projectId,revision,episodeId,assetId,startFrame,endFrame}=request,shotIds=[...request.shotIds];
+   const {projectId,revision,episodeId,assetId,startFrame,endFrame,requireVulkan}=request,shotIds=[...request.shotIds];
    lease.dispatched=true;
-   const result=await this.deps.send({kind:"groupSemantic",projectId,revision,episodeId,assetId,startFrame,endFrame,shotIds,requestId:lease.workerId,outputPath:lease.path,modelDirectory});
+   const result=await this.deps.send({kind:"groupSemantic",projectId,revision,episodeId,assetId,startFrame,endFrame,requireVulkan,shotIds,requestId:lease.workerId,outputPath:lease.path,modelDirectory});
    if(this.current!==lease)return {kind:"cancelled"};
-   if(result.kind!=="groupSemantic"||result.projectId!==projectId||result.revision!==revision||result.episodeId!==episodeId||result.assetId!==assetId||result.startFrame!==startFrame||result.endFrame!==endFrame||!same(result.shotIds,shotIds)||result.review.assetId!==assetId||result.requestId!==lease.workerId||result.path!==lease.path)throw Error("剧情匹配证据回执已失效。");
+   if(result.kind!=="groupSemantic"||result.projectId!==projectId||result.revision!==revision||result.episodeId!==episodeId||result.assetId!==assetId||result.startFrame!==startFrame||result.endFrame!==endFrame||result.requireVulkan!==requireVulkan||!same(result.shotIds,shotIds)||result.review.assetId!==assetId||result.requestId!==lease.workerId||result.path!==lease.path)throw Error("剧情匹配证据回执已失效。");
    const actual=await fingerprint(lease.path);
    if(actual.sha256!==result.review.sheet.sha256||actual.byteLength!==result.review.sheet.byteLength)throw Error("剧情采样证据实际内容校验失败。");
    if(this.current!==lease)return {kind:"cancelled"};
    lease.url=this.deps.publish(lease.path);published=true;
-   return {kind:"groupSemantic",projectId,revision,episodeId,assetId,startFrame,endFrame,shotIds,requestId:request.requestId,review:result.review,url:lease.url};
+   return {kind:"groupSemantic",projectId,revision,episodeId,assetId,startFrame,endFrame,requireVulkan,shotIds,requestId:request.requestId,review:result.review,url:lease.url};
   }catch(error){if(this.current!==lease)return {kind:"cancelled"};throw error;}
   finally{if(!published){if(this.current===lease)this.current=undefined;await unlink(lease.path).catch((error:NodeJS.ErrnoException)=>{if(error.code!=="ENOENT")throw error;});}}
  }

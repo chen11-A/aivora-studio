@@ -1,4 +1,5 @@
-import {it,expect} from "vitest";
+import * as muse from "../lip-sync/musetalk";
+import {it,expect,vi} from "vitest";
 import {mkdtemp,readFile,rm,writeFile,stat,readdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -9,17 +10,17 @@ import {importMedia,renderPcm} from "../media";
 import {compileTimeline,type TimelineDocument} from "../timeline";
 import {compileVoiceTracks,compileSubtitles,exportSrt,selectSubtitleLanguage,type SubtitleDocument} from "../subtitles";
 import {validateMcpTimeline} from "../mcp/scope";
-import {languagePictureBasis,type LanguagePictureReview} from "../production/language-picture";
+import {languagePictureInput,languagePictureBasis,type LanguagePictureReview} from "../production/language-picture";
 import {verifyDeliveryBundle,validateManifest,digest} from "../delivery-bundle";
 import type {WorkerEvent,WorkerEnvelope,WorkerRequest,WorkerResponse} from "./contracts";
 const T=240000,tools={ffmpegPath:process.env.AIVORA_V4_FFMPEG||"ffmpeg",ffprobePath:process.env.AIVORA_V4_FFPROBE||"ffprobe"};
 function ff(args:string[]){const r=spawnSync(tools.ffmpegPath,["-v","error","-nostdin","-threads","1","-filter_threads","1",...args],{windowsHide:true,maxBuffer:8*1024*1024});if(r.status!==0)throw r.error??Error(r.stderr.toString());return r.stdout;}
 async function transport(){
- let listener!:(event:{data:WorkerEnvelope})=>void,answer!:(r:WorkerEvent)=>void;
+ let listener!:(event:{data:WorkerEnvelope})=>void;const replies=new Map<string,(r:Exclude<WorkerEvent,{ready:true}>)=>void>();
  const saved=Object.getOwnPropertyDescriptor(process,"parentPort");
- Object.defineProperty(process,"parentPort",{configurable:true,value:{on:(_event:string,fn:typeof listener)=>{listener=fn;},postMessage:(r:WorkerEvent)=>{if(!("ready" in r))answer(r);}}});
+ Object.defineProperty(process,"parentPort",{configurable:true,value:{on:(_event:string,fn:typeof listener)=>{listener=fn;},postMessage:(r:WorkerEvent)=>{if(!("ready" in r)){replies.get(r.id)?.(r);replies.delete(r.id);}}}});
  try{await import("./worker");}finally{if(saved)Object.defineProperty(process,"parentPort",saved);else Reflect.deleteProperty(process,"parentPort");}
- return (request:WorkerRequest)=>new Promise<WorkerResponse>((resolve,reject)=>{const id=randomUUID();answer=r=>{if("ready" in r||r.id!==id)reject(Error("Unexpected reply"));else if(r.ok)resolve(r.response);else reject(Error(r.error));};listener({data:{id,request}});});
+ return (request:WorkerRequest)=>new Promise<WorkerResponse>((resolve,reject)=>{const id=randomUUID();replies.set(id,r=>{if(r.ok)resolve(r.response);else reject(Error(r.error));});listener({data:{id,request}});});
 }
 it("actual local multilingual export keeps source, neighboring frames, each language's PCM and exact cue times while one reviewed manual picture changes",async()=>{
  const root=await mkdtemp(join(tmpdir(),"aivora-language-picture-")),send=await transport(),directory=join(root,"project");
@@ -27,7 +28,7 @@ it("actual local multilingual export keeps source, neighboring frames, each lang
  const oldPath=originalPaths[1]!;
  const remuxPath=join(root,"audio-only.mkv"),sarPath=join(root,"anamorphic.mp4"),rotationPath=join(root,"rotated.mp4"),voiceZh=join(root,"zh.wav"),voiceEn=join(root,"en.wav"),amb=join(root,"ambient.wav");
  try{
-  for(const [i,path] of originalPaths.entries())ff(["-f","lavfi","-i",`color=${["blue","lime","yellow","red","red"][i]}:s=${i===4?"32x64":"64x64"}:r=30:d=${i===1?2:1}`,"-f","lavfi","-i",`sine=frequency=${i===3?2600:200}:sample_rate=48000:duration=${i===1?2:1}`,"-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-shortest",path]);
+  for(const [i,path] of originalPaths.entries())ff(["-f","lavfi","-i",`color=${["blue","lime","yellow","red","red"][i]}:s=${i===4?"32x64":"64x64"}:r=30:d=${i===1?2:1}`,"-f","lavfi","-i",`sine=frequency=${i===3?2600:200}:sample_rate=48000:duration=${i===1?2:1}`,...(i===1?["-vf","drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable=lt(n\\,30)"]:[]),"-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-shortest",path]);
   ff(["-i",oldPath,"-f","lavfi","-i","sine=frequency=1900:sample_rate=48000:duration=1","-map","0:v:0","-map","1:a:0","-vf","trim=start_frame=30:end_frame=60,setpts=PTS-STARTPTS,setsar=1","-c:v","ffv1","-c:a","pcm_s16le","-shortest",remuxPath]);
   ff(["-i",originalPaths[3]!,"-vf","setsar=2/1","-an","-c:v","libx264","-pix_fmt","yuv420p",sarPath]);
   ff(["-display_rotation:v:0","90","-i",originalPaths[3]!,"-map","0:v:0","-c","copy",rotationPath]);
@@ -117,6 +118,45 @@ it("actual local multilingual export keeps source, neighboring frames, each lang
   expect(await verifyDeliveryBundle(result.directory,tools)).toEqual(result.manifest);
   expect(project(await send({kind:"snapshot"}))).toEqual(original);
   await send({kind:"close"});s=project(await send({kind:"open",directory}));expect(s).toEqual(original);
+  // Explicitly a controlled model-boundary substitute. Worker, decoded source crop,
+  // approved voice placement, actual MP4, export, hashing and SQLite remain real.
+  const basis=languagePictureInput(s,"en","shot-b"),imageId="sha256:"+"1".repeat(64);
+  const run=vi.fn<muse.LipRunner["run"]>(async({input,output,frames,fps,spoken})=>{
+   expect(frames).toBe(30);expect(fps).toBe(30);expect(spoken).toEqual([[6,21]]);
+   expect((await readdir(input)).sort()).toEqual(["source.mp4","voice.wav"]);
+   const voice=pcm(join(input,"voice.wav"));expect(voice.length).toBe(48000*8);
+   const before=voice.subarray(0,9600*8),after=voice.subarray(33600*8);expect(before.every(b=>b===0)&&after.every(b=>b===0)).toBe(true);
+   let crossings=0;for(let i=9601;i<33600;i++)if(voice.readFloatLE((i-1)*8)<=0&&voice.readFloatLE(i*8)>0)crossings++;
+   expect(crossings).toBeGreaterThan(438);expect(crossings).toBeLessThan(442); // 880 Hz English; Chinese voice is 440 Hz
+   expect(rgb(join(input,"source.mp4"),0)[1]).toBeGreaterThan(200);
+   ff(["-i",join(input,"source.mp4"),"-vf","drawbox=x=20:y=32:w=20:h=7:color=red:t=fill","-an","-c:v","libx264","-crf","0","-pix_fmt","yuv420p",join(output,"picture.mp4")]);
+  });
+  const provider=vi.spyOn(muse,"installedMuseTalk").mockResolvedValue({imageId,run});
+  try{
+   const mk=()=>send({kind:"generateLipPicture",...scope(),basis,outputPath:join(root,randomUUID())});
+   const made=await mk();if(made.kind!=="lipPicture")throw Error("Missing local lip preview");
+   expect(run).toHaveBeenCalledTimes(1);expect(made.language).toBe("en");expect((await stat(made.path)).size).toBeGreaterThan(100);
+   expect(project(await send({kind:"snapshot"}))).toEqual(s);
+   await expect(send({kind:"portableDelivery",...scope(),languages:["zh-CN"],reviewedLipTickets:[made.ticket],outputPath:join(root,"wrong-language-lip")})).rejects.toThrow(/不属于/);
+   const delivered=await send({kind:"portableDelivery",...scope(),languages:["zh-CN","en"],reviewedLipTickets:[made.ticket],outputPath:join(root,"generated-local")});
+   if(delivered.kind!=="portableDelivery")throw Error("Missing generated local delivery");
+   expect(delivered.manifest.variants[0]!.decodedPictureSha256).toBe(result.manifest.variants[0]!.decodedPictureSha256);
+   const foreign=delivered.manifest.variants[1]!;expect(foreign.manualPictureReviews?.[0]?.voices).toEqual(basis.voices);expect(foreign.manualPictureReviews?.[0]?.localGeneration).toEqual({engine:"MuseTalk 1.5",imageId,revision:muse.museTalkRevision});
+   expect(pcm(join(delivered.directory,foreign.pcmMix.path)).equals(expected.get("en")!.pcm)).toBe(true);
+   const altered=join(delivered.directory,foreign.mp4.path);
+   for(const f of [0,29,60,89])expect(rgb(altered,f).equals(rgb(a,f))).toBe(true);
+   expect(rgb(made.path,0).equals(rgb(oldPath,30))).toBe(true);expect(rgb(made.path,21).equals(rgb(oldPath,51))).toBe(true);expect(rgb(altered,40).equals(rgb(a,40))).toBe(false);expect(project(await send({kind:"snapshot"}))).toEqual(s);
+   run.mockImplementationOnce(async({input,output})=>{ff(["-i",join(input,"source.mp4"),"-c","copy",join(output,"picture.mp4")]);});
+   await expect(mk()).rejects.toThrow(/仅换音频/);
+   run.mockImplementationOnce(async({input,output})=>{ff(["-i",join(input,"source.mp4"),"-vf","drawbox=x=1:y=2:w=18:h=16:color=red:t=fill:enable='lt(n,5)'","-an","-c:v","libx264","-crf","0",join(output,"picture.mp4")]);});
+   await expect(mk()).rejects.toThrow(/仅换音频/);
+   let started!:()=>void;const wait=new Promise<void>(ok=>{started=ok;});
+   run.mockImplementationOnce(async(_task,signal)=>{started();await new Promise<void>((_ok,fail)=>signal!.addEventListener("abort",()=>fail(Error("已取消")),{once:true}));});
+   const stopped=expect(mk()).rejects.toThrow(/已取消/);await wait;await send({kind:"cancelRender"});await stopped;
+   expect((await readdir(root)).filter(n=>n.startsWith(".aivora-lip-job-"))).toEqual([]);
+   s=project(await send({kind:"edit",...scope(),operationId:randomUUID(),edit:{type:"renameProject",title:"lip-stale"}}));
+   await expect(send({kind:"portableDelivery",...scope(),languages:["en"],reviewedLipTickets:[made.ticket],outputPath:join(root,"stale-lip")})).rejects.toThrow(/已变化/);
+  }finally{provider.mockRestore();}
   const stale=requestReview;
   s=project(await send({kind:"edit",...scope(),operationId:randomUUID(),edit:{type:"renameProject",title:"changed"}}));
   await rejection([stale],/依据已变化/);
