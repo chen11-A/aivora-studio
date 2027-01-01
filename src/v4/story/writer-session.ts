@@ -6,6 +6,7 @@ import { writerFilm, type WriterInput, type WriterRound, type WriterDraft, type 
 
 type Work = ProjectContent<TimelineDocument>;
 export type WriterEntry = {
+  quoteRepair?: { original:{round:WriterRound; invalid:string; received:unknown}; changes:import("./quote-repair").CitationChange[] };
   requestId: string; responseId: string; model: string; bodyDigest: string; createdAt: number;
   sourceId: string; episodeId: string; brief:string; targetSeconds:number; parentId: string | null;
   projectBasis:string; stageNotes?: string;

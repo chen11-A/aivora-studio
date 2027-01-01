@@ -115,6 +115,7 @@ export type TimelineValidator<Timeline> = (
 ) => unknown;
 
 export type ProjectCommand<Timeline> =
+  | import("../story/quote-repair").QuoteRepair
   | import("../story/writer-session").AdoptWriterDraft
   | {type:"recordWriterResult";entry:import("../story/writer-session").WriterEntry}
   | FilmCommand

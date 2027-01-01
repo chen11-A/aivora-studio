@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
 import { activeEntries, writerPreview, type WriterEntry } from "../story/writer-session";
 import { writerScript, type WriterDraft } from "../story/writers-room";
+import { previewQuoteRepair } from "../story/quote-repair";
 import { RoomStage } from "./RoomStage";
 import "./writer-room.css";
 
@@ -43,6 +44,8 @@ function RecordView({entry,prior}:{entry:WriterEntry;prior?: WriterDraft}){
       {"shots" in res?<DraftTable draft={res} prior={prior}/>:
         <div className="wr-result"><strong>{res.pass?"剧本通过终审，成片仍需审看":"终审退回，暂不采用"}</strong>
           {res.blockers.map((t,i)=><p key={i}>{t}</p>)}</div>}</>}
+    {entry.quoteRepair&&<details><summary>本地校正了 {entry.quoteRepair.changes.length} 条原文短引 · 查看原始回复</summary>
+      <pre>{JSON.stringify(entry.quoteRepair,null,2)}</pre></details>}
     <details><summary>核对请求与排练依据</summary>
       <small>模型 {entry.model} · {new Date(entry.createdAt).toLocaleString()}</small>
       <pre>{[entry.requestId,entry.responseId,entry.bodyDigest,entry.stageNotes].filter(Boolean).join("\n")}</pre>
@@ -51,6 +54,10 @@ function RecordView({entry,prior}:{entry:WriterEntry;prior?: WriterDraft}){
 }
 export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
   const entries=activeEntries(w),last=entries.at(-1);
+  const repair=useMemo(()=>{
+    if(!last||!("invalid" in last.result)||!last.result.invalid.includes("短引无法定位"))return;
+    try{return previewQuoteRepair(w);}catch(e){return e instanceof Error?e.message:"不能安全恢复。";}
+  },[w,last]);
   const [brief,setBrief]=useState(last?.brief??"从原文中选择一段完整、适合短剧的关键情节，保留人物关系、重要道具和揭示顺序。用自然中文对白，按原作时代统一美术。");
   const [seconds,setSeconds]=useState(String(last?.targetSeconds??w.project.intent?.targetDurationSec??30));
   const [checked,setChecked]=useState("");
@@ -86,6 +93,12 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
     <p className="wr-note">每轮先看报价，确认后才发送给 OpenAI。包含已保存的原文和改编要求，后续轮次附拍摄稿和本地排练摘要。不会上传视频、图片或音轨。</p>
     {entries.map(e=><RecordView key={e.requestId} entry={e}
       prior={e.result.round===2&&first&&"shots" in first?first:undefined}/>)}
+    {repair&&(typeof repair==="string"?<p role="alert">{repair}</p>:<article className="wr-record">
+      <strong>复用已收回执 · 仅校正大小写、引号与换行</strong>
+      {repair.changes.map(c=><p key={c.shot}>第 {c.shot} 镜　{c.before} → <b>{c.exact}</b>（原文第 {c.offset+1} 字符）</p>)}
+      <button disabled={locked} onClick={()=>edit({type:"repairWriterQuotes",requestId:repair.entry.requestId,
+        responseId:repair.entry.responseId,changes:repair.changes},"本地校正原文短引")}>按上方原文校正短引 · 不重发，可撤销</button>
+    </article>)}
     {typeof preview==="string"&&<p role="alert">{preview}</p>}
     {good&&<div className="wr-preview">
       <h3>第 {preview.draft.round} 稿 · {preview.draft.shots.length} 镜 · {preview.film.estimatedSeconds.toFixed(2)} 秒</h3>

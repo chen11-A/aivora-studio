@@ -1,5 +1,5 @@
 import { applyRoomCut } from "../film/room-cut-apply";
-import { applyWriterResult, adoptWriterDraft } from "./writer-state";
+import { applyWriterResult, adoptWriterDraft, repairWriterQuotes } from "./writer-state";
 import {emptySceneRemovalIssue} from "./scene-removal";
 import { applyProductionCommand, productionBundle, registerShotGroup, removeShotGroup, removeManualTake, restoreProduction, validateProductionState, type ProductionBundle } from "./production-state";
 import { applyStageCommand, validateStageState } from "./stage-state";
@@ -284,6 +284,10 @@ export function applyMutation<T>(source: ProjectContent<T>, mutation: Mutation<T
     case "recordWriterResult":
       inverse = {type:"restoreFilm",bundle:filmBundle(content)};
       applyWriterResult(content,mutation.entry);
+      break;
+    case "repairWriterQuotes":
+      inverse = {type:"restoreFilm",bundle:filmBundle(content)};
+      repairWriterQuotes(content,mutation);
       break;
     case "adoptWriterDraft":
       inverse = {type:"restoreWriterAdoption",bundle:filmBundle(content),stage:detached(content.stage)};

@@ -6,6 +6,7 @@ import {it,expect} from "vitest";
 import {createProject,openProject} from "./repository";
 import type {TimelineDocument} from "../timeline";
 import {activeEntries,writerContext,type WriterEntry} from "../story/writer-session";
+import {previewQuoteRepair} from "../story/quote-repair";
 import {roomDirection} from "../stage/room-direction";
 import {decodeWriter,writerJob} from "../story/writers-room";
 
@@ -32,7 +33,25 @@ it("从小说到独立的二稿终审，整批采用与重开撤销都保留原�
         {round,analysis:["内部分析"],shots:[first,second],art:[{name:"杯子",look:"搪瓷白杯"}]});
       const entry:WriterEntry={...basis,requestId:"r"+round,responseId:"resp"+round,bodyDigest:"digest",model:"model",
         brief,targetSeconds,createdAt:1,result,...(input.stageNotes?{stageNotes:input.stageNotes}:{})};
-      repo.execute({command:{type:"recordWriterResult",entry},expectedRevision:snapshot.revision,operationId:randomUUID()});
+      if(round===1&&"shots" in result) {
+        const received={...result,shots:[first,{...second,sourceQuote:"she put it down."}]};
+        expect(()=>decodeWriter(round,input,received)).toThrow("短引无法定位");
+        const invalid={round,invalid:"短引无法定位到原文。",received};
+        const run=(changes:ReturnType<typeof previewQuoteRepair>["changes"])=>repo.execute({
+          command:{type:"repairWriterQuotes",requestId:entry.requestId,responseId:entry.responseId,changes},
+          operationId:randomUUID(),expectedRevision:repo.snapshot().revision});
+        repo.execute({command:{type:"recordWriterResult",entry:{...entry,result:invalid}},expectedRevision:snapshot.revision,operationId:randomUUID()});
+        const {changes}=previewQuoteRepair(repo.snapshot());
+        expect(()=>run([])).toThrow();
+        run(changes);
+        const corrected=activeEntries(repo.snapshot())[0]!;
+        expect(corrected.quoteRepair?.original).toEqual(invalid);
+        expect(corrected.result).toEqual(result);
+        expect(()=>run(changes)).toThrow();
+        repo.undo(repo.snapshot().revision,randomUUID());
+        expect(activeEntries(repo.snapshot())[0]?.result).toEqual(invalid);
+        repo.redo(repo.snapshot().revision,randomUUID());
+      }else repo.execute({command:{type:"recordWriterResult",entry},expectedRevision:snapshot.revision,operationId:randomUUID()});
       expect(()=>writerContext(repo.snapshot(),{round,brief,targetSeconds})).toThrow();
       if(round<3)expect(apply).toThrow();
     }

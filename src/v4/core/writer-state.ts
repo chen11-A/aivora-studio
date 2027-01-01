@@ -1,3 +1,4 @@
+import { previewQuoteRepair, type QuoteRepair } from "../story/quote-repair";
 import { canonicalJson, detached } from "./json";
 import { changeScript, applyFilmCommand } from "./film-state";
 import { applyStageCommand } from "./stage-state";
@@ -9,7 +10,7 @@ import type { TimelineDocument } from "../timeline";
 export function applyWriterResult<T>(content:ProjectContent<T>,entry:WriterEntry){
   const w=content as unknown as ProjectContent<TimelineDocument>;
   const {round}=entry.result;
-  if(!entry.responseId||!entry.requestId||!entry.model||!entry.bodyDigest||
+  if(entry.quoteRepair||!entry.responseId||!entry.requestId||!entry.model||!entry.bodyDigest||
     w.film.writers?.entries.some(e=>e.requestId===entry.requestId))throw Error("编剧回执重复或不完整。");
   const input=writerContext(w,{round,brief:entry.brief,targetSeconds:entry.targetSeconds});
   if(input.sourceId!==entry.sourceId||input.episodeId!==entry.episodeId||input.parentId!==entry.parentId||
@@ -19,6 +20,14 @@ export function applyWriterResult<T>(content:ProjectContent<T>,entry:WriterEntry
     if (canonicalJson(parsed)!==canonicalJson(entry.result))throw Error("编剧回执无法按当前依据重建。");
   }
   (w.film.writers??={entries:[]}).entries.push(detached(entry));
+}
+
+export function repairWriterQuotes<T>(content:ProjectContent<T>,command:QuoteRepair){
+  const w=content as unknown as ProjectContent<TimelineDocument>;
+  const {entry,changes,updated}=previewQuoteRepair(w);
+  if(command.requestId!==entry.requestId||command.responseId!==entry.responseId||
+    canonicalJson(changes)!==canonicalJson(command.changes))throw Error("短引校正依据或原单已改变。");
+  Object.assign(entry,detached(updated));
 }
 
 export function adoptWriterDraft<T>(content:ProjectContent<T>,command:AdoptWriterDraft) {

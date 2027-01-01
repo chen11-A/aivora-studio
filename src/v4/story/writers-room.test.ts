@@ -99,6 +99,29 @@ describe("三轮独立请求与证据约束", () => {
     ]) expect(() => decodeWriter(1, input, { ...first, shots: [{ ...arrival, ...change }] })).toThrow();
   });
 
+  it("warns the second writer of unsourced jumps without turning quote offsets into a review verdict", () => {
+    const previous = { ...first, shots: [unwrap, arrival] };
+    const job = writerJob(2, { ...input, previous });
+    const notes = JSON.parse(job.prompt.split("\n").at(-1)!).continuity as string[];
+    expect(notes[0]).toContain("[" + input.source.indexOf("She opened it.") + ",");
+    expect(notes[1]).toMatch(/第 2 镜.*早于.*第 1 镜.*跳叙动机/u);
+    expect(job.prompt).toContain("各自的付出");
+    expect(job.prompt).toContain("人物得知");
+    const review = writerJob(3, { ...input, previous: { ...previous, round: 2 } });
+    expect(review.prompt).not.toContain("疑似逆序");
+    expect(review.prompt).not.toContain("编剧私有结论");
+    expect(JSON.parse(review.prompt.split("\n").at(-1)!)).not.toHaveProperty("continuity");
+    expect(review.prompt).toContain("关键行动、代价");
+  });
+
+  it("abstains on ambiguous quotations and tolerates two shots of one source passage", () => {
+    const previous = { ...first, shots: [unwrap, arrival, arrival] };
+    const job = writerJob(2, { ...input, source: input.source + " SHE\r\nOPENED IT.", previous });
+    const notes = JSON.parse(job.prompt.split("\n").at(-1)!).continuity as string[];
+    expect(notes[0]).toMatch(/第 1 镜.*不推定先后/u);
+    expect(notes.join("")).not.toContain("疑似逆序");
+  });
+
   it("rejects a third rewrite and cross-checks the verdict with named consecutive prop carriers", () => {
     const reviewInput = { ...input, previous: second };
     expect(decodeWriter(3, reviewInput, ok)).toEqual(ok);

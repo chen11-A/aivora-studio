@@ -146,6 +146,7 @@ export async function compileRevisionCommand(
 
   switch (edit.type) {
     case "applyRoomCut":
+    case "repairWriterQuotes":
     case "adoptWriterDraft":
     case "editScript":
     case "renameProject":

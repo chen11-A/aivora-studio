@@ -44,7 +44,7 @@ const craft = [
   "analysis 用 3 到 6 条简短判断，指出原文依据、各人已经知道什么、谁还不知情、关键道具现状与误拍风险。场景和动作上的创作选择请标明。无需讲述思考过程。",
   "先在 source 定位每镜的 sourceQuote。原样复制支持本镜的连续短语，尽量 3 至 8 个原词，避开跨行、引号和复杂标点，保留原语言、大小写、拼写和标点，不翻译，不加引号或省略号。扩写表演时附最接近的原文依据。",
   "同地点同人同物始终同名。location 是固定场景名。cast 列本镜人物中文短名，无空格、括号或身份补注，首次同框按画面左至右排列，后续保留站位，包含实际说话人。props 列所有此刻可见的具体道具，首项为主道具。仅被谈论或封在包中的物品不入画。",
-  "art 是全稿定妆表。每项 name 逐字匹配镜头中已有的 location、cast 或 props 名称，每名仅一项。look 只描述这一项跨镜保持的可见外观，约 25 字。场景写时代、布局、光源和色温，人物写发型衣着，物件写形状、材质、颜色。不能写剧情、其他角色、持有什么或包内隐藏物。缺依据可不填该项。",
+  "art 是全稿定妆表。每项 name 逐字匹配镜头中已有的 location、cast 或 props 名称，每名仅一项。look 只描述这一项跨镜保持的可见外观，约 25 字。场景写时代、布局、光源和色温，人物只写稳定特征。剧情中会改变的发长、服装、伤痕不要写入全局定妆，请按阶段逐镜写在 start 与 end，变化过程在 action 说明。若旧稿全局造型与某镜矛盾，务必在二稿 art 覆写，不能仅省略。物件写形状、材质、颜色。不能写剧情、其他角色、持有什么或包内隐藏物。缺依据可不填该项。",
   "holderIn、holderOut 分别指主道具在本镜开始、结束时的承载者，只能填 cast 中的名字、桌面或空字符串。无主道具时两项都为空字符串。只有确有桌面才用桌面。主道具易手要把接触、接住、放手拍清。",
   "首镜交代空间和桌面等支撑物。framing 选 wide 全景、medium 中景、close 近景或 insert 插入特写。focus 是一个 cast 或 props 内的名字，无人无物可用地点名。camera 以短语写明机位、朝向和运动。用角色自身左右手，反打不换手，读物下沿朝阅读者。",
   "start、end 写镜头起止时可见的人物站位、视线和持物状态。相邻镜头有一致的物理状态。action 写一项能看见的主动作，无对白和分镜指令。避免拿起后再拿一次。reveal 写观众此刻必须看懂的事，withhold 写不可提前出现的画面限制，避免写出答案，无则空字符串。",
@@ -55,6 +55,8 @@ const craft = [
 const review = [
   "独立审读中文拍摄稿与原文。只返回 analysis、pass、blockers 和 round。不要改写第三稿。",
   "先按镜号复述观众从可见动作和对白实际能获得什么，再同原文核对。不能把 reveal 目标当作已经看见。核说话人、人物知情、起因结果、悬念和物件身份。注意对白或构图提前泄露答案。",
+  "独立从 source 找出这段戏的关键行动、代价、反应与反转。逐人检查从何时有理由知情，观众在转折前后各获得哪条新证据。人物做出选择的理由、付出的代价或结尾依赖的因果若拍摄稿根本没有交代，列为阻断。不可从读过的小说替观众补全。",
+  "复读每镜短引上下文。若改变原作顺序，须在成片中有可感知的时空转换或叙事动机，且仍能理解事件关系。短引重复或同一事件拆为多镜时勿凭引句位置机械判错。跨场要说明人、物如何到场，复查同物的来处、去向与可见时点。",
   "逐个检查相邻镜头的站位、手别、道具归属、纸面朝向、视线、入场和运动是否成立。机位变化不能顶替人物移动。核动作是否重复、对白是否放得下。允许范围内的删节、合理反应和换机位不应误报。",
   "逐项比对 art 和同名实体在各镜头的可见状态。检查造型突变、道具提前露出、造型描述中夹带后文答案。没有定妆描述的物件只提示待核。",
   "analysis 给出 3 到 6 条有具体镜号和依据的独立结论。blockers 只列必须解决的问题，每项写镜号、冲突、最小改法。无硬冲突则 blockers 为空数组且 pass 为 true，否则 pass 为 false。不确定画面效果留待试片，不能声称看过实际影像。",
@@ -189,6 +191,31 @@ function carryProblems(draft: WriterDraft): string[] {
   return problems;
 }
 
+/** A quotation can motivate several shots and a flashback can be intentional.
+ * Only point out reversals between disjoint, uniquely locatable passages.
+ * This evidence goes to the second writer, never into the independent verdict.
+ */
+function sourceOrderNotes(source: string, draft: WriterDraft): string[] {
+  const normalize = (value: string) => value.toLowerCase().replace(/[‘’]/gu, "'")
+    .replace(/[“”]/gu, '"').replace(/\s+/gu, " ");
+  const folded = normalize(source);
+  let latest: { number: number; start: number } | undefined;
+  return draft.shots.map((shot, i) => {
+    const label = "第 " + (i + 1) + " 镜";
+    const anchor = normalize(shot.sourceQuote);
+    const match = folded.indexOf(anchor);
+    const start = source.indexOf(shot.sourceQuote);
+    if (start < 0 || match < 0 || match !== folded.lastIndexOf(anchor))
+      return label + "短引位置不唯一或不明，不推定先后，请复读上下文。";
+    const end = start + shot.sourceQuote.length;
+    const span = label + "短引位置 [" + start + "," + end + ")。";
+    if (latest && end <= latest.start)
+      return span + "短引早于已排的第 " + latest.number + " 镜，疑似逆序，核对因果及跳叙动机。";
+    if (!latest || start > latest.start) latest = { number: i + 1, start };
+    return span;
+  });
+}
+
 function basis(round: WriterRound, input: WriterInput) {
   if (![1, 2, 3].includes(round) || !input.source.trim() || input.source.includes("\0") ||
       !Number.isFinite(input.targetSeconds) || input.targetSeconds < 3 ||
@@ -201,12 +228,19 @@ export function writerJob(round: WriterRound, input: WriterInput): Extract<JobIn
   const rules = round === 3 ? review : [...craft, round === 1
     ? "第一轮由编剧读原文，分析之后给出可直接拍摄的第一稿。"
     : "第二轮作为导演复核第一稿与排练提示，按镜号指出保留项、问题及修改原因。修正手物空间、相邻镜头和揭示节奏，输出完整第二稿。保留第一稿定妆，必要调整须在 analysis 说明具体改动和依据。不要仅改时长。"];
+  if (round === 2) rules.push(
+    "continuity 中位置为 source 的 UTF-16 偏移，从零开始，右端不含。先查短引前后段落，分清事件实际发生、人物得知、观众看到的三个先后。短引位置只供核对。回忆、插叙或提前揭示须有必要动机和看得见的切换依据，在 analysis 说明；无依据的错序按原作修复。",
+    "按原文逐人核对关键选择、代价、触发与回报，尤其对手戏中双方各自的付出。反转所需的因果不能只写在分析、意图或小说引句里，要用动作或自然对白让首次观看者懂得。不得凭空新增代价。说明谁知道什么、何时改变理解。",
+    "同一物件跨镜核对身份、所属、状态、是否仍可出现。逐次检查地点和时间转换，从离开到抵达要有交代；用必要的反应或衔接镜说明变化。短时长优先保留完整因果，压缩次要事件。",
+  );
   const payload = {
     source: input.source, brief: input.brief, targetSeconds: input.targetSeconds,
     // Do not bias the final reviewer with the first two writers' conclusions.
     previous: round === 3 ? { shots: previous!.shots, art: previous!.art ?? [] } : previous,
     stageNotes: input.stageNotes,
-    continuity: round === 2 && previous ? [...carryProblems(previous), ...writerTimingProblems(previous)] : undefined,
+    continuity: round === 2 && previous
+      ? [...sourceOrderNotes(input.source, previous), ...carryProblems(previous), ...writerTimingProblems(previous)]
+      : undefined,
   };
   const prompt = [
     `AIVORA 中文短剧工作室。第 ${round} 轮，round 填 ${round}，按规定 JSON 返回。`,

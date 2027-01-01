@@ -55,6 +55,7 @@ export type HandoffPayload =
   | {format:"fcpxml"|"premiere"|"jianying"|"all";result:MultiNleHandoffResult};
 export type RevisionEdit =
   | import('../film/room-cut').RoomCutCommand
+  | import('../story/quote-repair').QuoteRepair
   | import('../story/writer-session').AdoptWriterDraft
   | { type: "editScript"; scriptText: string }
   | { type: "renameProject"; title: string }
