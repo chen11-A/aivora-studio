@@ -66,6 +66,41 @@ describe("actual FFmpeg output QC", () => {
     expect(report.productionReady).toBe(false);
   }, 20_000);
 
+  it("locates both edges of a sustained wide letterbox in the decoded output without cropping", async () => {
+    const path = join(root, "changing-aspect.mp4");
+    const bars = ["0", "ih-20"].map(y =>
+      `drawbox=x=0:y=${y}:w=iw:h=20:color=black:t=fill:enable='between(n,30,89)'`).join(",");
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-i", clean, "-map", "0:v", "-map", "1:a",
+      "-vf", bars, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "copy", path]);
+    const before = await readFile(path);
+    const report = await inspectOutput(path, tools, { purpose: "production", expected: { ...expected, width: 320, height: 180 } });
+    const changes = report.issues.filter(issue => issue.code === "letterbox-change");
+    expect(report.technicalStatus).toBe("warning");
+    expect(changes.map(c => c.interval?.startTick)).toEqual([t, 3 * t]);
+    expect(changes[0]).toMatchObject({ severity: "warning", message: expect.stringContaining("1.000 秒") });
+    expect(changes[1]?.message).toContain("3.000 秒");
+    expect(report.issues.some(issue => issue.code === "black")).toBe(false);
+    expect(report.productionReady).toBe(false);
+    expect(await readFile(path)).toEqual(before);
+  }, 20_000);
+
+  it("keeps full-rate black interval boundaries and does not bridge the blackout", async () => {
+    const path = join(root, "black-separator.mp4");
+    const filter = [
+      "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='between(n,37,67)'",
+      "drawbox=x=0:y=0:w=iw:h=20:color=black:t=fill:enable='gte(n,68)'",
+      "drawbox=x=0:y=ih-20:w=iw:h=20:color=black:t=fill:enable='gte(n,68)'",
+    ];
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-vf", filter.join(","),
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", path]);
+    const report = await inspectOutput(path, tools, { purpose: "animatic" });
+    const black = report.issues.filter(issue => issue.code === "black");
+    expect(black).toHaveLength(1);
+    expect(Math.abs(black[0]!.interval!.startTick - 37 * t / 30)).toBeLessThanOrEqual(1);
+    expect(Math.abs(black[0]!.interval!.endTick - 68 * t / 30)).toBeLessThanOrEqual(1);
+    expect(report.issues.some(issue => issue.code.startsWith("letterbox"))).toBe(false);
+  }, 20_000);
+
   it("blocks missing audio, mismatch and excessive measured true peak", async () => {
     const missing = await inspectOutput(silent, tools, { purpose: "production", expected: { ...expected, totalFrames: 121 } });
     expect(missing.technicalStatus).toBe("fail");

@@ -2,9 +2,10 @@ import { expect, it } from "vitest";
 import { canonicalJson } from "../core/json";
 import type { DirectorShot } from "../film";
 import type { Input } from "./art";
-import { emptyObservation, pullTiming, type Observation } from "./contact";
+import { emptyObservation, pullTiming, validateObservation, type Observation } from "./contact";
 import { cutState } from "./cut-state";
-import { matchesPrior } from "./studio";
+import { fingerContinuity, releaseContinuity, seamNotes } from "./seam-review";
+import { applyStudioChange, matchesPrior } from "./studio";
 
 const tick = 8000;
 const shots:DirectorShot[] = ["16","17","18"].map(id=>({
@@ -100,4 +101,56 @@ it("uses source clock, exact anchor and adjacent labels, never free notes",()=>{
   expect(pullTiming(rows,cut,plan)).toContain("+0.500");
   expect(pullTiming(rows.slice(1),cut,plan)).toContain("缺相邻");
   expect(pullTiming(rows,cut,{...plan,anchor:"同一纸角附近"})).toContain("证据不足");
+});
+
+function sample(frame:number,phase:Observation["phase"],corner=.25):Observation {
+  return {...emptyObservation(frame),phase,visibility:"clear",anchor:"左页下角",
+    marks:{spineTop:[.7,.1],spineBottom:[.7,.9],edgeTop:[.4,.1],edgeBottom:[.4,.9],
+      corner:[corner,.4],finger:[corner+.01,.4]}};
+}
+it("uses page-relative fingertip distance across camera changes, even with identical labels",()=>{
+  for (const phase of ["approach","touch"] as const) {
+    const before=sample(149,phase), after=sample(150,phase);
+    for (const p of Object.values(after.marks)) if (p) p[0]=1-p[0];
+    expect(fingerContinuity(before,after)).toContain("仅比较标点");
+    after.marks.finger=[.6,.4];
+    expect(fingerContinuity(before,after)).toContain("疑似退回");
+    expect(fingerContinuity(before,{...after,attempt:2})).toContain("尝试编号");
+    expect(fingerContinuity(before,{...after,marks:{}})).toContain("证据不足");
+    expect(fingerContinuity(before,{...after,visibility:"finger"})).toContain("遮挡");
+  }
+});
+it("keeps a reaching hand distinct from moving the paper after release",()=>{
+  const held=sample(150,"held"), off=sample(165,"released"), reach=sample(180,"reach");
+  const rest=sample(299,"resting");
+  delete rest.marks.finger;
+  expect(releaseContinuity([held,off,reach],299)).toContain("证据不足");
+  expect(releaseContinuity([held,off,reach,rest],299)).toContain("未见纸角明显移位");
+  expect(releaseContinuity([held,off,reach,sample(222,"pull"),rest],299)).toContain("二次抽纸");
+  expect(releaseContinuity([held,off,sample(180,"reach",.12),rest],299)).toContain("移位");
+  expect(releaseContinuity([held,off,{...reach,anchor:"另一本"},rest],299)).toContain("证据不足");
+});
+it("binds support and arrival evidence to the actual clips and drops stale observations",()=>{
+  const s:Input=fixture();
+  const prev=shots[0]!, shot=shots[1]!;
+  const record=(sh:DirectorShot,observation:Observation)=>applyStudioChange(s,{
+    kind:"observe",shotId:sh.id,basis:cutState(s,sh).basis,observation,
+  });
+  s.film.outline!.entities.push({id:"owner",kind:"character",name:"店员"});
+  const read=()=>seamNotes(s,prev,shot,prev.id,shot.id).join();
+  const out:Observation={...sample(149,"resting"),supportHand:"right",supporterId:"owner"};
+  record(prev,out);
+  expect(read()).toContain("依据不足");
+  const incoming:Observation={...sample(150,"resting"),supportHand:"left",supporterId:"owner",
+    arrival:"enters",entrantId:"owner"};
+  record(shot,incoming);
+  expect(read()).toContain("换扶");
+  expect(read()).toContain("入画动机待核");
+  record(shot,{...incoming,entranceCue:"门响后转身"});
+  expect(read()).toContain("门响后转身");
+  expect(seamNotes(s,prev,shot,prev.id,"stale").join()).toContain("证据不足");
+  layer(s,150,151);
+  expect(read()).not.toContain("门响后转身");
+  expect(read()).toContain("旧观察");
+  expect(()=>validateObservation({...out,supportHand:"自动"} as unknown as Observation)).toThrow(/扶页手/);
 });

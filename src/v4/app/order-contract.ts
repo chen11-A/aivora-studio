@@ -1,3 +1,5 @@
+import type { OpenAiFailureCode } from "../providers/openai-failure";
+
 export interface DesktopOrder {
   requestId: string;
   provider: string;
@@ -8,6 +10,7 @@ export interface DesktopOrder {
   billingScope: string;
   boundMicrosUsd: number;
   state: string;
+  failureCode?: OpenAiFailureCode;
   responseId: string | null;
   paid: boolean;
   reviewedAt: number | null;

@@ -2,11 +2,14 @@ import { ticksToSeconds } from "../timeline";
 export const phases = {
   unknown: "看不清", closed: "合书", open: "书已摊开", corner: "摊开书页下仅露纸角", approach: "留缝靠近", page: "触书页", touch: "触纸角",
   grip: "夹住", pull: "沿页平移", held: "停稳仍夹持", lifted: "向上掀起", slipped: "滑落或重夹",
-  released: "松手", door: "门轴可见", ticket: "票与手记并置",
+  retreat: "指腹退回", released: "松手", reach: "松手后回探", resting: "松手后纸面停留",
+  door: "门轴可见", ticket: "票与手记并置",
 };
+export const supportHands = { unknown:"看不清", left:"左手", right:"右手", both:"双手", none:"可见无人扶页" };
+export const arrivals = { unknown:"待核", present:"入镜时已在场", enters:"看到入画动作", off:"未见人物入画" };
 export const markerNames = {
   spineTop: "书脊上端", spineBottom: "书脊下端", edgeTop: "压页外沿上端", edgeBottom: "压页外沿下端",
-  corner: "纸角", finger: "夹持点", safeA: "保护区左上", safeB: "保护区右下",
+  corner: "纸角", finger: "指腹或夹持点", safeA: "保护区左上", safeB: "保护区右下",
 };
 export type Mark = keyof typeof markerNames;
 export type Point = [number, number];
@@ -23,6 +26,12 @@ export interface Observation {
   crossing: number | null;
   hinge: "unknown" | "left" | "right";
   bell: "unknown" | "hit" | "tail" | "none";
+  // Action annotations and physical support can coexist on the same presentation frame.
+  supportHand?: keyof typeof supportHands;
+  supporterId?: string;
+  arrival?: keyof typeof arrivals;
+  entrantId?: string;
+  entranceCue?: string;
   note: string;
 }
 
@@ -37,6 +46,10 @@ export function validateObservation(o: Observation) {
       !["unknown", "clear", "finger", "sheet", "reflection"].includes(o.visibility) ||
       !["unknown", "left", "right"].includes(o.hinge) || !["unknown", "none", "hit", "tail"].includes(o.bell))
     throw Error("请核对观察帧、尝试编号和可见依据");
+  if ((o.supportHand !== undefined && (typeof o.supportHand!=="string" || !Object.hasOwn(supportHands,o.supportHand))) ||
+      (o.arrival !== undefined && (typeof o.arrival!=="string" || !Object.hasOwn(arrivals,o.arrival))) ||
+      [o.supporterId,o.entrantId,o.entranceCue].some(v => v !== undefined && (typeof v !== "string" || v.length > 500)))
+    throw Error("请核对扶页手、角色和入画依据");
   for (const [value, max] of [[o.length, 10], [o.angle, 150], [o.crossing, 100]] as const) {
     if (value !== null && (!Number.isFinite(value) || value < 0 || value > max)) throw Error("实测参数超出范围");
   }
@@ -51,9 +64,9 @@ export function validateObservation(o: Observation) {
 }
 
 // Map the projected page to a unit square. Reject folds, degenerate fits and points behind the plane.
-function pageCoordinates(o: Observation) {
+export function pageMarks(o: Observation) {
   const {spineTop: a, edgeTop: b, edgeBottom: c, spineBottom: d, corner, finger} = o.marks;
-  if (!a || !b || !c || !d || !corner || !finger || o.visibility !== "clear") return;
+  if (!a || !b || !c || !d || !corner || o.visibility !== "clear") return;
   const corners = [a, b, c, d];
   const turns = corners.map((p, i) => {
     const q = corners[(i + 1) % 4]!, r = corners[(i + 2) % 4]!;
@@ -72,9 +85,15 @@ function pageCoordinates(o: Observation) {
     if (Math.abs(n) < 1e-6 || 1+g*u+h*v < .0001 || !Number.isFinite(u+v)) return;
     return [u,v];
   }
-  const paper = project(corner), grip = project(finger);
-  if (!paper || !grip) return;
-  return { paper, delta: [grip[0]-paper[0], grip[1]-paper[1]] as Point };
+  const paper = project(corner), grip = finger && project(finger);
+  if (!paper) return;
+  const delta: Point | undefined = grip && [grip[0]-paper[0], grip[1]-paper[1]];
+  return { paper, delta };
+}
+
+function pageCoordinates(o: Observation) {
+  const p = pageMarks(o);
+  return p?.delta && {paper:p.paper,delta:p.delta};
 }
 
 /** Evidence for the optional gap -> touch -> grip interval, never inferred from a pose. */

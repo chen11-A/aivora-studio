@@ -9,12 +9,13 @@ protocol.registerSchemesAsPrivileged([{
   privileges: { secure: true, standard: true, stream: true, supportFetchAPI: true },
 }]);
 
-interface PreviewFile { path: string; contentType: string; reusableMovie: boolean }
+interface PreviewFile { path: string; contentType: string; reusableMovie: boolean | "trial" }
 const files = new Map<string, PreviewFile>();
 
-export function publishPreview(path: string, contentType: string, reusableMovie = false): string {
+export function publishPreview(path: string, contentType: string, reusableMovie: boolean | "trial" = false): string {
   if (reusableMovie) {
-    for (const [key,file] of files) if (file.reusableMovie) { files.delete(key); void unlink(file.path).catch(() => {}); }
+    // A retimed comparison is separate from the cached, unmodified programme.
+    for (const [key,file] of files) if (file.reusableMovie === reusableMovie) { files.delete(key); void unlink(file.path).catch(() => {}); }
   }
   const token = randomUUID();
   files.set(token, { path, contentType, reusableMovie });

@@ -127,6 +127,10 @@ export function applyStudioChange<T>(content: ProjectContent<T>, change: StudioC
     } else {
       const o = change.observation;
       validateObservation(o);
+      for (const id of [o.entrantId,o.supporterId]) {
+        if (id && !input.film.outline?.entities.some(e=>e.kind==="character" && e.id===id))
+          throw Error("扶页或入画角色不在当前剧本中，请核对角色身份");
+      }
       const sample = cut.at(o.frame);
       if (!sample || sample.combined || sample.source.stale || !sample.source.sha256 || !sample.source.takeId)
         throw Error("请选择有明确源文件和候选的单一可见帧");

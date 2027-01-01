@@ -2,6 +2,7 @@ import type { WorkerRequest, WorkerResponse } from "./contracts";
 import type { CloudGatewayContext } from "./cloud-gateway";
 import type { MediaTools } from "../media";
 import type { RuntimeStore } from "../providers";
+import { isOpenAiFailureCode, openAiFailureMessages } from "../providers/openai-failure";
 import type { DesktopOrder, OrderRequest, OrderResponse } from "./order-contract";
 import { queryOriginalVideo } from "./video-order";
 
@@ -17,7 +18,7 @@ export type OrderHost = {
 
 export function listProjectOrders(store:RuntimeStore, projectId:string, owns:(id:string)=>boolean):DesktopOrder[] {
   const db=store.ledger.database;
-  const rows=db.prepare(`SELECT d.request_id,d.account_id,d.model,d.response_id,d.state,d.billing_scope,
+  const rows=db.prepare(`SELECT d.request_id,d.account_id,d.model,d.response_id,d.state,d.billing_scope,d.openai_failure_code,
     d.funding_kind,d.paid_provider,d.bound_micros_usd,d.proof_id, a.label, r.reviewed_at,
     COALESCE(o.task,u.task,CASE WHEN v.request_id IS NOT NULL THEN 'video' END) task,
     COALESCE(d.paid_provider,a.provider) provider, v.interaction_id,v.stopped, c.request_id binding,
@@ -41,7 +42,10 @@ export function listProjectOrders(store:RuntimeStore, projectId:string, owns:(id
       (row.task!=="video" || row.interaction_id===row.response_id);
     const canQuery=row.state==="submitting" && row.task==="video" && !!row.interaction_id &&
       !!row.binding && !row.stopped && !row.receipt_id;
-    const note=row.reviewed_at!=null?"本笔已人工核对，保留费用预占。":
+    const failureCode=row.state==="uncertain" && (row.task==="vision" || row.task==="director") &&
+      isOpenAiFailureCode(row.openai_failure_code) ? row.openai_failure_code : undefined;
+    const note=failureCode ? openAiFailureMessages[failureCode]+"费用待核，保留预占，不自动重发。" :
+      row.reviewed_at!=null?"本笔已人工核对，保留费用预占。":
       canReview?"已收到候选，请对照服务商记录核对。":
       canQuery?"已受理，可查询原单状态或下载已完成回片。":
       row.receipt_id && row.claimed_at==null?"有待入库回执，请重开原工程核对。":
@@ -50,6 +54,7 @@ export function listProjectOrders(store:RuntimeStore, projectId:string, owns:(id
       row.task==="video"&&!row.binding?"旧单缺原始镜头依据，请人工核对，禁止重发。":
       "状态或归属待核对，不自动重发或解除预占。";
     return [{requestId,responseId:typeof responseId==="string"?responseId:null,paid,canReview,canQuery,note,
+      ...(failureCode ? {failureCode} : {}),
       provider:String(row.provider??"未知"),accountId:String(row.account_id),accountLabel:String(row.label??"原连接已移除"),
       model:String(row.model),task:String(row.task??"未知"),state:String(row.state),billingScope:String(row.billing_scope),
       boundMicrosUsd:Number(row.bound_micros_usd),reviewedAt:row.reviewed_at==null?null:Number(row.reviewed_at)}];

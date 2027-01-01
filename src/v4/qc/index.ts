@@ -2,11 +2,13 @@ import { realpath } from "node:fs/promises";
 import { probeMedia, type MediaProbe, type MediaTools } from "../media";
 import { checkAbort, fingerprint, LOCAL_INPUT_OPTIONS, runMedia } from "../media/process";
 import { TICKS_PER_SECOND, ticksPerFrame, type FrameRate } from "../timeline/time";
+import { LetterboxCollector } from "./letterbox";
 
 export type QualityPurpose = "animatic" | "production";
 export interface TimeInterval { startTick: number; endTick: number }
 export interface QualityIssue {
-  code: "decode" | "expected-mismatch" | "black" | "freeze" | "silence" | "no-audio" | "audio-offset" | "loudness" | "true-peak" | "loudness-unavailable";
+  code: "decode" | "expected-mismatch" | "black" | "freeze" | "letterbox-change" | "letterbox-unavailable" |
+    "silence" | "no-audio" | "audio-offset" | "loudness" | "true-peak" | "loudness-unavailable";
   severity: "warning" | "blocking" | "intentional";
   message: string;
   interval?: TimeInterval;
@@ -126,14 +128,32 @@ export async function inspectOutput(path: string, tools: MediaTools, options: Qu
     const base = ["-hide_banner", "-v", "error", "-xerror", "-nostdin", ...LOCAL_INPUT_OPTIONS, "-i", source];
     // A static interval ending exactly at EOF is measured by the final
     // frame's exclusive end, not only the final frame's presentation timestamp.
-    const freezeDetectorSeconds = Math.max(0.000001, freezeSeconds - ticksPerFrame(v.frameRate) / TICKS_PER_SECOND);
-    await runMedia(tools.ffmpegPath, [...base, "-map", `0:${v.streamIndex}`, "-an", "-vf",
-      `setpts=PTS-STARTPTS,blackdetect=d=${blackSeconds}:pix_th=0.10,freezedetect=n=-60dB:d=${freezeDetectorSeconds},metadata=print:file=-:direct=1`,
-      "-f", "null", "-"], signal, line => { black.read(line); freeze.read(line); });
+    const frameTicks = ticksPerFrame(v.frameRate);
+    const freezeDetectorSeconds = Math.max(0.000001, freezeSeconds - frameTicks / TICKS_PER_SECOND);
+    const letterbox = new LetterboxCollector(frameTicks, v.frameCount);
+    const video = [...base, "-map", `0:${v.streamIndex}`, "-an", "-vf"];
+    const detectors = `setpts=PTS-STARTPTS,blackdetect=d=${blackSeconds}:pix_th=0.10,freezedetect=n=-60dB:d=${freezeDetectorSeconds},metadata=print:file=-:direct=1`;
+    let started = false;
+    const readIntervals = (line: string) => { black.read(line); freeze.read(line); };
+    try {
+      await runMedia(tools.ffmpegPath, [...video, `${detectors},${letterbox.filter}`, "-fps_mode", "passthrough",
+        "-f", "null", "-"], signal, line => {
+        started = true;
+        readIntervals(line);
+        letterbox.read(line);
+      });
+    } catch (error) {
+      // A custom FFmpeg build may lack an optional filter. Only a graph setup
+      // failure can fall back to the original pass. Never retry a decode error.
+      checkAbort(signal);
+      if (started || !(error instanceof Error) || !/No such filter: ['"]?(cropdetect|signalstats)\b/i.test(error.message)) throw error;
+      await runMedia(tools.ffmpegPath, [...video, detectors, "-f", "null", "-"], signal, readIntervals);
+    }
     black.finish(probe.durationTick / TICKS_PER_SECOND);
     freeze.finish(probe.durationTick / TICKS_PER_SECOND);
     recordIntervals(issues, black.intervals, ticks(blackSeconds), probe.durationTick, options.intentionalBlack ?? [], "black", "检测到黑屏");
     recordIntervals(issues, freeze.intervals, ticks(freezeSeconds), probe.durationTick, options.intentionalFreezes ?? [], "freeze", options.purpose === "animatic" ? "预演静态画面（不是正式动作验收证据）" : "检测到持续静帧");
+    issues.push(...letterbox.finish());
     if (!probe.audio) {
       issues.push({ code: "no-audio", severity: options.purpose === "production" ? "blocking" : "warning", message: "文件没有音轨" });
     } else {

@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import {isOperatorPromoEvidence} from "./operator-promo";
 import { canonicalJson } from "../core/json";
 import { isUntrustedPayment, validMoney, type FundingEvidence, type PreparedRequest, type ProviderName } from "./contracts";
+import { isOpenAiFailureCode, type OpenAiFailureCode } from "./openai-failure";
 
 export type DispatchState = "submitting" | "candidate" | "stale" | "uncertain";
 export interface DispatchRecord {
@@ -17,6 +18,7 @@ export interface DispatchRecord {
   state: DispatchState;
   response_id: string | null;
   validated_payload_sha256: string | null;
+  openai_failure_code: OpenAiFailureCode | null;
   funding_kind:string|null;
   operator_attestation_json:string|null;
   paid_provider?:ProviderName|null;
@@ -114,7 +116,7 @@ export class DispatchLedger {
     try {
       if(!this.db.prepare("PRAGMA table_info(provider_dispatch)").all().some(column=>column.name==="validated_payload_sha256"))
         this.db.exec("ALTER TABLE provider_dispatch ADD COLUMN validated_payload_sha256 TEXT");
-      for(const name of ["funding_kind","operator_attestation_json","paid_provider"])if(!this.db.prepare("PRAGMA table_info(provider_dispatch)").all().some(c=>c.name===name))
+      for(const name of ["funding_kind","operator_attestation_json","paid_provider","openai_failure_code"])if(!this.db.prepare("PRAGMA table_info(provider_dispatch)").all().some(c=>c.name===name))
         this.db.exec("ALTER TABLE provider_dispatch ADD COLUMN "+name+" TEXT");
       this.db.prepare("INSERT OR IGNORE INTO provider_ledger_identity(singleton,identity) VALUES(1,?)").run(randomUUID());
       this.db.exec("COMMIT");
@@ -257,13 +259,16 @@ export class DispatchLedger {
       throw error;
     }
   }
-  finish(requestId: string, state: Exclude<DispatchState, "submitting">, responseId: string | null, validatedPayloadSha256:string|null=null): void {
+  finish(requestId: string, state: Exclude<DispatchState, "submitting">, responseId: string | null,
+    validatedPayloadSha256:string|null=null, failureCode: OpenAiFailureCode | null = null): void {
     if(validatedPayloadSha256!==null&&(state!=="candidate"||!responseId||!/^[a-f0-9]{64}$/u.test(validatedPayloadSha256)))
       throw Error("结构化候选回执摘要无效。");
     // Actual adapter-validated text digest and terminal receipt commit in
     // the same SQL update. Media/non-text and legacy results have no digest.
-    const result = this.db.prepare("UPDATE provider_dispatch SET state=?,response_id=?,validated_payload_sha256=? WHERE request_id=? AND state='submitting'")
-      .run(state, responseId, validatedPayloadSha256, requestId);
+    const code = state === "uncertain" && isOpenAiFailureCode(failureCode) ? failureCode : null;
+    const result = this.db.prepare(`UPDATE provider_dispatch
+      SET state=?,response_id=?,validated_payload_sha256=?,openai_failure_code=? WHERE request_id=? AND state='submitting'`)
+      .run(state, responseId, validatedPayloadSha256, code, requestId);
     if (result.changes !== 1) throw new Error("请求状态无法核销。");
   }
 }

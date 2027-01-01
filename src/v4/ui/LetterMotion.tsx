@@ -1,5 +1,6 @@
 import {useState} from "react";
-import type {Snapshot} from "../app/contracts";
+import type {DesktopResponse,Snapshot} from "../app/contracts";
+import {TrialPlayback} from "./TrialPlayback";
 import type {LetterResponse} from "../app/letter-motion";
 import {compileTimeline,ticksToSeconds} from "../timeline";
 import {trialPlan} from "../app/letter-trial";
@@ -59,9 +60,10 @@ function Report({data:r}:{data:LetterResponse}){
 function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;disabled:boolean}) {
   const [running,run]=useState(false);
   const [status,setStatus]=useState("");
+  const [saved,setSaved]=useState<Extract<DesktopResponse,{kind:"export"}>>();
   const [approved,approve]=useState(false);
   const [touch,mark]=useState("");
-  const [waitForStable,wait]=useState(false);
+  const [waitForStable,wait]=useState(true);
   const plan=compileTimeline(snapshot.timeline);
   const span=plan.videoSpans.find(s=>s.clipId===data.clipId);
   if(!span || !data.session) return null;
@@ -71,10 +73,10 @@ function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;d
     {data.rehearsal?.touchSec!==undefined&&<label className="field">
       原片首次触纸帧号（从 0 计，可留空） · 排练 {sec(data.rehearsal.touchSec)}
       <input type="text" inputMode="numeric" value={touch} placeholder="看清指尖贴上纸边后再标，留空只对齐纸边"
-        onChange={e=>{mark(e.target.value);approve(false);setStatus("");}}/>
+        onChange={e=>{mark(e.target.value);approve(false);setStatus("");setSaved(undefined);}}/>
     </label>}
     <label><input type="checkbox" checked={waitForStable}
-      onChange={e=>{wait(e.target.checked);approve(false);setStatus("");}}/> 取各组测量中最晚的停稳帧，给细小余动留出时间</label>
+      onChange={e=>{wait(e.target.checked);approve(false);setStatus("");setSaved(undefined);}}/> 取各组测量中最晚的停稳帧，给细小余动留出时间</label>
   </fieldset>;
   let settings;
   try { settings=trialPlan(data,plan.frameRate,span,timing); }
@@ -83,12 +85,13 @@ function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;d
   const trial={session:data.session,clipId:data.clipId,basis,...timing};
   async function exportTrial() {
     if(disabled||running||!approved)return;
-    run(true);setStatus("正在准备对照文件…");
+    run(true);setSaved(undefined);setStatus("正在导出并复测成片，工程选版保持不变…");
     try {
       const r=await window.aivoraV4.request({kind:"export",projectId:data.projectId,revision:data.revision,letterTrial:trial});
       if(r.kind==="cancelled"){setStatus("已取消，原片不变。");return;}
       if(r.kind!=="export"||r.projectId!==data.projectId||r.revision!==data.revision)
         throw Error("未能核对当前版本的试剪结果。");
+      setSaved(r);
       setStatus("已单独导出整集试剪（未采用） · "+r.path+" · "+ticksToSeconds(r.durationTick).toFixed(3)+
         " 秒 · SHA256 "+r.sha256+(r.qcError?" · 质检提示 "+r.qcError:""));
     }catch(err){setStatus(err instanceof Error?err.message:"试剪失败，请核对原片。");}
@@ -106,5 +109,6 @@ function Trial({snapshot,data,disabled}:{snapshot:Snapshot;data:LetterResponse;d
     <button type="button" disabled={!approved||disabled||running} onClick={()=>void exportTrial()}>
       {running?"正在导出试剪…":"另存节拍试剪 MP4"}</button>
     {status&&<p role="status" style={{overflowWrap:"anywhere"}}>{status}</p>}
+    {saved&&<TrialPlayback file={saved} disabled={disabled||running}/>}
   </div>;
 }

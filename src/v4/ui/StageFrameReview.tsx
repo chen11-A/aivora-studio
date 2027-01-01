@@ -1,8 +1,10 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RevisionEdit, Snapshot } from "../app/contracts";
-import type { DirectorShot } from "../film";
-import { pullTiming, contactReport, emptyObservation, markerNames, phases, validateObservation, type Mark, type Observation } from "../stage/contact";
-import type { CutState } from "../stage/cut-state";
+import { currentDirectorProposal, type DirectorShot } from "../film";
+import { adjacentArtCuts } from "../stage/art-continuity";
+import { arrivals, supportHands, pullTiming, contactReport, emptyObservation, markerNames, phases, validateObservation, type Mark, type Observation } from "../stage/contact";
+import { cutState, type CutState } from "../stage/cut-state";
+import { seamNotes } from "../stage/seam-review";
 import { findPlan, findReview } from "../stage/studio";
 import { ticksToSeconds } from "../timeline";
 import { acceptsRender } from "./render-identity";
@@ -15,6 +17,18 @@ type Props = {
   edit(command: RevisionEdit, description: string): void;
 };
 const markerKeys = Object.keys(markerNames) as Mark[];
+function priorFrame(snapshot:Snapshot,shot:DirectorShot) {
+  const pairs=adjacentArtCuts(snapshot).filter(({right})=>(right.shotId??right.clipId)===shot.id);
+  const pair=pairs[0];
+  if (!pair) return;
+  if (pairs.length!==1) return {notes:["本镜有多个入点，请在整集接缝中按片段核对。"]};
+  const prev=currentDirectorProposal(snapshot.film)?.shots.find(s=>s.id===(pair.left.shotId??pair.left.clipId));
+  if (!prev) return {notes:["前段无对应分镜，请先检查时间线来源。"]};
+  const notes=seamNotes(snapshot,prev,shot,pair.left.clipId,pair.right.clipId);
+  const end=cutState(snapshot,prev).end;
+  if (!end || end.source.clipId!==pair.left.clipId) return {notes};
+  return {notes,end,title:prev.title};
+}
 export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
   const saved = findPlan(snapshot,shot);
   const plan = saved?.basis === cut.basis ? saved.plan : undefined;
@@ -26,10 +40,14 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
   const [frame, setFrame] = useState(last);
   const [record, setRecord] = useState<Observation>();
   const [image, setImage] = useState<string>();
+  const [previousImage,setPreviousImage]=useState<string>();
+  const seam=useMemo(()=>priorFrame(snapshot,shot),[snapshot,shot]);
+  const people=snapshot.film.outline?.entities.filter(e=>e.kind==="character") ?? [];
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [marker, setMarker] = useState<Mark>("spineTop");
   const ticket = useRef(0);
+  useLayoutEffect(()=>()=>{ticket.current++;},[]);
   const actual = cut.at(frame);
   const result = contactReport(observations.filter(o => cut.at(o.frame)?.source.clipId === cut.end?.source.clipId), last);
   const select = (n: number) => {
@@ -37,21 +55,30 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
     setRecord(undefined);
     setLoading(false);
     setImage(undefined);
+    setPreviousImage(undefined);
     setError("");
     setFrame(Math.min(last, Math.max(first, Math.floor(n))));
   };
-  const inspect = async () => {
+  const inspect = async (paired=false) => {
     const current = ++ticket.current;
     setLoading(true);
     setImage(undefined);
+    setPreviousImage(undefined);
     setRecord(undefined);
     setError("");
     try {
-      const result = await window.aivoraV4.request({kind:"frame", projectId:snapshot.project.id, revision:snapshot.revision, frame});
+      async function read(n:number) {
+        const result = await window.aivoraV4.request({kind:"frame", projectId:snapshot.project.id, revision:snapshot.revision, frame:n});
+        if (result.kind !== "frame" || !acceptsRender(snapshot, result) || result.frame !== n)
+          throw Error("当前镜头或修订已变化，请重新取帧");
+        return result.url;
+      }
+      const other=paired && seam?.end ? await read(seam.end.frame) : undefined;
       if (ticket.current !== current) return;
-      if (result.kind !== "frame" || !acceptsRender(snapshot, result) || result.frame !== frame)
-        throw Error("当前镜头或修订已变化，请重新取帧");
-      setImage(result.url);
+      const url=await read(frame);
+      if (ticket.current !== current) return;
+      setPreviousImage(other);
+      setImage(url);
       setRecord(observations.find(o => o.frame === frame) ?? emptyObservation(frame));
       setMarker("spineTop");
     } catch (e) {
@@ -68,6 +95,11 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
   const safeA = record?.marks.safeA, safeB = record?.marks.safeB;
   const canObserve = actual && !actual.combined && !actual.source.stale && actual.source.takeId && actual.source.sha256;
   return <div className="stack-8">
+    {seam && <div className="stack-8" data-testid="stage-seam-notes">
+      {seam.end && <strong>对照实际前镜 · {seam.title} → {shot.title}</strong>}
+      {seam.notes.map(line=><small key={line}>{line}</small>)}
+      <small>先比首帧，再逐帧查是否退回、重夹或换扶。换机位按书页自身方向标点，页宽和页高分别按 1 计。仅作人工核对。</small>
+    </div>}
     {plan?.action==="pull" && <p className="hint" data-testid="stage-pull-timing">
       已保存计划为排练假设。以下按人工观察与候选入点比较，负值为提前，正值为延后。
       {pullTiming(observations,cut,plan)}
@@ -77,7 +109,7 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
     {observations.length > 0 && <div className="row wrap">
       {observations.map(o => <button key={o.frame} onClick={() => select(o.frame)}>第 {o.frame} 帧 · 第 {o.attempt} 次 · {phases[o.phase]}</button>)}
     </div>}
-    {observations.some(o => ["grip","pull","held"].includes(o.phase)) && <p className="hint">
+    {observations.some(o => ["grip","pull"].includes(o.phase)) && <p className="hint">
       {result.displacement !== null && result.drift !== null &&
         <>纸角相对书页位移 {result.displacement.toFixed(3)} 页宽 · 夹点相对纸角偏移 {result.drift.toFixed(3)} 页宽高单位 · </>}
       {result.exposed !== null && <>估算外露 {(100*result.exposed).toFixed(1)}% · </>}
@@ -90,12 +122,21 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
       <button disabled={frame >= last} onClick={() => select(frame+1)}>下一帧</button>
       <button onClick={() => select(last)}>末个可见帧</button>
       <button data-testid="stage-inspect" onClick={() => void inspect()} disabled={loading || busy || !actual}>调取本地画面</button>
+      {seam?.end && <button data-testid="stage-seam-inspect" onClick={()=>void inspect(true)} disabled={loading || busy || !actual}>
+        并看前镜末帧 {seam.end.frame} 与本帧 {frame}
+      </button>}
     </div>
     {actual && <small>主帧 {frame} · 源时刻 {ticksToSeconds(actual.sourceTick).toFixed(5)} 秒 · {actual.source.takeId}
       {actual.handle && " · 叠化预滚"}{!canObserve && " · 来源混合或失效，仅可查看"}</small>}
     {error && <p role="alert">{error}</p>}
     {image && record && <div className="stack-8">
-      <div style={{position:"relative", maxWidth:"100%", width:snapshot.timeline.width, margin:"auto"}}>
+      <div style={{display:"grid",gridTemplateColumns:previousImage?"repeat(2,minmax(0,1fr))":"1fr",gap:8,alignItems:"start"}}>
+      {previousImage && seam?.end && <div>
+        <img src={previousImage} style={{width:"100%",display:"block"}} alt={"前镜末帧 "+seam.end.frame}
+          onError={()=>{setPreviousImage(undefined);setError("前镜画面失效，请重新取帧。");}}/>
+        <small>前镜 {seam.end.frame} · {seam.end.source.takeId} · 只读{seam.end.combined && " · 混合画面"}</small>
+      </div>}
+      <div style={{position:"relative", maxWidth:"100%", width:snapshot.timeline.width, margin:"auto", minWidth:0}}>
         <img src={image} alt={"当前剪辑主帧 " + frame} style={{display:"block", width:"100%", height:"auto"}}
           onError={() => { setImage(undefined); setError("本地画面读取失败，请重新取帧。"); }}/>
         <svg data-testid="stage-marks" aria-label="实帧压边、书脊与夹点标记"
@@ -121,6 +162,7 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
             </g>;
           })}
         </svg>
+      </div>
       </div>
       <p className="hint">只写看见的事实，不借用计划目标。选择标记后在画面点按。书脊和压边四角按纸页自身上下标，随后点纸角、夹点。可另标本帧保护矩形，仅作核对依据。</p>
       <div className="row wrap">
@@ -149,6 +191,32 @@ export function StageFrameReview({ snapshot, shot, cut, busy, edit }: Props) {
         {reading("纸张全长（相当于几页宽）","length",10)}
         <label className="field">观察笔记（自由描述，不参与部位匹配）<input value={record.note} placeholder="同一压边、抬纸、书页字迹、票号或露字时点" maxLength={500} onChange={e=>setRecord({...record,note:e.target.value})}/></label>
       </div>
+      <details data-testid="stage-seam-details"><summary>扶页手与人物入画</summary>
+        <p className="hint">扶页手与抽纸手分开记。按人物自身左右，画外或看不清请留待核。松手后回探可在“实际阶段”标记，手离画后仍可标纸角和书页四角。</p>
+        <div className="welcome-grid">
+          <label className="field">扶页手<select value={record.supportHand??"unknown"} onChange={e=>
+            setRecord({...record,supportHand:e.target.value as Observation["supportHand"],supporterId:undefined})}>
+            {Object.entries(supportHands).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+          </select></label>
+          {record.supportHand && !["unknown","none"].includes(record.supportHand) && <label className="field">扶页人
+            <select value={record.supporterId??""} onChange={e=>setRecord({...record,supporterId:e.target.value})}>
+              <option value="">身份待核</option>
+              {people.map(p=><option key={p.id} value={p.id}>{p.name} · {p.id}</option>)}
+            </select></label>}
+          <label className="field">人物入画<select value={record.arrival??"unknown"} onChange={e=>
+            setRecord({...record,arrival:e.target.value as Observation["arrival"],entrantId:undefined,entranceCue:undefined})}>
+            {Object.entries(arrivals).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+          </select></label>
+          {(record.arrival==="present" || record.arrival==="enters") && <>
+            <label className="field">入画人物<select value={record.entrantId??""} onChange={e=>setRecord({...record,entrantId:e.target.value,entranceCue:undefined})}>
+              <option value="">身份待核</option>
+              {people.map(p=><option key={p.id} value={p.id}>{p.name} · {p.id}</option>)}
+            </select></label>
+            <label className="field">入画动机依据<input value={record.entranceCue??""} maxLength={500}
+              placeholder="已见的站位、转头、动作或实听声点" onChange={e=>setRecord({...record,entranceCue:e.target.value})}/></label>
+          </>}
+        </div>
+      </details>
       <details><summary>过门与铃声</summary>
         <div className="welcome-grid">
           <label className="field">门轴（由场外看）<select value={record.hinge} onChange={e=>setRecord({...record,hinge:e.target.value as Observation["hinge"]})}>

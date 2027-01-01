@@ -2,6 +2,7 @@ import type { Snapshot } from "../app/contracts";
 import type { DirectorShot } from "../film";
 import { compileTimeline, type RenderPlan } from "../timeline";
 import { artForShot, artKeys, artLabels, layerOf, type ArtKey } from "./art";
+import { seamNotes } from "./seam-review";
 
 type Span = RenderPlan["videoSpans"][number];
 type Pair = { left:Span; right:Span };
@@ -78,6 +79,7 @@ export function artContinuity(snapshot:Snapshot,prev:DirectorShot,current:Direct
       : prev.sceneId===current.sceneId && l.id===r.id
         ? "同机位绑定 "+l.name+"，核对运镜、构图及道具落点。"
         : "切机位或换场 "+l.name+" → "+r.name+"，按空间关系核对视线、光向与轴线。"));
+    for (const note of seamNotes(snapshot,prev,current,left.clipId,right.clipId)) rows.push(prefix+note);
     for (const [side,span,art] of [["前镜",left,a],["本镜",right,b]] as const) {
       const take=snapshot.production.takes.find(t=>t.id===span.takeId && t.shotId===idOf(span) && t.assetId===span.assetId);
       if (!take || take.staleReason) { rows.push(side+" 缺当前有效片源记录。"); continue; }

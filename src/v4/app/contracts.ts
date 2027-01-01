@@ -175,7 +175,8 @@ export type DesktopResponse = (GroupSemanticResult&{url:string}) | (GroupCutResu
   | { kind: "frame"; projectId: string; revision: number; frame: number; url: string; subtitleNotes?:string[] }
   | { kind: "preview"; projectId: string; revision: number; url: string; durationTick: number; subtitleNotes?:string[] }
   | ({ kind: "handoff"; projectId: string; revision: number; episodeId?:string } & HandoffPayload)
-  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport; subtitleNotes?:string[] }
+  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport; subtitleNotes?:string[];
+      trialReview?: import("./letter-output").TrialReview }
   | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
   | {kind:"batchReview";review:BatchReview};
 
@@ -214,7 +215,8 @@ export type WorkerResponse = (GroupSemanticResult&{path:string}) | (GroupCutResu
   | { kind: "frame"; projectId: string; revision: number; frame: number; path: string; subtitleNotes?:string[] }
   | { kind: "preview"; projectId: string; revision: number; path: string; durationTick: number; subtitleNotes?:string[] }
   | ({ kind: "handoff"; projectId: string; revision: number; episodeId?:string } & HandoffPayload)
-  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport; subtitleNotes?:string[] }
+  | { kind: "export"; projectId: string; revision: number; path: string; durationTick: number; sha256: string; qc?: QualityReport; qcError?: string;loudness?:LoudnessReport; subtitleNotes?:string[];
+      trialWindow?: import("./letter-output").TrialWindow }
   | {kind:"subtitleExport";projectId:string;revision:number;path:string;cueCount:number}
   | {kind:"batchReview";review:BatchReview};
 

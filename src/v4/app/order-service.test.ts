@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RuntimeStore, OMNI_MODEL_ID, type PreparedRequest } from "../providers";
+import { RuntimeStore, OMNI_MODEL_ID, type PreparedRequest, executeOpenAiText, prepareOpenAiRequest } from "../providers";
 import { digest } from "../providers/contracts";
 import { canonicalJson } from "../core/json";
 import type { Snapshot } from "./contracts";
@@ -73,6 +73,48 @@ beforeEach(()=>{
 afterEach(()=>{store.close();rmSync(root,{recursive:true,force:true});});
 
 describe("desktop order review and original-ID recovery",()=>{
+  it("reopens a truncated vision order with a local reason, no response text and no new approval",async()=>{
+    const model="gpt-4.1-mini";
+    const vision={...scope,provider:"openai",accountId:"vision",apiVersion:"v1",model,modelVersion:model} as const;
+    store.saveAccount({scope:vision,label:"offline",keyCipher:"unused",fundingTier:"tier3_unverified",
+      grantCeilingMicrosUsd:0,models:[]});
+    const now=Date.now();
+    const cap={scope:vision,task:"vision",visionImages:true,status:"verified",checkedAt:now,
+      expiresAt:now+60_000,sourceUrl:"https://example.invalid/models"} as const;
+    const bytes=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/t2sAAAAASUVORK5CYII=","base64");
+    const req=prepareOpenAiRequest(cap,target,"vision-only",{task:"vision",prompt:"private-prompt",maxOutputTokens:100,
+      schema:{type:"object",additionalProperties:false},images:[{mimeType:"image/png",sha256:digest(bytes),bytes}]},now);
+    const {approval,credit}=store.authorizeRequest(req,"vision",{referenceImageCount:1},{singleRequestOverrideId:req.id,now});
+    transport.mockResolvedValueOnce(Response.json({id:"resp_partial",model,status:"incomplete",
+      incomplete_details:{reason:"max_output_tokens"},output:[{text:"private-output"}]},
+      {headers:{"x-request-id":"req_partial"}}));
+    const run=()=>executeOpenAiText(req,{ledger:store.ledger,transport,approval,timeoutMs:1000,now:()=>now,
+      resolveCredential:()=>"fixture-secret",verifyCreditOnly:()=>credit,currentCapability:()=>cap,currentTarget:()=>target},v=>v);
+    await expect(run()).rejects.toThrow("输出上限");
+    reopen();
+    expect(listProjectOrders(store,owner.projectId,()=>false)).toEqual([]);
+    const list=await executeOrder({...owner,kind:"listOrders"},host());
+    expect(list).toMatchObject({kind:"orderList",orders:[{requestId:req.id,responseId:"req_partial",state:"uncertain",
+      failureCode:"max_output_tokens",note:expect.stringMatching(/输出上限.*费用待核.*不自动重发/),canReview:false,canQuery:false}]});
+    expect(JSON.stringify([list,store.ledger.find(req.id)])).not.toMatch(/private-prompt|private-output|fixture-secret|data:image/);
+    await expect(executeOrder({...owner,kind:"reviewPaidOrder",requestId:req.id,responseId:"req_partial"},host())).rejects.toThrow("核对");
+    await expect(run()).rejects.toThrow("重复");
+    expect(store.ledger.pendingForApproval(vision.billingScope,"openai")).toEqual({held:credit.boundMicrosUsd,pending:1});
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    // A newer, unknown code or a pre-migration ledger is not evidence of a specific failure.
+    store.ledger.database.exec("UPDATE provider_dispatch SET openai_failure_code='private-unknown'");
+    const unknown=listProjectOrders(store,owner.projectId,()=>true)[0]!;
+    expect(unknown.failureCode).toBeUndefined();
+    expect(unknown.note).toContain("待核对");
+    expect(JSON.stringify(unknown)).not.toContain("private-unknown");
+    store.ledger.database.exec("ALTER TABLE provider_dispatch DROP COLUMN openai_failure_code");
+    reopen();
+    expect(store.ledger.find(req.id)?.openai_failure_code).toBeNull();
+    expect(listProjectOrders(store,owner.projectId,()=>true)[0]).toEqual(unknown);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
   it("resumes after restart with GET only, stages once, requires user review, retains cumulative holds",async()=>{
     const first=reserve();
     store.ledger.recordVideo("video1","original1","in_progress");

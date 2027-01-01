@@ -4,6 +4,7 @@ import { digest, type ModelCapability } from "./contracts";
 import type { ExecutionDependencies } from "./gemini";
 import { DispatchLedger } from "./ledger";
 import { executeOpenAiText, prepareOpenAiRequest } from "./openai";
+import { openAiFailureMessages } from "./openai-failure";
 
 const now = 100, expiresAt = 200;
 const scope = {
@@ -76,9 +77,12 @@ describe("OpenAI Responses 的离线审片回执", () => {
     await expect(pending).rejects.toThrow("不能采纳为审片意见");
     await expect(pending).rejects.not.toThrow(/private-fixture-text|fixture-secret/);
     expect(validate).not.toHaveBeenCalled();
-    expect(ledger.find(request.id)).toMatchObject({
+    const record = ledger.find(request.id)!;
+    expect(record).toMatchObject({
       request_id: request.id, state: "uncertain", response_id: "req_original", bound_micros_usd: 5, validated_payload_sha256: null,
     });
+    expect(openAiFailureMessages[record.openai_failure_code!]).toContain(reason);
+    expect(JSON.stringify(record)).not.toMatch(/private-fixture-text|fixture-secret|data:image/);
     await expect(executeOpenAiText(request, deps, validate)).rejects.toThrow("重复");
     expect(transport).toHaveBeenCalledTimes(1);
   });
@@ -88,7 +92,16 @@ describe("OpenAI Responses 的离线审片回执", () => {
     const pending = executeOpenAiText(request, deps, decode);
     await expect(pending).rejects.toThrow("无法读取 OpenAI 响应");
     await expect(pending).rejects.not.toThrow(privateText);
-    expect(ledger.find(request.id)).toMatchObject({ state: "uncertain", response_id: "req_original" });
+    expect(ledger.find(request.id)).toMatchObject({ state: "uncertain", response_id: "req_original", openai_failure_code: "invalid_response_json" });
+  });
+
+  it("传输异常只记通信类别，异常文本不能冒充内容过滤", async () => {
+    const { request, deps, transport } = fixture(Response.json(complete));
+    transport.mockRejectedValueOnce(Error("content_filter " + privateText));
+    await expect(executeOpenAiText(request, deps, decode)).rejects.toThrow("通信失败");
+    const record = ledger.find(request.id);
+    expect(record).toMatchObject({ state: "uncertain", response_id: null, openai_failure_code: "transport" });
+    expect(JSON.stringify(record)).not.toMatch(/content_filter|private-fixture-text|fixture-secret/);
   });
 
   it("区分结构字段错误和本地审片规则错误", async () => {
@@ -96,7 +109,7 @@ describe("OpenAI Responses 的离线审片回执", () => {
     const pending = executeOpenAiText(request, deps, () => { throw Error(privateText); });
     await expect(pending).rejects.toThrow("未通过本地业务校验");
     await expect(pending).rejects.not.toThrow(privateText);
-    expect(ledger.find(request.id)?.state).toBe("uncertain");
+    expect(ledger.find(request.id)).toMatchObject({ state: "uncertain", openai_failure_code: "vision_validation" });
   });
 
   it("结构校验失败不回显字段", async () => {
@@ -105,7 +118,7 @@ describe("OpenAI Responses 的离线审片回执", () => {
     const pending = executeOpenAiText(request, deps, decode);
     await expect(pending).rejects.toThrow("字段不符合所要求的结构");
     await expect(pending).rejects.not.toThrow(privateText);
-    expect(ledger.find(request.id)?.state).toBe("uncertain");
+    expect(ledger.find(request.id)).toMatchObject({ state: "uncertain", openai_failure_code: "schema_mismatch" });
   });
 
   it("保留导演场景冲突的既有业务错误契约", async () => {
@@ -123,7 +136,7 @@ describe("OpenAI Responses 的离线审片回执", () => {
       kind: "candidate", requestId: request.id, responseId: complete.id, candidate: { title: "有效" },
     });
     expect(ledger.find(request.id)).toMatchObject({
-      state: "candidate", response_id: complete.id, validated_payload_sha256: digest(part.text),
+      state: "candidate", response_id: complete.id, validated_payload_sha256: digest(part.text), openai_failure_code: null,
     });
     expect(transport).toHaveBeenCalledTimes(1);
   });

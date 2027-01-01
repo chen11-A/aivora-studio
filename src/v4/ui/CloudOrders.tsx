@@ -48,7 +48,7 @@ export function CloudOrders({projectId,revision,instanceKey,busy,onProject}:Orde
     {list&&!list.orders.length&&<p>当前工程副本暂无可确认归属的云端订单。</p>}
     {list?.orders.map(order=><section key={order.requestId} className="candidate-row" style={{overflowWrap:"anywhere"}}>
       <strong>{order.accountLabel} · {order.model} · {order.task}</strong>
-      <p>{order.note}</p>
+      <p>{order.failureCode && <strong>本次未取得可用的{order.task==="vision"?"审片意见":"导演方案"}。 </strong>}{order.note}</p>
       <small>{order.provider} · {order.billingScope} · {order.paid?"单笔实付授权":"原账户授权"}
         · 本机预占上限 {(order.boundMicrosUsd/1e6).toFixed(6)} 美元</small>
       <p>服务商回执 {order.responseId || "未知"} · 本机请求 {order.requestId}</p>

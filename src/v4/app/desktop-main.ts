@@ -1,4 +1,5 @@
 import { copyDialog, importDialog, replayUnclaimedReceipts } from "./project-dialogs";
+import { exportDialog } from "./export-dialog";
 import { exportSeriesDialog } from "./series-main";
 import { instanceKey } from "../core/instance";
 import { bindRequest, ownsRequest } from "./request-owner";
@@ -328,28 +329,10 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
       case "frame": response = await send({ ...request, outputPath: join(previewRoot, `${randomUUID()}.png`) }); break;
       case "backupProject": case "restoreProject": return copyDialog(win,request,activeDirectory,activeProjectId,activeRevision,requireInstance);
       case "exportSeries": return exportSeriesDialog(win,request,send);
-      case "export": {
-        const trial=request.letterTrial;
-        const selected = await dialog.showSaveDialog(win, { title: trial?"导出保声节拍试剪（不改工程）":"导出成片（不会覆盖已存在文件）", defaultPath: trial?"节拍对照-未采用.mp4":"成片.mp4", filters: [{ name: "MP4 视频", extensions: ["mp4"] }] });
-        if (selected.canceled || !selected.filePath) return { kind: "cancelled" };
-        if (trial && (trial.session!==JSON.stringify([sessionEpoch,requireInstance()]) || request.projectId!==activeProjectId ||
-          request.revision!==activeRevision || request.normalizeAudio)) throw Error("试剪工程或模式已变，需保留原声并重新测量。");
-        response = await send({ kind:"export",letterTrial:trial,revision:request.revision,projectId:request.projectId,normalizeAudio:request.normalizeAudio,outputPath:selected.filePath }); break;
-      }
-      case "subtitleExport": {
-        const selected = await dialog.showSaveDialog(win, { title: "导出当前语言字幕 SRT（不覆盖）", defaultPath: "字幕.srt", filters: [{ name: "字幕", extensions: ["srt"] }] });
-        if (selected.canceled || !selected.filePath) return { kind: "cancelled" };
-        response = await send({ ...request, outputPath: selected.filePath }); break;
-      }
-      case "handoff": {
-        const format = request.format === undefined ? "otio" : request.format;
-        if (!["otio", "kdenlive", "fcpxml", "premiere", "jianying", "all"].includes(format)) throw new Error("未知的可编辑交付格式。");
-        const compatible = format === "kdenlive";
-        const selected = await dialog.showOpenDialog(win, { title: compatible ? "选择 Kdenlive 兼容包的父目录" : "选择可编辑素材包的父目录", properties: ["openDirectory"] });
-        if (selected.canceled || !selected.filePaths[0]) return { kind: "cancelled" };
-        response = await send({ ...request, format, outputPath: join(selected.filePaths[0], `AIVORA-${compatible ? "KDENLIVE" : "OTIO"}-${randomUUID()}`) });
-        break;
-      }
+      case "export": case "subtitleExport": case "handoff":
+        return exportDialog(win,request,send,previewRoot,mediaTools(),()=>
+          request.kind==="export" && request.projectId===activeProjectId && request.revision===activeRevision &&
+          request.letterTrial?.session===JSON.stringify([sessionEpoch,requireInstance()]));
       case "generateLipPicture":
         response=await send({kind:"generateLipPicture",projectId:request.projectId,revision:request.revision,basis:request.basis,outputPath:join(previewRoot,randomUUID())});break;
       case "stageGuide": case "observe": case "portableDelivery": case "continuityReference": case "exportAssetBundle": {

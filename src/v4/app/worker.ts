@@ -341,9 +341,13 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
         : { kind: "cancelled" };
     }
     const renderOpts = request.kind === "preview" ? { ...options, preferHardwareEncode: true } : options;
+    let trialWindow: import("./letter-output").TrialWindow | undefined;
     if (request.kind === "export" && request.letterTrial) {
       if (request.normalizeAudio || request.episodeId) throw Error("节拍试剪仅支持当前集原声。");
       renderOpts.letterTrial = await verifyTrial(snapshot,request.letterTrial,resolve,tools);
+      const span = plan.videoSpans.find(item => item.clipId === renderOpts.letterTrial?.clipId);
+      if (!span || span.outputFrames !== renderOpts.letterTrial.outputFrames) throw Error("试剪渲染区间已变化。");
+      trialWindow = { mapping: renderOpts.letterTrial, first: span.outputStartFrame, rate: plan.frameRate, total: plan.totalFrames };
       if (controller.signal.aborted) throw Error("试剪已取消。");
     }
     const output = await exportMp4(plan, resolve, request.outputPath, tools, controller.signal, renderOpts);
@@ -361,6 +365,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
     return {
       kind: "export", projectId: snapshot.project.id, revision: snapshot.revision, path: output.path,
       durationTick: output.probe.durationTick, sha256: output.sha256, qc, qcError, loudness: output.loudness, subtitleNotes,
+      ...(trialWindow ? {trialWindow} : {}),
     };
   } catch (error) {
     throw wrapWriteError(error);
