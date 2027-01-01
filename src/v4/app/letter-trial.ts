@@ -5,6 +5,8 @@ import { ticksPerFrame, TICKS_PER_SECOND, type VideoRenderSpan } from "../timeli
 export interface TrialTiming {
   /** Absolute frame on the original video. A visual mark is not a physical contact measurement. */
   touchFrame?: number;
+  /** Optional absolute source frame for a visual cut-in before contact. Audio stays at the original cut. */
+  entryFrame?: number;
   waitForStable?: boolean;
 }
 
@@ -31,13 +33,20 @@ export function trialPlan(r: LetterResponse, rate: {num:number;den:number},
   if (hasTouch && (!Number.isSafeInteger(choice.touchFrame) || r.rehearsal.touchSec===undefined))
     throw Error("请核实触纸原片帧号与排练时点。");
   const touch=hasTouch ? {source:choice.touchFrame!-r.first,output:frame(r.rehearsal.touchSec!)} : undefined;
+  let leadInOffset=0;
+  if (choice.entryFrame!==undefined) {
+    if (!touch || !Number.isSafeInteger(choice.entryFrame) ||
+        choice.entryFrame<r.first || choice.entryFrame>=choice.touchFrame!)
+      throw Error("试剪入点必须在当前源窗内、首次触纸之前。请先标记触纸帧。");
+    leadInOffset=choice.entryFrame-r.first;
+  }
   const mapping: NonNullable<MediaRenderOptions["letterTrial"]> = {
     clipId:r.clipId, first:r.first, last:r.last, sourceStart:m.start, sourceStable:stable,
-    ...(touch?{touch}:{}),
+    ...(touch?{touch}:{}),...(leadInOffset?{leadInOffset}:{}),
     outputStart:frame(r.rehearsal.startSec), outputStable:frame(r.rehearsal.stopSec),
     outputFrames:span.outputFrames,
   };
-  const input = [0,...(touch?[touch.source]:[]),m.start,stable,r.last-r.first];
+  const input = [leadInOffset,...(touch?[touch.source]:[]),m.start,stable,r.last-r.first];
   const output = [0,...(touch?[touch.output]:[]),mapping.outputStart,mapping.outputStable,span.outputFrames-1];
   const speeds = input.slice(1).map((value,i) => {
     const source = value-input[i]!, dest = output[i+1]!-output[i]!;

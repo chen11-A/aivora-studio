@@ -70,10 +70,13 @@ export function letterTrialSpan(plan: MediaRenderPlan, trial: LetterTrial): Medi
         trial.outputStable, trial.outputFrames].every(x => Number.isSafeInteger(x) && x >= 0)) {
     throw new Error("纸边节拍对照需要有效片段和非负整数帧号");
   }
+  const { leadInOffset = 0 } = trial;
+  if (!Number.isSafeInteger(leadInOffset) || leadInOffset < 0) throw Error("起画偏移必须是非负整数源帧");
+  if (leadInOffset && !trial.touch) throw Error("调整起画帧前请先标出触纸帧");
   if (trial.touch !== undefined) {
     const touch = trial.touch;
     if (!touch || !Number.isSafeInteger(touch.source) || !Number.isSafeInteger(touch.output) ||
-        touch.source<=0 || touch.source>=trial.sourceStart || touch.output<=0 || touch.output>=trial.outputStart)
+        touch.source<=leadInOffset || touch.source>=trial.sourceStart || touch.output<=0 || touch.output>=trial.outputStart)
       throw Error("触纸帧必须位于起始画面与纸边首动之间");
   }
   const matches = plan.videoSpans.filter(s => s.clipId === trial.clipId);
@@ -111,9 +114,12 @@ function letterTrialPts(trial: LetterTrial, sourceTicks: number, outputTicks: nu
     }
     return `${start * outputTicks}+ceil((N-${from})*${outputDuration}/${steps})`;
   };
-  const { sourceStart: a, sourceStable: b, outputStart: x, outputStable: y, outputFrames } = trial;
-  const last = trial.last - trial.first;
-  const contact = trial.touch;
+  // FFmpeg's N starts at zero after trim. Rebase only the filter's source
+  // coordinates so every interval from contact onward keeps its original clock.
+  const { leadInOffset = 0, outputStart: x, outputStable: y, outputFrames } = trial;
+  const a = trial.sourceStart - leadInOffset, b = trial.sourceStable - leadInOffset;
+  const last = trial.last - trial.first - leadInOffset;
+  const contact = trial.touch && { source: trial.touch.source - leadInOffset, output: trial.touch.output };
   const head = contact
     ? `if(lte(N,${contact.source}),${line(0,contact.source,0,contact.output)},${line(contact.source,a,contact.output,x)})`
     : line(0, a, 0, x);
@@ -129,7 +135,7 @@ export function videoFilter(
   const { first, last, sourceTicks, remainder, clock } = videoSampling(v, span, plan);
   const fps = `${plan.frameRate.num}/${plan.frameRate.den}`;
   const retime = span.retime;
-  const trim = `[${input}:${v.streamIndex}]trim=start_frame=${first}:end_frame=${last + 1}`;
+  const trim = `[${input}:${v.streamIndex}]trim=start_frame=${first + (trial?.leadInOffset ?? 0)}:end_frame=${last + 1}`;
   if (trial) {
     if (trial.first !== first || trial.last !== last) throw new Error("纸边节拍的源帧范围已变化，请重新测量");
     const pts = letterTrialPts(trial, sourceTicks, frameTicks(plan.frameRate));

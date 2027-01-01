@@ -38,6 +38,26 @@ describe("纸边节拍对照导出", () => {
     for(const touch of [{source:0,output:1},{source:72,output:11},{source:5,output:99},{source:12.1,output:11},
       {source:10,output:0},{source:55,output:6}])expect(()=>graph({touch})).toThrow();
   });
+  it("起画偏移仅限触纸之前，按剩余接近段核速，仍绑定原源窗", () => {
+    const touch = { source: 12, output: 11 };
+    expect(graph({ leadInOffset: 0 })).toBe(graph({}));
+    expect(graph({ touch, leadInOffset: 0 })).toBe(graph({ touch }));
+    expect(() => graph({ leadInOffset: 1 })).toThrow(/触纸/);
+    for (const leadInOffset of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])
+      expect(() => graph({ touch, leadInOffset })).toThrow(/整数/);
+    for (const leadInOffset of [12, 13])
+      expect(() => graph({ touch, leadInOffset })).toThrow(/触纸/);
+    // Five remaining source frames in eleven output frames are within range, four are too slow.
+    expect(graph({ touch, leadInOffset: 7 })).toContain("trim=start_frame=7:end_frame=120");
+    expect(() => graph({ touch, leadInOffset: 8 })).toThrow(/速度/);
+    expect(() => graph({ touch: { source: 20, output: 11 }, leadInOffset: 2 })).toThrow(/速度/);
+    const moved = { ...plan, videoSpans: plan.videoSpans.map(s => s.clipId === "letter"
+      ? { ...s, sourceInTick: 120000, sourceOutTick: 1320000 } : s) };
+    const patch = { first: 12, last: 131, touch, leadInOffset: 5 };
+    expect(graph(patch, moved)).toContain("trim=start_frame=17:end_frame=132");
+    expect(() => graph({ ...patch, first: 17 }, moved)).toThrow(/源帧范围/);
+    expect(() => graph({ ...patch, last: 130 }, moved)).toThrow(/源帧范围/);
+  });
   it("拒绝过期源窗、时长、非整数和倒序或重叠的锚点", () => {
     expect(() => graph({ first: 1, last: 120 })).toThrow(/源帧范围/);
     expect(() => graph({ last: 118 })).toThrow(/源帧范围/);
@@ -113,6 +133,17 @@ describe("纸边节拍对照导出", () => {
       const afterMark=frameIds(marked).slice(15,165);
       expect([0,10,11,98,99,120,149].map(i=>afterMark[i])).toEqual([0,10,12,70,71,102,119]);
       expect(pcm(marked).equals(control)).toBe(true);
+      const shifted = join(root, "later-opening.mp4");
+      const comparison = await exportMp4(plan, () => input, shifted, tools, undefined, {
+        letterTrial: { ...trial, touch: { source: 12, output: 11 }, sourceStable: 102, leadInOffset: 5 },
+      });
+      expect(comparison.probe.durationTick).toBe(plan.totalTicks);
+      const decoded = frameIds(shifted);
+      expect(decoded.slice(0, 15)).toEqual(before.slice(0, 15));
+      expect(decoded.slice(15, 26)).toEqual(Array.from({ length: 11 }, (_, i) => 5 + Math.floor(i * 7 / 11)));
+      expect(decoded.slice(26, 165)).toEqual(afterMark.slice(11));
+      expect(decoded.slice(165)).toEqual(before.slice(165));
+      expect(pcm(shifted).equals(control)).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

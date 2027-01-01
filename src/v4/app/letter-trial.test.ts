@@ -34,3 +34,19 @@ it("uses an original frame for contact, preserves the measured range and disting
   for(const touchFrame of [0,24,95,99,30.3,NaN])expect(()=>trialPlan(report,rate,span,{touchFrame})).toThrow();
   expect(()=>trialPlan(source,rate,span,{touchFrame:36})).toThrow();
 });
+
+it("allows an explicit earlier approach cut only inside the original window and before contact",()=>{
+  const report={...source,rehearsal:{...source.rehearsal!,touchSec:1.35}};
+  const base={touchFrame:36,waitForStable:true};
+  const original=trialPlan(report,rate,span,base);
+  const alt=trialPlan(report,rate,span,{...base,entryFrame:31});
+  expect(alt.mapping).toEqual({...original.mapping,leadInOffset:7});
+  expect(alt.basis).not.toBe(original.basis);
+  expect(alt.speeds[0]).toBeCloseTo((5/24)/(11/30));
+  expect(alt.speeds.slice(1)).toEqual(original.speeds.slice(1));
+  expect(trialPlan(report,rate,span,{...base,entryFrame:24})).toEqual(original);
+  for(const entryFrame of [23,36,37,30.5,NaN,Infinity])
+    expect(()=>trialPlan(report,rate,span,{...base,entryFrame})).toThrow("试剪入点");
+  expect(()=>trialPlan(report,rate,span,{entryFrame:30})).toThrow("试剪入点");
+  expect(()=>trialPlan(report,rate,span,{...base,entryFrame:32})).toThrow("0.5");
+});

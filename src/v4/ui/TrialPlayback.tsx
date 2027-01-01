@@ -44,6 +44,7 @@ function Viewer({review,disabled}:{review:Ready;disabled:boolean}) {
     (measured>planned?"晚":"早")+Math.abs(measured-planned)+" 帧";
   return <>
     <strong>成片复测 · 仅按可见纸边判读</strong>
+    {mapping.leadInOffset?<p>本次仅画面从原片第 {mapping.first+mapping.leadInOffset} 帧进入，声音仍从原剪点开始。</p>:null}
     {motion.status==="measured"?<>
       <p>镜内起抽第 {motion.start} 帧（{delta(motion.start,outputStart)}），停稳第 {motion.stable} 帧（{delta(motion.stable,outputStable)}），末段保持 {motion.holdFrames} 帧。</p>
       <small>不同阈值下，起抽第 {motion.startRange.join("–")} 帧，停稳第 {motion.stableRange.join("–")} 帧。叠图、字幕或阴影可能影响读数。</small>

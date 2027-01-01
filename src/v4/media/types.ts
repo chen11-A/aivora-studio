@@ -60,6 +60,8 @@ export interface LetterTrial {
   clipId: string;
   first: number;
   last: number;
+  /** Start the approach this many source frames after first. All anchors retain their original basis. */
+  leadInOffset?: number;
   touch?: { source: number; output: number };
   sourceStart: number;
   sourceStable: number;
