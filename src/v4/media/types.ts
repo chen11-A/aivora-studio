@@ -71,6 +71,7 @@ export interface LetterTrial {
 }
 export interface MediaRenderOptions {
   letterTrial?: LetterTrial;
+  shadowOverlaySha?: string;
   dialogueWindows?: readonly import("./dialogue-coverage").DialogueWindow[];
   overlay?: OverlayPlan;
   subtitles?: SubtitleRenderOptions;

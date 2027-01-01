@@ -4,22 +4,31 @@ import {createRoot} from "react-dom/client";
 import {expect,it,vi} from "vitest";
 import type {DesktopRequest,DesktopResponse,Snapshot} from "../app/contracts";
 import {LetterMotion} from "./LetterMotion";
+import {compileTimeline} from "../timeline";
+import {overlayTimelineBasis} from "../overlay/domain";
 
-it("keeps the selected take, requires touch and separate candidate/main-motion approvals, clears stale marks",async()=>{
+it.each(["none","page","partial","stale","adjacent"])("trial retains selection, checks touch and motion, binds shadows only to valid overlays (%s)",async(mode)=>{
   const host=document.createElement("div");
   document.body.append(host);
   const root=createRoot(host);
   const span={id:"clip",takeId:"current",shotId:"s",assetId:"a",sourceInTick:0,sourceOutTick:1200000,timelineStartTick:0};
   const prior={id:"current",assetId:"a",shotId:"s",proposalId:"p",scriptRevision:"r",outlineId:"o",
     sourceInTick:0,sourceOutTick:1200000,referenceCandidateIds:[]};
-  const snapshot={project:{id:"project"},revision:8,assets:["a","b","c"].map(id=>({
+  const initial={project:{id:"project"},revision:8,assets:["a","b","c"].map(id=>({
     id,name:id,sha256:id.repeat(64),durationTick:1200000,kind:"video"})),
     timeline:{version:1,width:640,height:360,frameRate:{num:30,den:1},audioMode:"native",
-      tracks:[{id:"video",kind:"video",clips:[span]}]},
+      tracks:[{id:"video",kind:"video",clips:[span,{...span,id:"after",assetId:"c",takeId:"later",shotId:"next",timelineStartTick:1200000}]}]},
     film:{scriptRevision:"r",outline:{id:"o",scriptRevision:"r"},adoptedProposalId:"p",adoptions:[],candidates:[],
       proposals:[{id:"p",outlineId:"o",scriptRevision:"r",shots:[{id:"s",referenceEntityIds:[]}]}]},
     production:{takeSelections:[{shotId:"s",takeId:"current"}],takes:[prior,{...prior,id:"duplicate"},
       {...prior,id:"expired",assetId:"c",proposalId:"old"},{...prior,id:"candidate",assetId:"b"}]}} as unknown as Snapshot;
+  const sha256="d".repeat(64);
+  const layer={episodeId:"episode",timelineBasis:mode==="stale"?"old":overlayTimelineBasis(compileTimeline(initial.timeline)),
+    document:{version:1,clips:[{id:"lettering",assetId:"ink",sha256,kind:"still",sourceInTick:0,sourceOutTick:0,
+      timelineStartTick:mode==="adjacent"?1200000:800000,timelineEndTick:1600000,width:mode==="partial"?0.5:1,height:1,
+      keyframes:[{frameOffset:0,x:0,y:0,opacity:1}]}]}};
+  const snapshot={...initial,assets:[...initial.assets,{id:"ink",name:"page",kind:"image",sha256}],
+    production:{...initial.production,activeEpisodeId:"episode",episodeOverlays:mode==="none"?[]:[layer]}} as unknown as Snapshot;
   const request=vi.fn(async(q:DesktopRequest):Promise<DesktopResponse>=>{
     if(q.kind==="export")return {kind:"cancelled"};
     if(q.kind!=="letterMotion")throw Error("unexpected request");
@@ -56,14 +65,31 @@ it("keeps the selected take, requires touch and separate candidate/main-motion a
       field.dispatchEvent(new Event("input",{bubbles:true}));
     });
     expect(button("另存节拍")!.disabled).toBe(true);
+    const shadow=host.querySelectorAll("label");
+    expect(Array.from(shadow).some(l=>l.textContent?.includes("让纸面校字层跟随原片手影"))).toBe(mode==="page");
     await React.act(async()=>check("保留当前静态叠图").click());
     await React.act(async()=>button("另存节拍")!.click());
     expect(request.mock.calls[1]![0]).toMatchObject({kind:"export",letterTrial:{useMainPull:true,
       touchFrame:10,waitForStable:true,candidateTakeId:"candidate",confirmCandidate:true}});
+    const first=request.mock.calls[1]![0];
+    if(first.kind!=="export"||!first.letterTrial)throw Error("missing trial");
+    expect(first.letterTrial).not.toHaveProperty("shadowOverlaySha");
+    if(mode==="page"){
+      expect(host.textContent).toContain("主帧 [100, 200)");
+      expect(check("让纸面校字层").checked).toBe(false);
+      await React.act(async()=>check("保留当前静态叠图").click());
+      expect(button("另存节拍")!.disabled).toBe(false);
+      await React.act(async()=>check("让纸面校字层").click());
+      expect(button("另存节拍")!.disabled).toBe(true);
+      expect(host.textContent).not.toContain("已取消，原片不变");
+      await React.act(async()=>check("保留当前静态叠图").click());
+      await React.act(async()=>button("另存节拍")!.click());
+      expect(request.mock.calls[2]![0]).toMatchObject({kind:"export",letterTrial:{...first.letterTrial,shadowOverlaySha:sha256}});
+    }
     await select("");
     expect(button("另存节拍")).toBeUndefined();
     expect(host.textContent).not.toContain("真实首动仍未知");
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(mode==="page"?3:2);
   }finally{
     await React.act(async()=>root.unmount());
     host.remove();

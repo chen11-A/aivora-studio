@@ -5,6 +5,7 @@ import type {LetterResponse} from "../app/letter-motion";
 import {assertWindowSourceAllowed,compileTimeline,ticksToSeconds} from "../timeline";
 import {currentAssetCandidates,currentDirectorProposal} from "../film";
 import {trialPlan} from "../app/letter-trial";
+import {shadowLayer} from "../app/letter-trial";
 
 type Props={snapshot:Snapshot;clipId:string;disabled:boolean};
 const sec=(n:number)=>n.toFixed(3)+" 秒";
@@ -116,6 +117,7 @@ function Trial({snapshot,data,disabled,running,run}:{snapshot:Snapshot;data:Lett
   const [status,setStatus]=useState("");
   const [saved,setSaved]=useState<Extract<DesktopResponse,{kind:"export"}>>();
   const [approved,approve]=useState(false);
+  const [shadowSha,setShadowSha]=useState("");
   const [touch,mark]=useState("");
   const [entry,changeEntry]=useState("");
   const [waitForStable,wait]=useState(true);
@@ -150,7 +152,10 @@ function Trial({snapshot,data,disabled,running,run}:{snapshot:Snapshot;data:Lett
   try { settings=trialPlan(data,plan.frameRate,source,timing); }
   catch(e){ return <div className="stack-8">{fields}<p role="alert">{e instanceof Error?e.message:"请复核动作窗。"}</p></div>; }
   const {mapping,speeds,basis}=settings;
+  const layer=data.candidateTakeId?shadowLayer(snapshot,span.outputStartFrame,span.outputStartFrame+span.outputFrames):undefined;
+  const followShadow=!!layer&&shadowSha===layer.sha256;
   const trial={session:data.session,clipId:data.clipId,basis,...timing,
+    ...(followShadow?{shadowOverlaySha:shadowSha}:{}),
     ...(data.candidateTakeId?{candidateTakeId:data.candidateTakeId,confirmCandidate:true}:{})};
   async function exportTrial() {
     if(disabled||running||!approved)return;
@@ -173,9 +178,17 @@ function Trial({snapshot,data,disabled,running,run}:{snapshot:Snapshot;data:Lett
     <p>镜内从零计。{main?"持续主运动起点":"首动"}和停稳从所选源窗第 {mapping.sourceStart}、{mapping.sourceStable} 帧映射到成片本镜第 {mapping.outputStart}、{mapping.outputStable} 帧。
       {mapping.touch?"接近、贴纸、平抽、停留":"准备、平抽、停留"}依次为 {speeds.map(v=>v.toFixed(2)+"×").join(" / ")}。</p>
     {mapping.leadInOffset?<p>仅本次试剪从原片第 {data.first+mapping.leadInOffset} 帧入画，略去开头 {mapping.leadInOffset} 帧。触纸后的取样沿用同一节拍方案，请核对换机位时指尖是否退回或提前触纸。</p>:<p>保留原始首帧。</p>}
-    <p>只在本次导出按原帧取样，可能跳帧或重复帧。保持末帧、镜长、邻镜、原声和固定叠图。请复看手指接触、纸声和字幕。不会覆盖工程、切换采用版或付费。</p>
+    <p>只在本次导出按原帧取样，可能跳帧或重复帧。保留末帧、镜长、原声和邻镜剪点。请复看手指接触、纸声和字幕。不会覆盖工程、切换采用版或付费。</p>
+    {layer&&<div className="stack-8">
+      <label><input type="checkbox" checked={followShadow} disabled={disabled||running}
+        onChange={e=>{setShadowSha(e.target.checked?layer.sha256:"");approve(false);setStatus("");setSaved(undefined);}}/>
+        让纸面校字层跟随原片手影</label>
+      <small>静图 SHA256 {layer.sha256.slice(0,12)} · 主帧 [{layer.startFrame}, {layer.endFrame})，从 0 计，终点不含。
+        请先核对这是纸面校字层。启用后会影响这张叠图覆盖的相邻镜暗部，请复看手影、字迹和两侧接缝。原声不变。</small>
+    </div>}
     <label><input type="checkbox" checked={approved} disabled={disabled||running} onChange={e=>approve(e.target.checked)}/>
-      {data.candidateTakeId?"保留当前静态叠图、原声和剪点，仅将候选用于本次试剪":"仅试调本镜画面速度，保持原声"}</label>
+      {data.candidateTakeId?"保留当前静态叠图、原声和剪点，仅将候选用于本次试剪":"仅试调本镜画面速度，保持原声"}
+      {followShadow&&"。已核对校字层与手影作用范围"}</label>
     <button type="button" disabled={!approved||disabled||running} onClick={()=>void exportTrial()}>
       {running?"正在导出试剪…":"另存节拍试剪 MP4"}</button>
     {status&&<p role="status" style={{overflowWrap:"anywhere"}}>{status}</p>}

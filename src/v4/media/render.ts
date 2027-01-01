@@ -6,6 +6,7 @@ import {
   publishNew, runMedia, sampleCeil,
 } from "./process";
 import { probeMedia } from "./probe";
+import { pageShadowGraph } from "./page-shadow";
 import { WAVE_INPUT_OPTIONS } from "./wave-input";
 import {firstNativeSample,originalSpan} from "../timeline";
 import {checkDialogueCoverage} from "./dialogue-coverage";
@@ -190,6 +191,10 @@ export async function exportMp4(
   options = structuredClone(options);
   validatePlan(plan);
   const trialSpan = options.letterTrial === undefined ? undefined : letterTrialSpan(plan, options.letterTrial);
+  const shadow=options.shadowOverlaySha!==undefined;
+  if(shadow&&(!trialSpan?.lockedSource||options.overlay?.clips.length!==1||
+      options.overlay.clips[0]?.sha256!==options.shadowOverlaySha))
+    throw Error("手影跟随仅可用于已核对校字层的候选试剪。");
   if (options.loudness) validateLoudnessTarget(options.loudness);
   const load = await sourceLoader(resolveMedia, tools, signal);
   if(options.dialogueWindows)await checkDialogueCoverage(plan,options.dialogueWindows,load);
@@ -212,14 +217,15 @@ export async function exportMp4(
     const concatenated = `${picture.labels.join("")}concat=n=${picture.labels.length}:v=1:a=0,settb=1/${MEDIA_TICKS_PER_SECOND},setpts=N*${frameTicks(plan.frameRate)}`;
     let overlay: PreparedOverlay | undefined;
     if (options.overlay) {
-      filters.push(concatenated + "[base_picture]");
+      filters.push(concatenated + (shadow?",format=yuv420p,split[base_picture][shade_reference]":"[base_picture]"));
       overlay = await prepareOverlayGraph(plan, options.overlay, "base_picture", nextInput, staging, resolveMedia, tools, signal);
       args.push(...overlay.args);
       filters.push(...overlay.filters);
       // All declared V2 clips are distinct input occurrences, even if they
       // share a copied source. Audio input indexes follow those picture inputs.
       nextInput += options.overlay.clips.length;
-      filters.push(`[${overlay.outputLabel}]${subtitle?.filter ?? "null"}[video]`);
+      const label=shadow?pageShadowGraph(filters,overlay.outputLabel):overlay.outputLabel;
+      filters.push(`[${label}]${subtitle?.filter ?? "null"}[video]`);
     } else {
       filters.push(concatenated + (subtitle ? `,${subtitle.filter}[video]` : "[video]"));
     }

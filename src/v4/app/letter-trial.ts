@@ -1,4 +1,6 @@
 import type { LetterResponse } from "./letter-motion";
+import {compileCurrentOverlay} from "../core/overlay-state";
+import type {Snapshot} from "./contracts";
 import type { MediaRenderOptions } from "../media";
 import { ticksPerFrame, TICKS_PER_SECOND, type VideoRenderSpan } from "../timeline";
 
@@ -12,11 +14,28 @@ export interface TrialTiming {
 }
 
 export interface TrialRequest extends TrialTiming {
+  shadowOverlaySha?: string;
   candidateTakeId?: string;
   confirmCandidate?: boolean;
   session: string;
   clipId: string;
   basis: string;
+}
+
+export function shadowLayer(snapshot:Snapshot,first:number,end:number){
+  const {activeEpisodeId,episodeOverlays}=snapshot.production;
+  if(!activeEpisodeId||episodeOverlays?.filter(e=>e.episodeId===activeEpisodeId).length!==1)return;
+  try{
+    const layer=compileCurrentOverlay(snapshot);
+    if(!layer||layer.document.clips.length!==1||layer.clips.length!==1)return;
+    const clip=layer.document.clips[0]!, rendered=layer.clips[0]!, key=clip.keyframes[0];
+    if(clip.kind!=="still"||clip.width!==1||clip.height!==1||clip.keyframes.length!==1||
+       !key||key.x!==0||key.y!==0||key.opacity!==1||rendered.startFrame>=end||rendered.endFrame<=first)return;
+    return rendered;
+  }catch{
+    // The ordinary export path reports stale overlays. Never offer to modify one.
+    return;
+  }
 }
 
 // All coordinates are relative to the measured window. The first displayable

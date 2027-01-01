@@ -353,6 +353,7 @@ async function render(request: Extract<WorkerRequest, { kind: "frame" | "preview
       if (request.normalizeAudio || request.episodeId) throw Error("节拍试剪仅支持当前集原声。");
       const checked=await verifyTrial(snapshot,request.letterTrial,resolve,tools);
       renderOpts.letterTrial = checked.mapping;
+      if(request.letterTrial.shadowOverlaySha)renderOpts.shadowOverlaySha=request.letterTrial.shadowOverlaySha;
       const span = plan.videoSpans.find(item => item.clipId === renderOpts.letterTrial?.clipId);
       if (!span || span.outputFrames !== renderOpts.letterTrial.outputFrames) throw Error("试剪渲染区间已变化。");
       if(request.letterTrial.candidateTakeId){

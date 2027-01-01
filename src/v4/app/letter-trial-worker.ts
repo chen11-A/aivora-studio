@@ -2,7 +2,7 @@ import type { Snapshot } from "./contracts";
 import { compileCurrentOverlay } from "../core";
 import type { MediaTools, ResolveMedia } from "../media";
 import { analyzeLetter, selectedLetterSource } from "./letter-motion";
-import { trialPlan, type TrialRequest } from "./letter-trial";
+import { shadowLayer, trialPlan, type TrialRequest } from "./letter-trial";
 import { compileOverlay,type OverlayPlan } from "../overlay/domain";
 import type { RenderPlan,VideoRenderSpan } from "../timeline";
 
@@ -36,6 +36,10 @@ export async function verifyTrial(snapshot: Snapshot, request: TrialRequest, res
   if (shot.lines.length) throw Error("本镜含对白，请先核实口型，本次不调整动作速度。");
   const overlay=compileCurrentOverlay(snapshot);
   const end=span.outputStartFrame+span.outputFrames;
+  if(request.shadowOverlaySha!==undefined && (!request.candidateTakeId||
+      typeof request.shadowOverlaySha!=="string"||!/^[a-f0-9]{64}$/.test(request.shadowOverlaySha)||
+      shadowLayer(snapshot,span.outputStartFrame,end)?.sha256!==request.shadowOverlaySha))
+    throw Error("校字层与本次候选试剪不符，请重新核对。");
   if (overlay?.clips.some(c=>c.startFrame<end && c.endFrame>span.outputStartFrame &&
       (c.kind!=="still" || c.keyframes.length!==1)))
     throw Error("画面上有动态叠加层，无法单独调整底片动作。");
