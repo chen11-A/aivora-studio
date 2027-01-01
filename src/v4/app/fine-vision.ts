@@ -54,7 +54,7 @@ export function quoteFine(ctx:CloudGatewayContext,input:Input){
     "按发送顺序，s0 前镜不改，s1 后镜等长试剪。录音不上传。speechStart/End 是本机频段能量估计，非转录。所有区间按各自原生 fps，零基整数，左闭右开，end 不超过 frames。稀疏图片之间的时点只能估算。",
     "判断叙事先后，若后镜对白在看到礼物前已开始，优先试先看见并展示再说话。可在动作前后插入 s0 中另一人无对白反应近景，同时避开已送出的物件。保留 s1 原声，随对白整体移位，嘴型对齐。禁止倒放、加速或编造镜头。",
     "strategy 选 reorder（素材足以试排，局部穿帮仍列出），keep（已合适），missing（必要动作或对白缺失，连试排也不可行）。",
-    "reactionStart/End 给 s0 尽可能宽、已交接后能裁出听者独立反应的无对白范围。actionStart/End 给 s1 展现关键动作的连续区间，尽量从道具初露到展示完成。dialogueStart/End 给 s1 对白区间。动作与对白若需复用，以不同景别最多重叠 0.25 秒。无证据项填0。",
+    "reactionStart/End 给 s0 尽可能宽、已交接后能裁出听者独立反应的无对白范围。actionStart/End 给 s1 展现关键动作的连续区间，尽量从道具初露到展示完成。dialogueStart/End 给 s1 对白区间。动作与对白若需复用，以不同景别最多重叠 0.25 秒。描述图中出现的结果时，动作窗须包含展示结果的图帧，不能以刚开始露出的帧为结束。不要把已估计的对白区间再次填为动作窗。静帧不能证明说话、同步或动作完成。无证据项填0。",
     "归一化画幅坐标 0 到 1，左上为原点。reactionX 为前镜反应脸横坐标，actionX 为后镜关键动作中心横坐标，faceX 为后镜说话脸横坐标，objectY 为后镜动作开始时道具的纵坐标。",
     brief,canonicalJson({tracks,frames:images.map(({id,source,frame})=>({id,source,frame}))}),
   ].join("\n");

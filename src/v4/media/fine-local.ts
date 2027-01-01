@@ -54,7 +54,7 @@ export function estimateMotion(data:Uint8Array,tracks:Tracks,side:"left"|"right"
     "后镜下方运动累计 90% 在原片帧 "+end+"，运动中心约 "+Math.round(x*100)+"% × "+Math.round(y*100)+"%。",
     "按导演计划的画"+(side==="right"?"右":"左")+"说话人取近景，另一侧取反应。需看片确认位置。",
   ];
-  return {choice,notes};
+  return {choice,notes,points};
 }
 export async function localChoice(tools:MediaTools,path:string,tracks:Tracks,camera:string){
   if(tracks[1]!.frames>720)throw Error("本机对照每镜最多 720 帧。");

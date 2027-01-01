@@ -67,7 +67,9 @@ function framing(prev: Track, cur: Track, c: FineChoice) {
   return { first, second, face, action };
 }
 
-function solveWindows(prev: Track, cur: Track, c: FineChoice, notes: string[]): Windows {
+export class ActionVoiceConflict extends Error {}
+
+function solveWindows(prev: Track, cur: Track, c: FineChoice, notes: string[], reduceReplay: boolean): Windows {
   const { frames, fps } = cur;
   const voiceIn = cur.speechStart ?? c.dialogueStart;
   const voiceOut = cur.speechEnd ?? c.dialogueEnd;
@@ -85,7 +87,7 @@ function solveWindows(prev: Track, cur: Track, c: FineChoice, notes: string[]): 
   if (c.actionEnd - c.actionStart < minAction) throw Error("动作依据不足三分之一秒，无法交代连续动作。");
   if (voiceOut >= frames) throw Error("对白直至原片结束，无法绕开对白移动原声剪点。");
   if (c.actionEnd - Math.max(c.actionStart, voiceOut - maxOverlap) < minAction)
-    throw Error("原片的可用动作与对白重合过多，无法先交代动作再接对白近景。");
+    throw new ActionVoiceConflict("原片的可用动作与对白重合过多，无法先交代动作再接对白近景。");
 
   // R + A + (speechOut - speechIn) = total. The whole original sound is
   // rotated at speechOut; the frame under every dialogue sample stays synced.
@@ -93,7 +95,7 @@ function solveWindows(prev: Track, cur: Track, c: FineChoice, notes: string[]): 
   // listener and two different reaction framings when there is enough room.
   const tail = Math.max(1, Math.round(fps * 0.05));
   const preferredIn = clamp(c.dialogueStart, voiceIn, voiceIn + Math.round(fps * 0.08));
-  const preferredOut = clamp(c.dialogueEnd, voiceOut + tail, voiceOut + 2 * tail);
+  const preferredOut = reduceReplay ? voiceOut : clamp(c.dialogueEnd, voiceOut + tail, voiceOut + 2 * tail);
   const minReaction = Math.max(1, Math.ceil(common / 4));
   let best: Windows | undefined;
   let bestCost = Infinity;
@@ -140,7 +142,7 @@ function solveWindows(prev: Track, cur: Track, c: FineChoice, notes: string[]): 
 
 /** Only for complete original sources ordered [previous, current]. A registered
  * sub-window must be checked separately by the host, never inferred here. */
-export function solveFine(input: { tracks: readonly Track[]; choice: FineChoice }): { plan: DirectorCutPlan; notes: string[] } {
+export function solveFine(input: { tracks: readonly Track[]; choice: FineChoice; reduceReplay?: boolean }): { plan: DirectorCutPlan; notes: string[] } {
   const { tracks, choice: c } = input;
   const [prev, cur] = tracks;
   if (tracks.length !== 2 || !prev || !cur) throw Error("请按前镜、本镜顺序提供两条原片。");
@@ -163,7 +165,7 @@ export function solveFine(input: { tracks: readonly Track[]; choice: FineChoice 
   if (prev.width * cur.height !== prev.height * cur.width)
     throw Error("两镜画幅不一致，需先确认反应近景的取景范围。");
   const notes: string[] = [];
-  const w = solveWindows(prev, cur, c, notes);
+  const w = solveWindows(prev, cur, c, notes, input.reduceReplay === true);
   const box = framing(prev, cur, c);
   if (box.face.height >= c.objectY * cur.height) notes.push("道具可能进入对白近景，需核对是否提前出现或重复拿取。");
   const video: DirectorVideoCut[] = [];

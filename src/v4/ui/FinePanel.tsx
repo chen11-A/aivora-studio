@@ -105,6 +105,7 @@ function Session({snapshot,shotId,act,running,lock,busy}:Props&{shotId:string;ru
     </div>}
     {preview&&<>
       <strong>{preview.local?"本机对照 · 运动与声音估计，未使用模型意见":"GPT 看片建议 · 自动精剪"}</strong>
+      {!preview.local&&preview.notes.filter(n=>n.startsWith("原建议")).map(n=><p role="status" key={n}>{n}</p>)}
       <video key={preview.url} controls src={preview.url} style={{width:"100%",maxHeight:"52vh",background:"#111"}}/>
       <p>连看前镜原片和本镜精剪。只把后镜加入候选，原有选版保留。</p>
       <details><summary>画面与声音来源 · 零基帧，右端不含</summary>

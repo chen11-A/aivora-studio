@@ -8,6 +8,7 @@ import {cutEvidence} from "../media/cut-evidence";
 import {renderDirectorCut,type DirectorCutMapping} from "../media/director-cut";
 import {localChoice} from "../media/fine-local";
 import {solveFine} from "../media/fine-solver";
+import {solveReviewed} from "../media/fine-review";
 import {fingerprint} from "../media/process";
 import {ticksPerFrame} from "../timeline";
 import type {MediaTools} from "../media";
@@ -149,8 +150,10 @@ export class FineSession{
     if((r.action!=="render"&&r.action!=="baseline")||!token)throw Error("尚无当次实片精剪意见。");
     const cached=await existing();
     if(cached)return {kind:"fineResult",preview:await preview(cached)};
-    const pick=local?await localChoice(h.tools,sources[1]!.path,evidence.tracks,pair.current.shot.cameraIntent??""):undefined;
-    const {plan,notes}=solveFine({tracks:evidence.tracks,choice:pick?.choice??archive!.opinion});
+    const measure=()=>localChoice(h.tools,sources[1]!.path,evidence.tracks,pair.current.shot.cameraIntent??"");
+    const pick=local?await measure():undefined;
+    const {plan,notes}=pick?solveFine({tracks:evidence.tracks,choice:pick.choice}):
+      await solveReviewed(evidence.tracks,archive!.opinion,evidence.images,measure);
     if(pick)notes.unshift(...pick.notes);
     const key=randomUUID(),files=paths(key);
     await mkdir(root,{recursive:true});
