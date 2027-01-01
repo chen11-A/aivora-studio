@@ -1,15 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { instanceKey } from "../core/instance";
+import { detached } from "../core/json";
 import { createProject, openProject } from "../core/repository";
 import { RuntimeStore } from "../providers";
 import { digest } from "../providers/contracts";
-import { activeEntries } from "../story/writer-session";
+import { activeEntries, type WriterEntry } from "../story/writer-session";
 import type { WriterRound } from "../story/writers-room";
 import type { TimelineDocument } from "../timeline";
-import type { SingleCloudReview } from "./contracts";
+import type { SingleCloudReview, Snapshot } from "./contracts";
 import { executeMainCloudRequest, type MainCloudHost } from "./main-cloud";
 import { ProviderSettingsStore } from "./provider-settings";
 import { replayUnclaimedReceipts } from "./project-dialogs";
@@ -36,7 +38,7 @@ function draft(round: 1 | 2, action: string, analysis: string) {
 }
 
 it.each([
-  { name: "改动作后独立重审，通过只留待采用稿", changed: true },
+  { name: "改动作后独立重审，明确采用并重开才能按重修链核价首镜", changed: true },
   { name: "只改分析不改变送审正文，拦截重复审稿", changed: false },
 ])("编剧退回与收件恢复 · $name", async ({ changed }) => {
   const root = mkdtempSync(join(tmpdir(), "v4-writer-chain-"));
@@ -167,6 +169,51 @@ it.each([
     for (const q of reviews) expect(store.ledger.find(q.requestId)).toMatchObject({
       state: "candidate", bound_micros_usd: q.ceilingMicrosUsd,
     });
+    if (changed) {
+      repo.execute({ operationId: randomUUID(), expectedRevision: repo.snapshot().revision,
+        command: { type: "adoptWriterDraft", draftId: reviews[3]!.requestId, reviewId: reviews[4]!.requestId, planReviewed: true } });
+      repo.close();
+      repo = openProject<TimelineDocument>(directory);
+      const adopted = repo.snapshot();
+      expect(adopted.film.scriptRevision).toBe("draft-" + reviews[3]!.requestId);
+      expect(adopted.project.scriptText).toContain(revised);
+      expect(adopted.film.scriptSources[0]!.text).toBe(source);
+      const google = { ...scope, provider: "google" as const, accountId: "offline-video", remoteProjectId: "offline-google" };
+      const video = "gemini-omni-1.2-flash";
+      store.saveAccount({ scope: google, label: "离线视频", fundingTier: "tier3_unverified", grantCeilingMicrosUsd: 0,
+        keyCipher: "fixture-fake-video-key", checkedAt: Date.now(),
+        models: [{ id: video, version: video, methods: ["generateContent"], status: "listed-only" }] });
+      store.setRoute({ task: "video", modelId: video, accountId: google.accountId, credentialRevision: google.credentialRevision });
+      const request = { kind: "cloudVideo" as const, projectId, revision: adopted.revision, shotId: adopted.shots[0]!.id };
+      const preview = await executeMainCloudRequest(request, host);
+      if (preview.kind !== "cloudReview") throw Error("未返回首镜核价");
+      expect(preview.review).toMatchObject({ provider: "google", model: video, media: [],
+        independentWork: { count: 5, heldMicrosUsd: held } });
+      expect(preview.review.reason).toBeUndefined();
+      expect(preview.review.requestText).toContain("构图");
+      expect(preview.review.requestText).toContain("搪瓷白杯");
+      expect(store.ledger.find(preview.review.requestId)).toBeFalsy();
+
+      const corruptions: Array<(chain: WriterEntry[]) => void> = [
+        chain => { chain[2]!.sourceId = adopted.film.scriptRevision; },
+        chain => { chain[3]!.parentId = chain[0]!.requestId; },
+        chain => { chain[2]!.episodeId = "different-episode"; },
+        chain => { chain[3]!.bodyDigest = chain[1]!.bodyDigest; },
+        chain => { chain[4]!.result = { round: 3, pass: false, blockers: [blocker], analysis: ["退回"] }; },
+        chain => { chain[4]!.result = { round: 3, pass: true, blockers: [], analysis: ["伪造通过记录"] }; },
+      ];
+      for (const corrupt of corruptions) {
+        const snapshot: Snapshot = detached(adopted);
+        corrupt(snapshot.film.writers!.entries);
+        const damaged: MainCloudHost = { ...host, send: async msg => {
+          if (msg.kind !== "snapshot") throw Error("核价不得写入");
+          return { kind: "project", directory, snapshot };
+        } };
+        await expect(executeMainCloudRequest(request, damaged)).rejects.toThrow("旧单归属");
+      }
+      expect(transport).toHaveBeenCalledTimes(5);
+      expect(store.ledger.scopeUsage(scope.billingScope)).toEqual({ heldMicrosUsd: held, settledMicrosUsd: 0 });
+    }
   } finally {
     vi.unstubAllGlobals();
     repo.close();

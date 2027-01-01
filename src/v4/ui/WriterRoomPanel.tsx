@@ -3,7 +3,7 @@ import type { DesktopRequest, RevisionEdit, Snapshot } from "../app/contracts";
 import { activeEntries, writerPreview, type WriterEntry } from "../story/writer-session";
 import { directorRunState } from "../story/director-run";
 import { writerScript, type WriterDraft } from "../story/writers-room";
-import { previewQuoteRepair } from "../story/quote-repair";
+import { previewQuoteRepair, recoverableText } from "../story/quote-repair";
 import { RoomStage } from "./RoomStage";
 import "./writer-room.css";
 
@@ -48,7 +48,7 @@ function RecordView({entry,prior}:{entry:WriterEntry;prior?: WriterDraft}){
       {"shots" in res?<DraftTable draft={res} prior={prior}/>:
         <div className="wr-result"><strong>{res.pass?"剧本通过终审，成片仍需审看":"终审退回，暂不采用"}</strong>
           {res.blockers.map((t,i)=><p key={i}>{t}</p>)}</div>}</>}
-    {entry.quoteRepair&&<details><summary>本地校正了 {entry.quoteRepair.changes.length} 条原文短引 · 查看原始回复</summary>
+    {entry.quoteRepair&&<details><summary>本地校正了 {entry.quoteRepair.changes.length} 处文本 · 查看原始回复</summary>
       <pre>{JSON.stringify(entry.quoteRepair,null,2)}</pre></details>}
     <details><summary>核对请求与排练依据</summary>
       <small>模型 {entry.model} · {new Date(entry.createdAt).toLocaleString()}</small>
@@ -82,9 +82,10 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
   const last=entries.at(-1);
   const repair=useMemo(()=>{
     if(!last?.result||typeof last.result!=="object"||!("invalid" in last.result)||
-       typeof last.result.invalid!=="string"||!last.result.invalid.includes("短引无法定位"))return;
+       typeof last.result.invalid!=="string"||!recoverableText(last.result.invalid))return;
     try{return previewQuoteRepair(w);}catch(e){return e instanceof Error?e.message:"不能安全恢复。";}
   },[w,last]);
+  const echo=repair&&typeof repair!=="string"&&repair.changes.some(c=>c.field==="action");
   const intent=w.project.intent?.targetDurationSec;
   const [customBrief,setBrief]=useState(defaultBrief);
   const [customSeconds,setSeconds]=useState(String(intent&&Number.isInteger(intent)&&intent>=6&&intent<=90?intent:30));
@@ -141,7 +142,7 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
       {!valid&&<p className="wr-warning">请填写改编要求，目标时长为 6 到 90 整秒。</p>}
       <div className="wr-launch">
         <button className="primary" disabled={locked||!valid}
-          onClick={()=>void act({kind:"autoWriter",...request},"导演正在编剧和审稿")}>
+          onClick={()=>void act({kind:"autoWriter",...request},"自动编导")}>
           {last?"继续交给导演":"交给导演"}</button>
         <p className="wr-note">确认费用后，OpenAI 按原文和排练摘要编剧、改稿，最多终审三次。仅发文字，由你决定是否采用。</p>
       </div>
@@ -153,10 +154,10 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
       {Array.isArray(review?.blockers)&&!!review.blockers.length&&<ul>{review.blockers.map((v,i)=><li key={i}>{String(v)}</li>)}</ul>}
     </div>}
     {repair&&(typeof repair==="string"?<p role="alert">{repair}</p>:<article className="wr-record">
-      <strong>复用已收回执 · 仅校正大小写、引号与换行</strong>
-      {repair.changes.map(c=><p key={c.shot}>第 {c.shot} 镜 {c.before} → <b>{c.exact.replace(/\r?\n/g," ↵ ")}</b>（原文第 {c.offset+1} 字符）</p>)}
+      <strong>{echo?"从动作描述去除重复对白，原台词、说话人和原单不变":"复用已收回执 · 仅校正大小写、引号与换行"}</strong>
+      {repair.changes.map(c=><p key={c.shot}>第 {c.shot} 镜 {c.before} → <b>{c.exact.replace(/\r?\n/g," ↵ ")}</b>{!echo&&<>（原文第 {c.offset+1} 字符）</>}</p>)}
       <button disabled={locked} onClick={()=>edit({type:"repairWriterQuotes",requestId:repair.entry.requestId,
-        responseId:repair.entry.responseId,changes:repair.changes},"本地校正原文短引")}>按上方原文校正短引 · 不重发，可撤销</button>
+        responseId:repair.entry.responseId,changes:repair.changes},echo?"本地合并重复对白":"本地校正原文短引")}>{echo?"保留一份对白":"按上方原文校正短引"} · 不重发，可撤销</button>
     </article>)}
     {!canRun&&stage}
     {ready&&last&&draft&&<>

@@ -1,8 +1,11 @@
-import { inspectIndependent, bindIndependent, assertIndependentSubmission, type WorkContext } from "../providers/independent-work";
+import { inspectIndependent, bindIndependent, assertIndependentSubmission, openOrders, type WorkContext } from "../providers/independent-work";
 import { randomUUID } from "node:crypto";
 import { canonicalJson, detached } from "../core/json";
 import { digest } from "../providers/contracts";
 import { activeRevisionCards } from "../film/feedback";
+import { currentDirectorProposal } from "../film/validation";
+import { directorRunState } from "../story/director-run";
+import { activeEntries, writerPreview } from "../story/writer-session";
 import { bindRetake, reviewedRetake } from "../providers/reviewed-retake";
 import { quoteMaxCostCeiling, type PreparedRequest, type QuoteParameters, type RuntimeStore, type RuntimeTask } from "../providers";
 import type { CloudDecision, SingleCloudRequest, SingleCloudResponse, SingleCloudReview, Snapshot } from "./contracts";
@@ -37,6 +40,40 @@ const sessions = new WeakMap<object, Ticket>();
  * so preparation uses the exact same provider compiler without constructing a fake receipt. */
 class QuoteReady extends Error {
   constructor(readonly review: SingleCloudReview) { super("本地报价已准备"); }
+}
+
+// Adoption changes scriptRevision to draft-<requestId>. Recover the source chain
+// only for a shot of that adopted plan. Its superseded pairs still cost money.
+function adoptedRejections(snapshot: Snapshot, shotId: string, store: RuntimeStore) {
+  const { film } = snapshot;
+  const none = new Set<string>();
+  const proposal = currentDirectorProposal(film);
+  const draft = film.writers?.entries.find(e => film.scriptRevision === "draft-" + e.requestId);
+  if (!proposal || !draft || !("shots" in draft.result) || draft.result.round !== 2 ||
+      draft.episodeId !== (snapshot.production.activeEpisodeId ?? snapshot.episodes[0]?.id)) return none;
+  const source = film.scriptSources.find(s => s.id === draft.sourceId);
+  if (!source || digest(source.text) !== source.sha256) return none;
+  const original = { ...snapshot, project: { ...snapshot.project, scriptText: source.text },
+    film: { ...film, scriptRevision: source.id } };
+  const entries = activeEntries(original);
+  if (entries.length < 5 || entries.at(-2) !== draft || directorRunState(entries).state !== "ready") return none;
+  const review = entries.at(-1)!;
+  const { film: expected, layout } = writerPreview(original, draft);
+  if (expected.script !== snapshot.project.scriptText || expected.proposal.id !== proposal.id ||
+      expected.outline.id !== proposal.outlineId || !expected.proposal.shots.some(s => s.id === shotId) ||
+      review.stageNotes !== [layout.review, ...expected.warnings].join("\n")) return none;
+
+  // A project copy or a fabricated pass cannot make an unrelated hold eligible.
+  const orders = new Map(openOrders(store.ledger.database).map(r => [r.request_id, r]));
+  for (const entry of entries) {
+    const order = orders.get(entry.requestId);
+    if (!order || order.project_id !== snapshot.project.id || order.response_id !== entry.responseId ||
+        order.body_sha !== entry.bodyDigest || order.claimed_at == null ||
+        order.received_task !== "director" || order.target_id !== "writer:" + entry.result.round ||
+        order.received_project !== snapshot.project.id) return none;
+  }
+  if (orders.get(review.requestId)?.validated_payload_sha256 !== digest(canonicalJson(review.result))) return none;
+  return new Set(entries.slice(1, -2).map(e => e.requestId));
 }
 
 function requestSummary(source: SingleCloudRequest, prepared: PreparedRequest, params: QuoteParameters) {
@@ -119,12 +156,15 @@ function compileReview(
     ? {kind:"writer" as const, round:draft.round}
     : draft.kind==="cloudVideo" && task==="video" && provider==="google" ? {kind:"video" as const,shotId:draft.shotId} : undefined;
   if(draft.kind==="cloudWriter" && (!work || !host.ownsRequest)) throw Error("编剧单缺少可核对的来源或任务绑定。");
+  const adopted = paid && work?.kind==="video" && !separateReview && !store.getPolicy().grantOnlyMode &&
+    snapshot.film.scriptRevision.startsWith("draft-") ? adoptedRejections(snapshot,work.shotId,store) : undefined;
   const ctx:WorkContext|undefined = paid && work && host.ownsRequest && !separateReview && !store.getPolicy().grantOnlyMode
     ? {work,owns:host.ownsRequest,grantOnly:()=>store.getPolicy().grantOnlyMode,
        retired:(id,response,round,hash)=>{
          const chain=snapshot.film.writers?.entries??[];
          const at=chain.findIndex(e=>e.requestId===id&&e.responseId===response&&e.bodyDigest===hash&&e.result.round===round);
          if(at<1)return false;
+         if(adopted) return adopted.has(id);
          const review=chain[round===2?at+1:at], prior=chain[round===2?at:at-1];
          return !!review&&!!prior&&review.projectBasis===prior.projectBasis&&review.sourceId===snapshot.film.scriptRevision&&
            prior.result.round===2&&review.parentId===prior.requestId&&"pass" in review.result&&!review.result.pass&&

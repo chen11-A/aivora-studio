@@ -34,6 +34,52 @@ function settings() {
 }
 
 describe("三轮独立请求与证据约束", () => {
+  it("indexes a final spoken disclosure by speaker even when the listener holds the purchase", () => {
+    const jobInput = {
+      source: "Lin held the ticket. Xu said he had sold his bicycle to pay for it.",
+      brief: "最后一句才解释钱的来处。", targetSeconds: 9,
+    };
+    const held: WriterShot = {
+      ...arrival, title: "接车票", location: "车站", cast: ["小林", "阿旭"], props: ["车票"],
+      speaker: "", line: "", action: "小林抚平票角。", focus: "车票", holderIn: "小林", holderOut: "小林",
+      start: "小林左手持票", end: "小林手中的票角平展", reveal: "车票在手", withhold: "不交代来源",
+      sourceQuote: "Lin held the ticket", seconds: 3,
+    };
+    const end: WriterShot = {
+      ...held, title: "道别", action: "阿旭朝站台指去。", speaker: "阿旭", line: "我卖了单车给你买的票。",
+      sourceQuote: "sold his bicycle", start: held.end, reveal: "钱的来处", withhold: "", seconds: 5,
+    };
+    const shots = [held, end];
+    const one = decodeWriter(1, jobInput, { ...first, shots });
+    const two = decodeWriter(2, { ...jobInput, previous: one }, { ...second, shots });
+    const initial = writerJob(1, jobInput);
+    const revision = writerJob(2, { ...jobInput, previous: two, revision: {
+      analysis: ["错把持票人当成买票人"], blockers: ["未拍买票过程"], priorRisks: [],
+    } });
+    const review = writerJob(3, { ...jobInput, previous: two });
+    for (const job of [initial, revision, review]) {
+      expect(job.prompt).toContain("出资人");
+      expect(job.prompt).toContain("不能推出谁买的");
+      expect(job.prompt).toContain("第一人称按 speaker");
+      expect(job.prompt).toContain("结尾才说明的原因不要提前拍出");
+    }
+    for (const job of [initial, revision]) {
+      expect(job.prompt).toContain("action 不复述");
+      expect(job.prompt).toContain("造型变化仍用同一角色名");
+      expect(job.prompt).toContain("总和须等于 targetSeconds");
+    }
+    for (const job of [revision, review]) {
+      const payload = JSON.parse(job.prompt.split("\n").at(-1)!);
+      expect(payload.spoken).toEqual([{ shot: 2, speaker: "阿旭", line: end.line }]);
+      expect(payload.previous.shots[1].holderOut).toBe("小林");
+      expect(payload.timing).toEqual({ plannedSeconds: 8, targetSeconds: 9 });
+    }
+    expect(revision.prompt).toContain("漏读片尾台词");
+    expect(review.prompt).toContain("无须补拍交易现场");
+    expect(review.prompt).toContain("不足以证明事情已发生");
+    expect(review.prompt).not.toContain("未拍买票过程");
+  });
+
   it("keeps the independent review blind to scripted answers and prior verdicts", () => {
     const original = { ...input, previous: second, stageNotes: "镜1 焦点中心受遮挡" };
     const hints = { ...second, analysis: ["作者的预设答案"], shots: [{ ...arrival,

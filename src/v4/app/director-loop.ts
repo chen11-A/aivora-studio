@@ -2,7 +2,7 @@ import {randomUUID} from "node:crypto";
 import {canonicalJson} from "../core/json";
 import {directorRunState} from "../story/director-run";
 import {activeEntries, writerBasis} from "../story/writer-session";
-import {previewQuoteRepair} from "../story/quote-repair";
+import {previewQuoteRepair,recoverableText} from "../story/quote-repair";
 import type {DesktopRequest, DesktopResponse, SingleCloudReview, Snapshot} from "./contracts";
 
 type Start = Extract<DesktopRequest,{kind:"autoWriter"}>;
@@ -104,8 +104,8 @@ export async function runDirector(input:Start,host:LoopHost,signal:AbortSignal):
       seen=after;
       spent+=q.ceilingMicrosUsd;
       calls++;
-      if(!signal.aborted&&"invalid" in latest.result&&latest.result.invalid.includes("短引无法定位")){
-        // Unique, lossless typography only. The command keeps the entire original payload.
+      if(!signal.aborted&&"invalid" in latest.result&&recoverableText(latest.result.invalid)){
+        // Unique typography or an exact duplicate of the same speaker’s line only. The command keeps the entire original payload.
         const fix=previewQuoteRepair(current.snapshot);
         current=project(await host.dispatch({kind:"edit",projectId:input.projectId,revision:revision+1,operationId:randomUUID(),
           edit:{type:"repairWriterQuotes",requestId:latest.requestId,responseId:latest.responseId,changes:fix.changes}}),
