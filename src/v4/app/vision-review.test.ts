@@ -81,6 +81,60 @@ beforeEach(async () => {
 afterEach(() => { store.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("Desktop vision approval", () => {
+  it("retains the prior unresolved take in full and permits one separately approved, different two-sided review only", async()=>{
+    const original=manifest.basis.targets[0]!;
+    const next={...original,clipId:"right"};
+    const old=await createObservationEvidence({...manifest.basis,targets:[next]},src,join(dir,"prior"),tools);
+    const beforePath=join(dir,"previous.mp4");
+    await runMedia(tools.ffmpegPath,["-v","error","-f","lavfi","-i","color=cyan:size=160x90:rate=24:duration=1",
+      "-c:v","libx264","-preset","ultrafast",beforePath]);
+    const previous={...await fingerprint(beforePath),assetId:"b",shotId:"lead",takeId:"first",role:"previous" as const,
+      sourceInTick:0,sourceOutTick:240000,clipId:"left"};
+    const pair=await createObservationEvidence({...manifest.basis,purpose:"seam",targets:[previous,{...next,role:"next"}]},
+      id=>id==="a"?src():beforePath,join(dir,"pair"),tools);
+    const snap={...snapshot,assets:[...snapshot.assets,{...previous,id:"b",relativePath:"previous.mp4",kind:"video"}],
+      production:{takes:[...snapshot.production.takes,{...previous,id:"first"}],
+        takeSelections:[...snapshot.production.takeSelections,{takeId:"first",shotId:"lead"}]},
+      timeline:{tracks:[{kind:"video",clips:[previous,next]}]}} as unknown as Snapshot;
+    let showing=old, owner=false;
+    host={...host,ownsRequest:()=>owner,send:async message=> {
+      if(message.kind==="snapshot")return {kind:"project",directory:dir,snapshot:snap};
+      if(message.kind==="observationSession")return {kind:"observationSession",
+        directory:join(dir,showing===old?"prior":"pair"),manifest:showing,existing:[]};
+      throw Error("unexpected");
+    }};
+    transport.mockResolvedValueOnce(Response.json({id:"resp_previous",model:"gpt-4.1-mini",status:"incomplete",
+      incomplete_details:{reason:"max_output_tokens"},output:[]},{headers:{"x-request-id":"req_oldvision1"}}));
+    const previousReview=await prepare();
+    await expect(send(confirm(previousReview))).rejects.toThrow("输出上限");
+    const prior=store.ledger.find(previousReview.requestId)!;
+    showing=pair;
+    const both={...request,frameIds:pair.frames.map(f=>f.id)};
+    await expect(send(both)).resolves.toMatchObject({review:{reason:expect.stringContaining("未核销")}});
+    owner=true;
+    await expect(send(request)).resolves.toMatchObject({review:{reason:expect.stringContaining("未核销")}});
+    const newQuote=async()=>{
+      const res=await send(both);
+      if(res.kind!=="visionReview"||!res.review.heldReview)throw Error("两侧核对缺少旧预占");
+      const review=res.review;
+      return {...confirm(review),frameIds:both.frameIds,paidLimitMicrosUsd:res.review.heldReview.totalMicrosUsd,
+        acknowledgeHeldRequestId:prior.request_id};
+    };
+    await expect(send({...await newQuote(),acknowledgeHeldRequestId:"wrong"})).rejects.toThrow("原单");
+    await expect(send({...await newQuote(),paidLimitMicrosUsd:prior.bound_micros_usd})).rejects.toThrow("上限");
+    expect(transport).toHaveBeenCalledTimes(1);
+    const approved=await newQuote();
+    await send(approved);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(store.ledger.find(prior.request_id)).toEqual(prior);
+    expect(store.ledger.scopeUsage(prior.billing_scope)).toEqual({heldMicrosUsd:approved.paidLimitMicrosUsd,settledMicrosUsd:0});
+    expect(store.ledger.database.prepare("SELECT previous_id, combined_micros_usd FROM provider_seam_approval").all())
+      .toEqual([{previous_id:prior.request_id,combined_micros_usd:approved.paidLimitMicrosUsd}]);
+    await expect(send(approved)).rejects.toThrow();
+    await expect(send(both)).rejects.toThrow("禁止重复提交");
+    await expect(send({...both,question:"重新判断"})).resolves.toMatchObject({review:{reason:expect.stringContaining("未核销")}});
+    expect(transport).toHaveBeenCalledTimes(2);
+  },20000);
   it("leaves an incomplete visual response unadopted, retains the request receipt and blocks another submission",async()=>{
     const preview=await prepare();
     transport.mockResolvedValueOnce(Response.json({id:"resp_partial",model:"gpt-4.1-mini",status:"incomplete",

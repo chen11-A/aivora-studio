@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { inspectionTicks } from "../stage/inspection";
+import { bindSeamApproval, unresolvedTake } from "../providers/seam-approval";
+import { observationBasisDigest } from "../observations/contracts";
 import { canonicalJson } from "../core/json";
 import { currentObservationTargets, type StoredObservation } from "../core/observation-state";
 import type { DirectorRevisionCard } from "../film";
@@ -84,6 +87,7 @@ export function findCachedVisionObservation(
 
 type DispatchResult = { cached: true; record: ObservationRecord } | { cached: false; requestId: string; receiptId: string };
 interface DesktopReview {
+  owns?: (id:string)=>boolean;
   request: VisionRequest;
   ticket: VisionTicket;
   verifySources: () => Promise<void>;
@@ -169,6 +173,8 @@ export async function reviewDesktopVision(
   let expiresAt = capability.expiresAt;
   let amount: number | undefined;
   let paid = false;
+  let heldReview: ReturnType<typeof unresolvedTake>;
+  let previousBasis="";
   if (desktop) {
     const { request, ticket } = desktop;
     await ctx.assertCurrent?.();
@@ -190,9 +196,25 @@ export async function reviewDesktopVision(
     if (!quote && !zero) throw Error("当前视觉模型没有可用的费用上界，禁止上传。");
     const usage = store.ledger.scopeUsage(scope.billingScope);
     amount = zero ? 0 : quote!.maxMicrosUsd;
+    const pending = store.ledger.pendingForApproval(scope.billingScope,account.scope.provider);
+    const [left,right] = manifest.basis.targets;
+    if (paid && pending.pending===1 && !store.getPolicy().grantOnlyMode && desktop.owns &&
+        approval.selection.kind==="frames" && manifest.basis.purpose==="seam" && allTargets &&
+        left && right?.clipId && left.sha256!==right.sha256 &&
+        snapshot.production.takeSelections.some(t=>t.shotId===right.shotId && t.takeId===right.takeId) &&
+        snapshot.production.takeSelections.some(t=>t.shotId===left.shotId && t.takeId===left.takeId)) {
+      // Reconstruct the exact adopted take, cut, rehearsal and revision. A changed question,
+      // a fresh copy or a different take must not turn an old request into a paid retry.
+      const ticks=inspectionTicks(snapshot,right.takeId,right.clipId);
+      const original={...right,role:"adopted" as const};
+      delete original.keyTicks;
+      if (ticks.length) original.keyTicks=ticks;
+      previousBasis=observationBasisDigest({...manifest.basis,purpose:"take-review",targets:[original]});
+      heldReview=unresolvedTake(store.ledger.database,pending,prepared,previousBasis,amount,desktop.owns);
+    }
     const reason = paid && store.getPolicy().grantOnlyMode ? "仅赠金已启用，当前账户无法证明仅扣赠金，禁止派发。" :
       !paid && !proof ? "此账户缺独立、有效的资金证明。" :
-      paid && store.ledger.pendingForApproval(scope.billingScope,account.scope.provider).held > 0 ? "同一结算范围仍有未核销的预占，请先核对原单。" :
+      paid && pending.held>0 && !heldReview ? "同一结算范围仍有未核销的预占，请先核对原单。" :
       account.fundingTier === "tier2_isolated_grant" &&
         usage.heldMicrosUsd + usage.settledMicrosUsd + amount > account.grantCeilingMicrosUsd ? "隔离赠金额度不足。" : undefined;
     expiresAt = Math.min(expiresAt, ticket.issuedAt + 120_000, proof?.expiresAt ?? Infinity, quote?.expiresAt ?? Infinity);
@@ -203,6 +225,7 @@ export async function reviewDesktopVision(
       account: account.label, accountId: scope.accountId, remoteProjectId: scope.remoteProjectId, billingScope: scope.billingScope,
       model: scope.model, modelVersion: scope.modelVersion, checkedAt: capability.checkedAt,
       paid, ceilingMicrosUsd: amount, priceSource: zero ? "独立零实付证明" : quote!.priceSource,
+      ...(heldReview ? {heldReview} : {}),
       ...(reason ? { reason } : {}), layout: approval.selection.kind, prompt, maxOutputTokens, frames,
       images: images.map(({ id, mimeType, sha256, bytes }) => ({ id, mimeType, sha256, byteLength: bytes.length })),
     }, seal, now());
@@ -213,6 +236,9 @@ export async function reviewDesktopVision(
     { now: now(), ...(paid ? { singleRequestOverrideId: prepared.id } : {}) });
   if (amount !== undefined && (auth.approval.maxMicrosUsd !== amount || auth.credit.boundMicrosUsd !== amount))
     throw Error("实际预占与核对金额不符，未提交。");
+  if (heldReview && desktop?.owns) bindSeamApproval(auth.credit, {
+    request:prepared, prior:heldReview, previousBasis, expiresAt, owns:desktop.owns,
+  });
   const transport = guardedTransport({
     ...ctx,
     assertCurrent: async () => {

@@ -20,7 +20,7 @@ type Identity={projectId:string;revision:number};
 export type ObservationSelection =
  | {purpose:"take-review";takeId:string;clipId?:string;keyTicks?:number[];registeredWindow?:true}
  | {purpose:"comparison";alternateTakeId:string;clipId?:string;keyTicks?:number[]}
- | {purpose:"seam";previousClipId:string;nextClipId:string};
+ | {purpose:"seam";previousClipId:string;nextClipId:string;nextKeyTicks?:number[]};
 export type ExtraDesktopRequest =
  | ({kind:"stageGuide";range:StageGuideRange}&Identity)
  | ({kind:"observe";selection:ObservationSelection}&Identity)

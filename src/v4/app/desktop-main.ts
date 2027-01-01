@@ -188,6 +188,7 @@ async function dispatch(request: DesktopRequest): Promise<DesktopResponse> {
   } else if (isCloudDesktopRequest(request)) {
     const cloud = await executeMainCloudRequest(request, {
       vision, sessionEpoch, instanceKey:requireInstance(), currentInstance:requireInstance,
+      ownsRequest:id=>ownsRequest(ownerRoot,id,requireInstance()),
       runtimeStore: scopedRuntime(), providers, stagingRoot: cloudStagingRoot, mediaTools, send,
       getPendingBatch: () => pendingBatchReview, setPendingBatch: (r) => { pendingBatchReview = r; },
       setActiveController: (c) => { activeCloudController = c; },

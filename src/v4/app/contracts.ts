@@ -30,7 +30,7 @@ export type VisionRequest = {
 } & (
   | { phase: "prepare" }
   | { phase: "cancel"; digest: string }
-  | { phase: "confirm"; digest: string; consent: true; paidLimitMicrosUsd?: number }
+  | { phase: "confirm"; digest: string; consent: true; paidLimitMicrosUsd?: number; acknowledgeHeldRequestId?: string }
 );
 /** Only the text and fingerprints of the exact request cross IPC. */
 export interface VisionReview {
@@ -39,6 +39,8 @@ export interface VisionReview {
   account: string; accountId: string; remoteProjectId: string; billingScope: string;
   model: string; modelVersion: string; checkedAt: number; prompt: string; maxOutputTokens: number;
   paid: boolean; ceilingMicrosUsd: number; priceSource: string; reason?: string;
+  /** Historical hold remains in the ledger. Only ceilingMicrosUsd is new. */
+  heldReview?: { requestId: string; responseId: string; boundMicrosUsd: number; totalMicrosUsd: number };
   layout: "sheet" | "frames";
   frames: { id: string; role: string; frameIndex: number; sourceTick: number; shotId: string; takeId: string }[];
   images: { id: string; sha256: string; byteLength: number; mimeType: string }[];

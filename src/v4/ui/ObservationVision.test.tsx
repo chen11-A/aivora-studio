@@ -62,6 +62,37 @@ it("Desktop vision approval shows the preview and needs a fresh amount and conse
     const submitted = request.mock.calls.map(([v])=>v).filter(v=>v.kind==="cloudVision" && v.phase==="confirm");
     expect(submitted).toEqual([{kind:"cloudVision",projectId:"p",revision:2,observationId:"abc",frameIds:selected,
       phase:"confirm",digest:"one-use",paidLimitMicrosUsd:32000,question:"",consent:true}]);
+
+    const seam: VisionReview = {
+      ...review, digest:"seam", requestId:"new-seam",
+      heldReview:{requestId:"old-single",responseId:"req_tracking",boundMicrosUsd:23000,totalMicrosUsd:54000},
+      frames:review.frames.map((f,i)=>({...f,shotId:"shot-"+i,role:i?"next":"previous"})),
+    };
+    request.mockResolvedValueOnce({kind:"visionReview",review:seam});
+    await React.act(async () => button("prepare").click());
+    for (const item of ["old-single","req_tracking","$0.023000","$0.031000","$0.054000"])
+      expect(rootElement.textContent).toContain(item);
+    const checked = (id:string) => (rootElement.querySelector<HTMLInputElement>('[data-testid="vision-'+id+'"]')!).checked;
+    expect(checked("held-consent")).toBe(false);
+    expect(checked("consent")).toBe(false);
+    await amount("0.053999");
+    expect(button("held-consent").disabled).toBe(true);
+    await amount("0.054");
+    expect(button("consent").disabled).toBe(true);
+    await React.act(async () => button("held-consent").click());
+    expect(button("confirm").disabled).toBe(true);
+    await React.act(async () => button("consent").click());
+    expect(button("confirm").disabled).toBe(false);
+    await amount("0.055");
+    expect(checked("held-consent")).toBe(false);
+    expect(checked("consent")).toBe(false);
+    await React.act(async () => button("held-consent").click());
+    await React.act(async () => button("consent").click());
+    await React.act(async () => button("confirm").click());
+    const all = request.mock.calls.map(([v])=>v).filter(v=>v.kind==="cloudVision" && v.phase==="confirm");
+    expect(all).toHaveLength(2);
+    expect(all[1]).toMatchObject({phase:"confirm",digest:"seam",paidLimitMicrosUsd:55000,
+      acknowledgeHeldRequestId:"old-single",consent:true,frameIds:selected});
   } finally {
     await React.act(async () => root.unmount());
     rootElement.remove();

@@ -76,7 +76,7 @@ export function observationBasis(snapshot:Snapshot,selection:ObservationSelectio
   const left=clips.findIndex(item=>item.id===selection.previousClipId),next=clips[left+1];
   if(left<0||!next||next.id!==selection.nextClipId||!clips[left]?.takeId||!next.takeId)throw new Error("请选择时间线上相邻已采用的两个候选片段。");
   if(isRetimed(clips[left]?.retime)||isRetimed(next.retime)||next.transitionIn)throw new Error("本地源帧接缝证据仅适用于线性剪切，变速或定格请查看实际成片预览。");
-  targets=[takeTarget(clips[left]!.takeId!,"previous",clips[left]),takeTarget(next.takeId,"next",next)];
+  targets=[takeTarget(clips[left]!.takeId!,"previous",clips[left]),takeTarget(next.takeId,"next",next,selection.nextKeyTicks)];
  }else if(selection.purpose==="comparison"){
   const alternate=snapshot.production.takes.find(item=>item.id===selection.alternateTakeId);
   const adopted=snapshot.production.takeSelections.find(item=>item.shotId===alternate?.shotId)?.takeId;

@@ -53,6 +53,7 @@ export function isCloudDesktopRequest(request: { kind: string }): request is Clo
 export interface MainCloudHost {
   readonly instanceKey?: string;
   readonly currentInstance?: () => string;
+  readonly ownsRequest?: (id:string) => boolean;
   readonly sessionEpoch?: number;
   readonly runtimeStore: RuntimeStore;
   readonly providers: ProviderSettingsStore;
@@ -220,7 +221,7 @@ export async function executeMainCloudRequest(
         }
       };
       const response = await reviewDesktopVision(ctx, current.snapshot, session.directory, session.manifest, approval,
-        session.existing, { request, ticket, verifySources });
+        session.existing, { request, ticket, verifySources, owns: host.ownsRequest });
       if ("kind" in response) return response;
       const latest = await host.send({ kind: "snapshot" });
       if (latest.kind !== "project" || latest.snapshot.project.id !== request.projectId)

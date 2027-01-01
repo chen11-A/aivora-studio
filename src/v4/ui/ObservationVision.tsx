@@ -19,6 +19,7 @@ export function ObservationVision({ result, selected, busy, lock }: {
   const [review, setReview] = useState<VisionReview>();
   const [question, setQuestion] = useState("");
   const [consent, approve] = useState(false);
+  const [heldConsent, acknowledge] = useState(false);
   const [limit, setLimit] = useState("");
   const [message, setMessage] = useState("");
   const [record, setRecord] = useState<ObservationRecord>();
@@ -27,7 +28,9 @@ export function ObservationVision({ result, selected, busy, lock }: {
   const request = { kind: "cloudVision" as const, projectId, revision, observationId, question,
     ...(ids.length ? { frameIds: ids } : { useContactSheet: true }) };
   const paidLimitMicrosUsd = parseLimit(limit);
-  const withinLimit = !review?.paid || paidLimitMicrosUsd >= review.ceilingMicrosUsd;
+  const held = review?.heldReview;
+  const withinLimit = !review?.paid || paidLimitMicrosUsd >= (held?.totalMicrosUsd ?? review.ceilingMicrosUsd);
+  const mayApprove = withinLimit && (!held || heldConsent);
   useEffect(() => {
     if (!review) return;
     const timer = window.setTimeout(() => setExpired(true), Math.max(0, review.expiresAt - Date.now()));
@@ -44,9 +47,10 @@ export function ObservationVision({ result, selected, busy, lock }: {
     setMessage("");
     setRecord(undefined);
     try {
-      if (confirmed && (!consent || !withinLimit || Date.now() >= confirmed.expiresAt)) throw Error("请重新核对本次审片。");
+      if (confirmed && (!consent || !mayApprove || Date.now() >= confirmed.expiresAt)) throw Error("请重新核对本次审片。");
       const response = await window.aivoraV4.request(confirmed
         ? { ...request, phase: "confirm", digest: confirmed.digest, consent: true,
+            ...(confirmed.heldReview ? { acknowledgeHeldRequestId: confirmed.heldReview.requestId } : {}),
             ...(confirmed.paid ? { paidLimitMicrosUsd } : {}) }
         : { ...request, phase: "prepare" });
       if (response.kind === "visionReview") {
@@ -70,6 +74,7 @@ export function ObservationVision({ result, selected, busy, lock }: {
     } finally {
       if (confirmed) setReview(undefined);
       approve(false);
+      acknowledge(false);
       setLimit("");
       lock(false);
     }
@@ -80,6 +85,7 @@ export function ObservationVision({ result, selected, busy, lock }: {
     setReview(undefined);
     setLimit("");
     approve(false);
+    acknowledge(false);
     setMessage("已取消本次核对，未提交。");
   }
 
@@ -114,17 +120,26 @@ export function ObservationVision({ result, selected, busy, lock }: {
       </label>
       <small>输出上限 {review.maxOutputTokens} tokens · 请求正文 SHA-256 {review.bodySha256} · 单号 {review.requestId}</small>
       <strong>本笔本地费用上界 {usd(review.ceilingMicrosUsd)} · {review.priceSource}</strong>
+      {held && <section className="stack-8" data-testid="vision-held-review">
+        <strong>原单仍待核对</strong>
+        <small>原单号 {held.requestId} · 服务商跟踪号 {held.responseId}</small>
+        <p>原单预占 {usd(held.boundMicrosUsd)} ＋ 本次跨镜审片上界 {usd(review.ceilingMicrosUsd)}，
+          合计 {usd(held.totalMicrosUsd)}。实际扣费以服务商账单为准。</p>
+      </section>}
       <p className="hint">{review.paid ? "Tier 3 可能扣实付。上界来自本地报价，供应商未承诺硬封顶，不能保证只花赠金。" : "仅按本次核实的资金来源授权。"}
         核对截至 {new Date(review.expiresAt).toLocaleTimeString()}，编辑后需重新核对。</p>
       {review.reason || expired ? <p role="alert">{review.reason || "本次核对已过期。"}</p> : <>
-        {review.paid && <label className="field">本次允许的实付上限（美元，最多六位小数）
+        {review.paid && <label className="field">{held ? "两笔合计允许上限" : "本次允许的实付上限"}（美元，最多六位小数）
           <input data-testid="vision-limit" inputMode="decimal" value={limit} disabled={busy}
-            onChange={e => { setLimit(e.target.value); approve(false); }} />
+            onChange={e => { setLimit(e.target.value); acknowledge(false); approve(false); }} />
         </label>}
-        <label><input type="checkbox" data-testid="vision-consent" disabled={busy || !withinLimit}
+        {held && <label><input type="checkbox" data-testid="vision-held-consent" disabled={busy || !withinLimit}
+          checked={heldConsent} onChange={e => { acknowledge(e.target.checked); approve(false); }}/>
+          我确认原单保留预占、不重发、不结算，仅新增一笔上述两镜接缝的审片。</label>}
+        <label><input type="checkbox" data-testid="vision-consent" disabled={busy || !mayApprove}
           checked={consent} onChange={e => approve(e.target.checked)}/>
           我有权上传上述图片和提示，已核对账户与费用，仅授权这一次审片。建议由我选择和修改。</label>
-        <button className="primary" data-testid="vision-confirm" disabled={busy || !consent || !withinLimit}
+        <button className="primary" data-testid="vision-confirm" disabled={busy || !consent || !mayApprove}
           onClick={() => void run(review)}>确认上传并审片一次</button>
       </>}
       <button disabled={busy} onClick={cancel}>取消核对</button>

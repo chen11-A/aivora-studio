@@ -53,7 +53,7 @@ function Viewer({review,disabled}:{review:Ready;disabled:boolean}) {
     <dialog ref={dialog} aria-label="保声试剪回看" style={{width:"min(920px,94vw)",maxHeight:"94vh",overflow:"auto"}}
       onKeyDown={event=>event.stopPropagation()} onClose={()=>player.current?.pause()}>
       <div className="stack-8">
-        <div><strong>整集试剪 · 未采用</strong>　<button type="button" onClick={()=>dialog.current?.close()}>关闭回看</button></div>
+        <div style={{display:"flex",alignItems:"center",gap:12}}><strong>整集试剪 · 未采用</strong><button type="button" onClick={()=>dialog.current?.close()}>关闭回看</button></div>
         <video controls preload="metadata" ref={player} src={review.url}
           style={{background:"#000",width:"100%",maxHeight:"52vh",display:"block"}}
           onLoadedMetadata={()=>{setReady(true);seek(start);}}

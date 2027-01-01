@@ -22,13 +22,17 @@ export function EditorWindow(props:Props) {
   const shots=currentDirectorProposal(snapshot.film)?.shots;
   const shot=shots?.find(s=>s.id===shotId);
   const pair=snapshot.timeline.tracks.find(t=>t.kind==="video")?.clips.filter(c=>c.shotId===shotId);
+  const clips=snapshot.timeline.tracks.find(t=>t.kind==="video")?.clips??[];
+  const previous=clips[clips.findIndex(c=>c.id===span.clipId)-1];
   return <>
     {shot && span.takeId && <section className="panel">
       <strong>当前镜 {String(shots!.indexOf(shot)+1).padStart(2,"0")} · {shot.title} · 采用段</strong>
       {findPlan(snapshot,shot)?.plan.action==="pull" && <LetterMotion snapshot={snapshot} clipId={span.clipId} disabled={disabled}/>}
       <ObservationPanel snapshot={snapshot} busy={disabled} choices={[{
         label:"观察本镜采用素材",selection:{purpose:"take-review",takeId:span.takeId}
-      }]}/>
+      },...(previous?.takeId&&previous.shotId&&previous.shotId!==shotId?[{
+        label:"连同前镜观察剪点",selection:{purpose:"seam" as const,previousClipId:previous.id,nextClipId:span.clipId}
+      }]:[])]}/>
       <small>原片观察不包含剪辑台的叠字与混音，成片需另核。接缝与美术对照见下方时间线。</small>
     </section>}
     {shotId&&pair?.length===2&&<JoinWindow snapshot={snapshot} shotId={shotId} pair={pair} disabled={disabled} edit={edit}/>}

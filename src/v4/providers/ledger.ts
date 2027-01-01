@@ -4,6 +4,7 @@ import {isOperatorPromoEvidence} from "./operator-promo";
 import { canonicalJson } from "../core/json";
 import { isUntrustedPayment, validMoney, type FundingEvidence, type PreparedRequest, type ProviderName } from "./contracts";
 import { isOpenAiFailureCode, type OpenAiFailureCode } from "./openai-failure";
+import { consumeSeamApproval } from "./seam-approval";
 
 export type DispatchState = "submitting" | "candidate" | "stale" | "uncertain";
 export interface DispatchRecord {
@@ -101,6 +102,11 @@ export class DispatchLedger {
       CREATE TABLE IF NOT EXISTS provider_video_context (
         request_id TEXT PRIMARY KEY REFERENCES provider_video_receipt(request_id),
         context_json TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS provider_seam_approval (
+        previous_id TEXT PRIMARY KEY NOT NULL REFERENCES provider_dispatch(request_id),
+        request_id TEXT UNIQUE NOT NULL REFERENCES provider_dispatch(request_id) DEFERRABLE INITIALLY DEFERRED,
+        combined_micros_usd INTEGER NOT NULL CHECK(combined_micros_usd>0), approved_at INTEGER NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS provider_paid_review (
         request_id TEXT PRIMARY KEY REFERENCES provider_dispatch(request_id),
@@ -206,7 +212,9 @@ export class DispatchLedger {
       if (this.find(request.id)) throw new Error("该请求已保留或提交，禁止重复请求。");
       const row = this.pendingForApproval(proof.billingScope,vendor);
       if(proof.funding==="operator-verified-openai-promo-only"&&row.pending)throw Error("此独立操作员组织已有未核销请求，不允许开始单次核证。");
-      if (!validMoney(row.held) || proof.boundMicrosUsd > proof.availableMicrosUsd - row.held) throw new Error("该结算范围的赠金额度不足或仍有未核销请求。");
+      const combined = consumeSeamApproval(this.db,row,request,proof);
+      if (!validMoney(row.held) || proof.boundMicrosUsd > proof.availableMicrosUsd - (combined ? 0 : row.held))
+        throw new Error("该结算范围的赠金额度不足或仍有未核销请求。");
       this.db.prepare(`INSERT INTO provider_dispatch
         (request_id,billing_scope,account_id,model,model_version,target_revision,proof_id,bound_micros_usd,funding_kind,operator_attestation_json,paid_provider,state)
         VALUES (?,?,?,?,?,?,?,?,?,?,?, 'submitting')`).run(request.id, request.scope.billingScope, request.scope.accountId,

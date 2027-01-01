@@ -31,6 +31,18 @@ export class VisionApprovalSession {
       issuedAt: ticket.issuedAt,
       seal: (details: Omit<VisionReview, "digest">, route: string, currentTime: number) => {
         check();
+        const held = details.heldReview;
+        if (held) {
+          const before = details.frames.find(f => f.role === "previous");
+          const after = details.frames.find(f => f.role === "next");
+          if (!details.paid || !before || !after || before.shotId === after.shotId ||
+              !held.requestId.trim() || !held.responseId.trim() || held.requestId === details.requestId ||
+              !Number.isSafeInteger(held.boundMicrosUsd) || held.boundMicrosUsd <= 0 ||
+              !Number.isSafeInteger(details.ceilingMicrosUsd) || details.ceilingMicrosUsd <= 0 ||
+              !Number.isSafeInteger(held.totalMicrosUsd) ||
+              held.totalMicrosUsd !== held.boundMicrosUsd + details.ceilingMicrosUsd)
+            throw Error("原单预占、新单报价或跨镜画面不匹配，请重新核对。");
+        }
         const digest = digestJson([ticket.nonce, ticket.issuedAt, route, details]);
         if (currentTime < ticket.issuedAt || currentTime >= details.expiresAt)
           throw Error("审片批准已过期，请重新核对。");
@@ -40,9 +52,11 @@ export class VisionApprovalSession {
           if (details.reason) throw Error(details.reason);
           if (request.phase !== "confirm" || request.consent !== true || digest !== ticket.digest)
             throw Error("未同意本笔上传或审片依据、图片、账户、模型及费用已变化。请重新核对。");
+          if (request.acknowledgeHeldRequestId !== held?.requestId)
+            throw Error("原单预占确认与本次报价不符，请重新核对。");
           if (details.paid && (!Number.isSafeInteger(request.paidLimitMicrosUsd) ||
-              request.paidLimitMicrosUsd! < details.ceilingMicrosUsd))
-            throw Error("请逐笔确认美元上限，不能低于这次审片的本地报价。");
+              request.paidLimitMicrosUsd! < (held?.totalMicrosUsd ?? details.ceilingMicrosUsd)))
+            throw Error(held ? "美元上限须覆盖原单预占与新单报价的合计。" : "请逐笔确认美元上限，不能低于这次审片的本地报价。");
         }
         return { ...details, digest };
       },

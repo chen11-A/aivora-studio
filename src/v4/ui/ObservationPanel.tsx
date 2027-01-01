@@ -43,11 +43,11 @@ function ObservationSession({ snapshot, choices, busy }: ObservationProps) {
     setFinding("");
     setSelected([]);
     try {
-      if (selection.purpose !== "seam" && keyInput.trim()) {
+      if (keyInput.trim()) {
         const keyTicks = keyInput.trim().split(/[、,，\s]+/u).map(s => Math.round(Number(s) * 240000));
         if (keyTicks.length > 3 || keyTicks.some(t => !Number.isSafeInteger(t) || t < 0))
           throw Error("请填最多三个非负的原片秒数。");
-        selection = { ...selection, keyTicks };
+        selection = selection.purpose==="seam" ? {...selection,nextKeyTicks:keyTicks} : { ...selection, keyTicks };
       }
       const response = await window.aivoraV4.request({
         kind: "observe",
@@ -100,7 +100,7 @@ function ObservationSession({ snapshot, choices, busy }: ObservationProps) {
       </p>
       <div className="row wrap">
         {choices.some(c => c.selection.purpose !== "seam") &&
-          <label className="field">重点检查的原片秒数（可选，最多三处，对比时指采用版）
+          <label className="field">重点检查的原片秒数（可选，最多三处，对比时指采用版，跨镜时指后镜）
             <input value={keyInput} placeholder="例如 3.24、3.28、3.32" onChange={e => setKeyInput(e.target.value)}/>
           </label>}
         {choices.map(({label, selection}, idx) => {
@@ -139,6 +139,10 @@ function ObservationSession({ snapshot, choices, busy }: ObservationProps) {
           </p>
           <img className="observation-sheet" alt="实际媒体接触表" src={result.url} />
           <p className="hint">先记录看到的事实，再写建议。仅为指定原片抽样，不能证明连续动作、时间线合成、叠字、原声或全片通过。</p>
+          {result.manifest.basis.purpose==="seam"&&<button type="button" disabled={locked}
+            onClick={()=>setSelected(selected.length===result.manifest.frames.length ? [] : result.manifest.frames.map(f=>f.id))}>
+            {selected.length===result.manifest.frames.length?"清空选帧":"选中剪点两侧全部实帧"}
+          </button>}
           <div className="row wrap">
             {result.manifest.frames.map((frame) => (
               <label className="row" key={frame.id}>
