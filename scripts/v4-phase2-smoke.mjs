@@ -239,9 +239,13 @@ try{
   // Native contiguous simple edits can be packaged, not claimed to open in an NLE.
   await choose([evidence]);
   await page.getByText("可编辑交付（OTIO）",{exact:true}).click();
+  const beforeHandoff=new Set(await readdir(evidence));
   await page.getByRole("button",{name:"导出可编辑素材包"}).click();await status("可编辑素材包已导出");
-  const handoff=(await readdir(evidence)).find(name=>name.startsWith("AIVORA-OTIO-"));
-  assert.ok(handoff);assert.ok((await readdir(join(evidence,handoff))).some(name=>name.endsWith(".otio")));
+  const handoffs=(await readdir(evidence)).filter(name=>name.startsWith("AIVORA-OTIO-")&&!beforeHandoff.has(name));
+  assert.equal(handoffs.length,1);
+  const handoff=join(evidence,handoffs[0]);
+  assert.equal(await page.getByTestId("handoff-result").getAttribute("data-directory"),handoff);
+  assert.ok((await readdir(handoff)).some(name=>name.endsWith(".otio")));
   await page.getByText("可编辑交付（OTIO）",{exact:true}).click();
   // Cross-cut independent audio. A separate dialogue over native mix is rejected;
   // changing role to ambience succeeds without erasing original video.
@@ -263,7 +267,10 @@ try{
   await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");assert.equal(await ducking.isChecked(),false);
   await ducking.click();await status("切换对白优先完成");await waitDucking(true);assert.equal(await ducking.isChecked(),true);
   await page.getByRole("button",{name:"关闭工程"}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
-  await page.getByRole("button",{name:"重新打开"}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+  await page.getByRole("button",{name:"重新打开"}).click();await status("恢复工程完成");
+  assert.equal(await page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/剪辑/}).getAttribute("aria-current"),"step");
+  await stage("剧本");await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+  assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),script);
   await stage("剪辑");assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),8);assert.equal(await page.getByTestId("audio-track").count(),1);
   await page.getByText("独立声音轨 / 声音所有权",{exact:true}).click();assert.equal(await ducking.isChecked(),true);
   await stageButton.click();await locate(112);await assertStage(112,112*frameTick,112*frameTick);

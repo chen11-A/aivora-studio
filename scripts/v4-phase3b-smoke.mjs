@@ -69,6 +69,7 @@ try{
   await second.getByRole("combobox",{name:"动作 采用视频"}).selectOption({label:"guide-12s.mp4"});await status("采用镜头完成");
   // Actual app cut review: motion fixture contains two known hard cuts and an intentional flash false positive.
   const beforeCuts=(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+  assert.equal(beforeCuts.project.scriptText,actualSource);
   await page.getByText("长视频按镜头分段登记（候选）",{exact:true}).click();
   const group=page.locator("details.batch-panel").filter({has:page.getByRole("combobox",{name:"镜头组原片"})});
   await group.getByRole("combobox",{name:"镜头组原片"}).selectOption({value:beforeCuts.assets.find(a=>a.sha256===groupHash).id});
@@ -135,10 +136,12 @@ try{
   await first.getByRole("combobox",{name:"新增视频候选素材"}).selectOption({label:"alternate-8s.mp4"});
   await first.getByRole("button",{name:"加入视频候选",exact:true}).click();await status("加入视频候选完成");
   await first.getByText("实际帧观察 / 人工反馈",{exact:true}).click();
+  const oldComparisons=new Set(await readdir(evidence));
   await choose([evidence]);await first.getByRole("button",{name:"与已采用对比 alternate-8s.mp4"}).click();await status("实际观察证据已导出");
   const observed=first.getByTestId("observation-result");await observed.getByRole("img",{name:"实际媒体接触表"}).waitFor();
   await page.waitForFunction(()=>{const img=document.querySelector('img[alt="实际媒体接触表"]');return img?.complete&&img.naturalWidth>0;});
-  const compareDir=(await readdir(evidence)).find(name=>name.startsWith("AIVORA-observation-"));assert.ok(compareDir);
+  const comparisons=(await readdir(evidence)).filter(name=>name.startsWith("AIVORA-observation-")&&!oldComparisons.has(name));
+  assert.equal(comparisons.length,1);const [compareDir]=comparisons;
   const comparison=await readJson(join(evidence,compareDir,"manifest.json"));
   assert.equal(comparison.basis.purpose,"comparison");assert.equal(comparison.basis.targets.length,2);assert.ok(comparison.frames.length>=6);
   assert.equal(sha(await readFile(join(evidence,compareDir,"contact-sheet.jpg"))),comparison.sheet.sha256);
@@ -157,7 +160,8 @@ try{
    await guide.getByRole("spinbutton",{name:"指导片起始主帧"}).fill(String(start));await guide.getByRole("spinbutton",{name:"指导片结束主帧"}).fill(String(end));
    const old=new Set(await readdir(evidence));await choose([evidence]);await guide.getByRole("button",{name:"导出本地 3D 指导片",exact:true}).click();
    await guide.getByTestId("stage-guide-result").getByText(new RegExp(`${expected} 个实际解码帧`)).waitFor({timeout:180000});
-   const folder=(await readdir(evidence)).find(name=>name.startsWith("AIVORA-3D-guide-")&&!old.has(name));assert.ok(folder);
+   const guides=(await readdir(evidence)).filter(name=>name.startsWith("AIVORA-3D-guide-")&&!old.has(name));
+   assert.equal(guides.length,1);const [folder]=guides;
    const manifest=await readJson(join(evidence,folder,"manifest.json"));assert.equal(manifest.frameCount,expected);assert.equal(manifest.range.startFrame,start);assert.equal(manifest.range.endFrame,end);assert.equal(manifest.providerVerified,false);
    assert.equal(manifest.frames[0].frame,start);assert.equal(manifest.frames.at(-1).frame,end-1);
    for(const file of Object.values(manifest.files))assert.equal(sha(await readFile(join(evidence,folder,file.name))),file.sha256);
@@ -169,13 +173,25 @@ try{
   await exportGuide(240,0,240);
   await exportGuide(360,240,600);
   await page.getByRole("button",{name:"实际视频",exact:true}).click();
-  await page.getByText("实际帧观察 / 人工反馈",{exact:true}).click();
-  await choose([evidence]);await page.getByRole("button",{name:"观察当前镜头至下一镜接缝"}).click();await status("实际观察证据已导出");
-  const seam=(await readdir(evidence)).filter(name=>name.startsWith("AIVORA-observation-")&&name!==compareDir);assert.equal(seam.length,1);
+  const seamPanel=page.locator("details.observation-panel").filter({has:page.getByText("观察当前镜头至下一镜接缝",{exact:true})});
+  await seamPanel.getByText("实际帧观察 / 人工反馈",{exact:true}).click();
+  const oldSeams=new Set(await readdir(evidence));
+  await choose([evidence]);await seamPanel.getByRole("button",{name:"观察当前镜头至下一镜接缝",exact:true}).click();await status("实际观察证据已导出");
+  await seamPanel.getByTestId("observation-result").getByText(/个实际帧 · seam$/).waitFor();
+  const seam=(await readdir(evidence)).filter(name=>name.startsWith("AIVORA-observation-")&&!oldSeams.has(name));assert.equal(seam.length,1);
   const seamManifest=await readJson(join(evidence,seam[0],"manifest.json"));assert.equal(seamManifest.basis.purpose,"seam");
   assert.equal(seamManifest.basis.targets[0].sourceOutTick,8*240000);assert.equal(seamManifest.basis.targets[1].sourceInTick,0);
   await page.getByRole("button",{name:"关闭工程"}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
-  await page.getByRole("button",{name:"重新打开"}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();await stage("角色场景");await page.getByText("变帧率 VFR 素材（可选工作副本）",{exact:true}).click();await page.getByTestId("vfr-provenance").waitFor();
+  await page.getByRole("button",{name:"重新打开"}).click();await status("恢复工程完成");
+  assert.equal(await page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/剪辑/}).getAttribute("aria-current"),"step");
+  await stage("剧本");await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+  // A restored textarea exposes LF. The stored script must keep the original
+  // UTF-16 offsets, including each CRLF and the final newline.
+  const reopened=(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+  assert.equal(reopened.project.id,beforeCuts.project.id);
+  assert.equal(reopened.project.scriptText,beforeCuts.project.scriptText);
+  assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),actualSource.replace(/\r\n/g,"\n"));
+  await stage("角色场景");await page.getByText("变帧率 VFR 素材（可选工作副本）",{exact:true}).click();await page.getByTestId("vfr-provenance").waitFor();
   await stage("剪辑");await page.getByText("已保存人工观察",{exact:true}).click();await page.getByRole("button",{name:"查看已保存观察"}).click();await page.getByTestId("observation-history").getByText(/历史依据/).waitFor();
   console.log(JSON.stringify({ok:true,guideFrames:[240,360],vfrFrames:30,comparisonFrames:comparison.frames.length,seamFrames:seamManifest.frames.length,remoteGeneration:false}));
  }finally{await app.close();}

@@ -130,7 +130,10 @@ try{
  assert.equal(tail.version,2);assert.ok(tail.receiptId);
  const tailManifest=join(tailDir,"manifest.json"),tailManifestSha=await fileSha(tailManifest);
  await page.getByRole("button",{name:"关闭工程",exact:true}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
- await page.getByRole("button",{name:"重新打开",exact:true}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+ await page.getByRole("button",{name:"重新打开",exact:true}).click();await status("恢复工程完成");
+ assert.equal(await page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/分镜/}).getAttribute("aria-current"),"step");
+ await stage("剧本");await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+ assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),priorSnapshot.project.scriptText);
  await stage("分镜");
  await targetCard.locator("details.take-panel").first().locator("summary").first().click();
  assert.equal(await tailView.count(),0);
@@ -185,15 +188,30 @@ try{
  assert.deepEqual(mutedSnapshot.timeline.tracks.find(t=>t.id===ambTrack.id),ambTrack);
  const mutedMovie=join(root,"actual-muted-mix.mp4");
  await app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath});},mutedMovie);
- await page.getByRole("button",{name:"导出 MP4",exact:true}).click();await status("MP4 已导出");
- const mutedPcm=decode(mutedMovie),peak=(lo,hi)=>{let p=0;for(let i=lo*8;i<hi*8;i+=4)p=Math.max(p,Math.abs(mutedPcm.readFloatLE(i)));return p;};
+ // A deliberately muted dialogue is useful for auditioning the ambience,
+ // but cannot pass delivery. Assert both properties on the very same edit.
+ await page.getByRole("button",{name:"导出 MP4",exact:true}).click();
+ await page.locator(".statusbar .status.error").filter({hasText:/对白 .*没有实际参与的对白音轨或原声/}).waitFor();
+ await assert.rejects(stat(mutedMovie),{code:"ENOENT"});
+ assert.deepEqual(await snap(),mutedSnapshot);
+ const sessions=(await readdir(profile)).filter(n=>n.startsWith("preview-session-"));
+ assert.equal(sessions.length,1);
+ const session=join(profile,sessions[0]),known=new Set(await readdir(session));
+ await page.getByRole("button",{name:"预览整集",exact:true}).click();await status("整集预览完成");
+ const movies=(await readdir(session)).filter(n=>n.endsWith(".mp4")&&!known.has(n));
+ assert.equal(movies.length,1);
+ const mutedPcm=decode(join(session,movies[0])),peak=(lo,hi)=>{let p=0;for(let i=lo*8;i<hi*8;i+=4)p=Math.max(p,Math.abs(mutedPcm.readFloatLE(i)));return p;};
  // Voice-only window is silent; independent ambience still plays exactly
  // on its original later placement. AAC only has a tolerance check here.
  const mutedVoicePeak=peak(8000,12000),audibleAmbiencePeak=peak(65000,70000);
  assert.ok(mutedVoicePeak<.001&&audibleAmbiencePeak>.02);
  assert.deepEqual(await snap(),mutedSnapshot);
  await page.getByRole("button",{name:"关闭工程",exact:true}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
- await page.getByRole("button",{name:"重新打开",exact:true}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();await stage("剪辑");
+ await page.getByRole("button",{name:"重新打开",exact:true}).click();await status("恢复工程完成");
+ assert.equal(await page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/剪辑/}).getAttribute("aria-current"),"step");
+ await stage("剧本");await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+ assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),priorSnapshot.project.scriptText);
+ await stage("剪辑");
  assert.deepEqual(await snap(),mutedSnapshot);
  await audioPanel.click();await panel.locator("summary").click();
  assert.equal(await trackMute().getAttribute("aria-pressed"),"true");assert.equal(await clipMute().getAttribute("aria-pressed"),"true");assert.equal(await gainInput().inputValue(),"0.375");
@@ -320,13 +338,20 @@ try{
  assert.match(await blocked.textContent(),/视频母版、各语种 SRT\/ASS 和已有独立 WAV 音轨.*不是可编辑原剪辑工程/);
  assert.equal(await format.inputValue(),"kdenlive");assert.equal(await send.isEnabled(),false);
  assert.match(await receipt.textContent(),/历史版本/);
+ await locate(32);
+ await page.getByRole("combobox",{name:"字幕原文对白"}).selectOption({label:"再见。"});
+ await page.getByRole("button",{name:"保存源定位字幕"}).click();await status("保存源定位字幕完成");
  const withSubtitle=await snap();assert.deepEqual(withSubtitle.timeline,before.timeline);
+ const lines=withSubtitle.production.subtitleDocuments.find(doc=>doc.episodeId===withSubtitle.production.activeEpisodeId).document.lines;
+ assert.deepEqual(lines.map(l=>l.sourceText).sort(),["你好。","再见。"].sort());
  // Existing, actual portable delivery is a PCM master oracle. No extra user
  // operation is required for ordinary handoff; this comparison is test-only.
  await page.getByText("多语言可移植交付（字幕与代表音轨分开）",{exact:true}).click();
+ const previousBundles=new Set(await readdir(evidence));
  await choose([evidence]);await page.getByRole("button",{name:"导出所选语种交付包"}).click();
  await page.getByTestId("portable-delivery-result").waitFor({timeout:120000});
- const bundleFolder=(await readdir(evidence)).find(n=>n.startsWith("AIVORA-delivery-"));assert.ok(bundleFolder);
+ const bundles=(await readdir(evidence)).filter(n=>n.startsWith("AIVORA-delivery-")&&!previousBundles.has(n));
+ assert.equal(bundles.length,1);const [bundleFolder]=bundles;
  const bundlePath=join(evidence,bundleFolder),bundle=await json(join(bundlePath,"manifest.json")),variant=bundle.variants[0];
  assert.equal(bundle.variants.length,1);assert.equal(variant.language,"zh-CN");assert.equal(variant.format.frames,totalFrames);assert.equal(variant.samples48k,samples);
  const picture=bundle.pictures.find(p=>p.id===variant.pictureId);assert.ok(picture);

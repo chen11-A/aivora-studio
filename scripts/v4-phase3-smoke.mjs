@@ -64,12 +64,61 @@ try{
   const b=dialogue.locator(".candidate-row").filter({hasText:"take-B.mp4"});
   assert.equal(await b.getByRole("button",{name:"采用候选视频"}).isEnabled(),false);
   await dialogue.getByRole("button",{name:"解锁镜头",exact:true}).click();await status("解锁镜头完成");
-  await b.getByRole("button",{name:"采用候选视频"}).click();await status("采用候选视频完成");
+  const snapshot=async()=>(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+  const switchCandidate=async accept=>{
+    const prompt=page.waitForEvent("dialog"),click=b.getByRole("button",{name:"采用候选视频",exact:true}).click();
+    const dialog=await prompt;
+    const warning="普通换版会替换当前镜头画面和素材原声。保留原声请取消，改用剪辑页的保声换画。确认一起更换？";
+    if(accept&&dialog.type()==="confirm"&&dialog.message()===warning)await dialog.accept();
+    else await dialog.dismiss();
+    await click;
+    assert.equal(dialog.type(),"confirm");assert.equal(dialog.message(),warning);
+  };
+  const beforeReplace=await snapshot();await switchCandidate(false);
+  assert.deepEqual(await snapshot(),beforeReplace);
+  assert.equal(await dialogue.getByRole("combobox",{name:"对白 采用视频"}).locator("option:checked").innerText(),"take-A.mp4");
+  await switchCandidate(true);await status("采用候选视频完成");
   assert.equal(await dialogue.getByRole("combobox",{name:"对白 采用视频"}).locator("option:checked").innerText(),"take-B.mp4");
+  const beforeBatch=await snapshot();
+  const noAccount=async()=>page.evaluate(async()=>{
+    const result=await window.aivoraV4.request({kind:"providerSettings"});
+    if(result.kind!=="providerSettings")throw Error("缺少隔离账户状态");
+    const {accounts,routes,ledgerTotals,canDispatch}=result.settings;
+    return {accounts:accounts.length,routes:routes.length,ledgerTotals,canDispatch};
+  });
+  const isolated=await noAccount();
+  assert.equal(isolated.accounts,0);assert.equal(isolated.routes,0);assert.equal(isolated.canDispatch,false);
   await page.getByText("批量生成审查（不自动派发）",{exact:true}).click();
-  await page.getByRole("button",{name:"选择尚未采用的镜头"}).click();await page.getByRole("button",{name:"审查所选批次"}).click();
-  await page.getByTestId("batch-review").getByText(/不可派发/).waitFor();
-  await page.getByRole("button",{name:"核对授权与赠金"}).click();await page.getByRole("alert").filter({hasText:"禁止派发"}).waitFor();
+  await page.getByRole("button",{name:"选择尚未采用的镜头"}).click();
+  assert.equal(await page.locator(".batch-panel input:checked").count(),1);
+  await page.getByRole("button",{name:"审查所选批次"}).click();
+  const review=page.getByTestId("batch-review");
+  const assertBlocked=async()=>{
+    await review.getByText("1 镜 · 不可派发",{exact:true}).waitFor();
+    await review.getByText(/尚未为「video」任务配置模型路由，禁止派发。/).waitFor();
+    assert.equal(await review.getByRole("button",{name:/批准本批次并立即发送|确认实付并提交这一镜/}).count(),0);
+  };
+  await assertBlocked();
+  const firstReview=await review.elementHandle();
+  await review.getByRole("button",{name:"核对授权与赠金"}).click();
+  await page.waitForFunction(el=>!el.isConnected,firstReview);
+  await assertBlocked();
+  // Rechecking is read-only. Verify the main process also rejects the exact
+  // ineligible review in this fresh profile, even without the UI guard.
+  const activeScenes=beforeBatch.film.outline.scenes.filter(s=>s.episodeId===beforeBatch.production.activeEpisodeId);
+  const proposal=beforeBatch.film.proposals.find(p=>p.id===beforeBatch.film.adoptedProposalId);
+  const pending=proposal.shots.filter(s=>activeScenes.some(scene=>scene.id===s.sceneId)&&
+    !beforeBatch.production.takeSelections.some(item=>item.shotId===s.id&&(item.locked||item.takeId)));
+  assert.equal(pending.length,1);
+  const scope={projectId:beforeBatch.project.id,revision:beforeBatch.revision};
+  const quote=await page.evaluate(req=>window.aivoraV4.request(req),{kind:"prepareBatch",...scope,shotIds:[pending[0].id]});
+  assert.equal(quote.kind,"batchReview");assert.equal(quote.review.canDispatch,false);
+  assert.equal(quote.review.funding,"unverified");
+  assert.ok((await review.innerText()).includes(quote.review.digest.slice(0,12)));
+  await assert.rejects(page.evaluate(req=>window.aivoraV4.request(req),
+    {kind:"authorizeBatch",...scope,digest:quote.review.digest}),/尚未为「video」任务配置模型路由，禁止派发。/);
+  assert.deepEqual(await noAccount(),isolated);
+  assert.deepEqual(await snapshot(),beforeBatch);
   await page.screenshot({path:join(evidence,"batch-budget-denied.png")});
   await stage("剪辑");assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),1);
   const session=(await readdir(profile)).find(name=>name.startsWith("preview-session-"));assert.ok(session);
@@ -115,7 +164,10 @@ try{
   assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),1);
   assert.equal(await page.locator(".source-name").innerText(),"take-B.mp4");
   await page.getByRole("button",{name:"关闭工程"}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
-  await page.getByRole("button",{name:"重新打开"}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+  await page.getByRole("button",{name:"重新打开"}).click();await status("恢复工程完成");
+  assert.equal(await page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/剪辑/}).getAttribute("aria-current"),"step");
+  await stage("剧本");await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+  assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),script);
   assert.equal(await page.getByRole("combobox",{name:"当前分集"}).locator("option:checked").innerText(),"第 1 集");
   await stage("剪辑");assert.equal(await page.locator(".source-name").innerText(),"take-B.mp4");
   await page.getByText(/字幕 · 1 个当前语言时间段/).click();

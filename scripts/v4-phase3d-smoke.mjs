@@ -112,7 +112,11 @@ try{
   // Actual packaged-style restart from same isolated appData; no auto-open.
   const projectPath=await page.locator(".project-info small").getAttribute("title");const last=JSON.parse(await readFile(join(profile,"last-v4-project.json"),"utf8"));assert.equal(last.directory,projectPath);
   trace("close first app");await app.close();trace("first app closed, relaunch");app=await launch();page=await app.firstWindow();page.setDefaultTimeout(60000);
-  await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();await page.getByRole("button",{name:"重新打开"}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();await stage("剪辑");
+  await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();await page.getByRole("button",{name:"重新打开"}).click();await status("恢复工程完成");
+  assert.equal(await page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/剪辑/}).getAttribute("aria-current"),"step");
+  await stage("剧本");await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+  assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),"阿宁：你好。\n她走到窗边。");
+  await stage("剪辑");
   assert.equal(await page.locator(".project-info small").getAttribute("title"),projectPath);assert.equal(await page.getByTestId("overlay-track").getByRole("button").count(),2);
   session=(await readdir(profile)).find(name=>name.startsWith("preview-session-"));assert.ok(session);cache=join(profile,session);
   trace("reopened project, verify physical pixels");purple((await preview(87,"reopened-dissolve"))(50,40));yellow((await preview(110,"reopened-overlay"))(400,180));
@@ -139,7 +143,8 @@ try{
   const oldDeliveries=new Set(await readdir(evidence));await choose([evidence]);
   await page.getByRole("button",{name:"导出所选语种交付包"}).click();await status("可移植多语言交付包已导出");
   const deliveryResult=page.getByTestId("portable-delivery-result");await deliveryResult.waitFor();await deliveryResult.screenshot({path:join(evidence,"composed-portable-ui.png")});
-  const folder=(await readdir(evidence)).find(name=>name.startsWith("AIVORA-delivery-")&&!oldDeliveries.has(name));assert.ok(folder);
+  const deliveries=(await readdir(evidence)).filter(name=>name.startsWith("AIVORA-delivery-")&&!oldDeliveries.has(name));
+  assert.equal(deliveries.length,1);const [folder]=deliveries;
   const bundle=join(evidence,folder),manifest=JSON.parse(await readFile(join(bundle,"manifest.json"),"utf8"));
   assert.equal(manifest.schema,"aivora-multilingual-delivery-v2");assert.equal(manifest.pictures.length,1);assert.equal(manifest.variants.length,2);
   const master=manifest.pictures[0];assert.equal(master.format.frames,170);assert.equal(master.basis.transitions.length,1);assert.equal(master.basis.overlays.length,2);
@@ -157,7 +162,17 @@ try{
    assert.ok(fits,`core controls fit ${w}x${h}`);await page.screenshot({path:join(evidence,`layout-${w}x${h}.png`)});
   }
   // A changed stored ID must not implicitly open a different project.
-  trace("second app close, test wrong project identity");await app.close();await writeFile(join(profile,"last-v4-project.json"),JSON.stringify({...last,projectId:"fixture-wrong-project-id"}));app=await launch();page=await app.firstWindow();page.setDefaultTimeout(60000);await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();await page.getByRole("button",{name:"重新打开"}).click();await page.locator(".status.error").filter({hasText:"实际工程身份已改变"}).waitFor();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
+  trace("second app close, test wrong project identity");await app.close();
+  await writeFile(join(profile,"last-v4-project.json"),JSON.stringify({...last,projectId:"fixture-wrong-project-id"}));
+  app=await launch();page=await app.firstWindow();page.setDefaultTimeout(60000);
+  await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
+  await page.getByRole("button",{name:"重新打开"}).click();
+  // The repository checks the stored ID before performing any additive schema writes.
+  await page.locator(".status.error").filter({hasText:/工程 ID 不匹配。$/u}).waitFor();
+  await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
+  assert.equal(await page.locator(".project-info strong").innerText(),"尚未打开工程");
+  assert.equal(await page.getByRole("button",{name:"关闭工程"}).isEnabled(),false);
+  assert.deepEqual(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"})),{kind:"closed"});
   console.log(JSON.stringify({ok:true,frames:170,actualDissolve:[85,87,89,90],actualOverlay:[0,10,110],audioHardCut:true,overlayAudioExcluded:true,fullRelaunch:true,wrongIdentityRejected:true,portableBakedPicture:master.decodedPictureSha256,portableLanguages:manifest.variants.map(item=>item.language),output}));
  }catch(error){console.error("[P3D] failed at "+checkpoint,error);throw error;}
  finally{trace("final app close");await app.close();trace("final app closed");}

@@ -121,13 +121,32 @@ try{
   await page.getByText(/0\.500–1\.500s/).waitFor();await undo();await assertTimeline(180,60);
   await retime("hold",{hold:45});await assertTimeline(45,60);
   await mapped(44,0,0,1,"hold-tail");await mapped(45,0,1440000,1001,"hold-next-head");
-  await page.getByRole("button",{name:"导出 MP4"}).click();await status("MP4 已导出");
-  const exported=JSON.parse(run(ffprobe,["-v","error","-count_frames","-show_streams","-of","json",output]));
-  assert.equal(Number(exported.streams.find(item=>item.codec_type==="video").nb_read_frames),105);
-  assert.equal(marker(output,"select=eq(n\\,44),scale=160:90:flags=neighbor"),1);
-  assert.equal(marker(output,"select=eq(n\\,45),scale=160:90:flags=neighbor"),1001);
+  // Holding source frame 0 removes the 30–90 dialogue interval. Neither a
+  // missing source anchor nor deleting a required line may produce a master.
+  const snapshot=async()=>(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
+  const held=await snapshot(),heldLine=held.production.subtitleDocuments[0].document.lines[0];
+  assert.deepEqual([heldLine.sourceInTick,heldLine.sourceOutTick],[30*8000,90*8000]);
+  async function rejectExport(reason){
+   const before=await snapshot();
+   await page.getByRole("button",{name:"导出 MP4"}).click();
+   await page.locator(".status.error").filter({hasText:reason}).waitFor();
+   await assert.rejects(readFile(output),{code:"ENOENT"});
+   assert.deepEqual(await snapshot(),before);
+  }
+  await rejectExport("交付字幕已失去源定位或被剪断，请逐句复核："+heldLine.id);
+  const heldChoice=page.getByRole("combobox",{name:"选择字幕条目"});
+  if(!await heldChoice.isVisible())await page.getByText(/字幕 · 0 个当前语言时间段/).click();
+  await heldChoice.selectOption({label:"你好。"});
+  page.once("dialog",d=>d.accept());await page.getByRole("button",{name:"移除此条字幕",exact:true}).click();await status("移除字幕完成");
+  assert.equal((await snapshot()).production.subtitleDocuments[0].document.lines.length,0);
+  await rejectExport("对白缺少对应字幕，请核对 对白 · "+heldLine.beatId);
+  await undo();assert.deepEqual((await snapshot()).production.subtitleDocuments,held.production.subtitleDocuments);
   await page.getByRole("button",{name:"关闭工程"}).click();await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
-  await page.getByRole("button",{name:"重新打开"}).click();await page.getByRole("textbox",{name:"剧本原文"}).waitFor();await stage("剪辑");
+  await page.getByRole("button",{name:"重新打开"}).click();await status("恢复工程完成");
+  assert.equal(await page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/剪辑/}).getAttribute("aria-current"),"step");
+  await stage("剧本");await page.getByRole("textbox",{name:"剧本原文"}).waitFor();
+  assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),"阿宁：你好。\n她走到窗边。");
+  await stage("剪辑");
   await assertTimeline(45,60);await mapped(44,0,0,1,"hold-reopen");
   await undo();await assertTimeline(180,60);
   await stageButton.click();await locate(0);await videoButton.click();
@@ -150,9 +169,11 @@ try{
   assert.equal(await page.getByTestId("audio-track").count(),2);
   await page.getByText("多语言可移植交付（字幕与代表音轨分开）",{exact:true}).click();
   await page.getByRole("checkbox",{name:"选择交付语种 en-US"}).check();
+  const previousDeliveries=new Set(await readdir(evidence));
   await choose([evidence]);await page.getByRole("button",{name:"导出所选语种交付包"}).click();await status("可移植多语言交付包已导出");
   const receipt=page.getByTestId("portable-delivery-result");await receipt.waitFor();await receipt.screenshot({path:join(evidence,"portable-delivery-ui.png")});
-  const folder=(await readdir(evidence)).find(name=>name.startsWith("AIVORA-delivery-"));assert.ok(folder);
+  const deliveries=(await readdir(evidence)).filter(name=>name.startsWith("AIVORA-delivery-")&&!previousDeliveries.has(name));
+  assert.equal(deliveries.length,1);const [folder]=deliveries;
   const directory=join(evidence,folder),manifest=JSON.parse(await readFile(join(directory,"manifest.json"),"utf8"));
   assert.equal(manifest.variants.length,2);assert.equal(manifest.pictures.length,1);assert.equal(manifest.receivingClient,"not-tested");
   for(const variant of manifest.variants){
@@ -174,7 +195,6 @@ try{
   assert.ok(tone(join(directory,en.pcmMix.path),710)<.005);
   // Revise a spoken line, then delete the last line. Edits don't silently remove applied tracks
   // or re-attest old audio. Clearing must be explicit, reversible, and preserve unrelated stems.
-  const snapshot=async()=>(await page.evaluate(()=>window.aivoraV4.request({kind:"snapshot"}))).snapshot;
   const beforeVoice=await snapshot(),oldDoc=beforeVoice.production.subtitleDocuments[0].document;
   const language=oldDoc.language,original=oldDoc.lines[0].variants.find(v=>v.language===language);
   assert.ok(original.voice);assert.equal(beforeVoice.timeline.tracks.filter(t=>t.id.startsWith("subtitle-voice:")).length,1);
@@ -191,8 +211,36 @@ try{
   page.once("dialog",d=>d.accept());await clear.click();await status("移除已应用的字幕配音轨完成");
   const cleared=await snapshot();assert.deepEqual(cleared.timeline.tracks,beforeVoice.timeline.tracks.filter(t=>!t.id.startsWith("subtitle-voice:")));
   assert.deepEqual(cleared.assets,beforeVoice.assets);assert.equal(await clear.count(),0);
-  await page.getByRole("button",{name:"关闭工程"}).click();await status("工程已关闭");await page.getByRole("button",{name:"重新打开"}).click();await status("恢复工程完成");assert.deepEqual((await snapshot()).timeline,cleared.timeline);
+  await page.getByRole("button",{name:"关闭工程"}).click();await status("工程已关闭");await page.getByRole("button",{name:"重新打开"}).click();await status("恢复工程完成");
+  assert.equal(await page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/剪辑/}).getAttribute("aria-current"),"step");
+  assert.deepEqual((await snapshot()).timeline,cleared.timeline);
   await page.getByRole("button",{name:"撤销",exact:true}).click();await status("撤销完成");assert.deepEqual((await snapshot()).timeline,beforeVoice.timeline);
+  // Same real sources and retime controls, in a separate two-action project.
+  // This positive control has no dialogue to be lost when muting a hold.
+  await page.getByRole("button",{name:"关闭工程"}).click();await status("工程已关闭");
+  await page.getByRole("textbox",{name:"新工程剧名"}).fill("P3C 无对白定格");
+  await page.getByRole("combobox",{name:"输出画幅"}).selectOption("360");await page.getByRole("button",{name:"创建空工程"}).click();
+  await page.getByRole("textbox",{name:"剧本原文"}).fill("她走到窗边。\n她推开窗。");
+  await page.getByRole("button",{name:"保存剧本",exact:true}).click();await status("保存剧本完成");
+  const beats=page.getByRole("checkbox",{name:"本拍独立成镜"});
+  assert.equal(await beats.count(),2);await beats.nth(0).check();await beats.nth(1).check();
+  await page.getByRole("button",{name:"确认故事节拍"}).click();await status("确认故事节拍完成");
+  await stage("角色场景");await choose(paths);await page.getByRole("button",{name:"导入视频",exact:true}).click();await status("导入视频完成");
+  await stage("分镜");await page.getByRole("button",{name:"生成本地导演计划"}).click();await status("生成本地导演计划完成");
+  await page.getByRole("button",{name:"采用导演计划",exact:true}).click();await status("采用导演计划完成");
+  const actions=page.getByRole("combobox",{name:"动作 采用视频",exact:true});
+  assert.equal(await actions.count(),2);
+  await actions.nth(0).selectOption({label:"retime-A.mp4"});await status("采用镜头完成");
+  await actions.nth(1).selectOption({label:"retime-B.mp4"});await status("采用镜头完成");
+  await stage("剪辑");await assertTimeline(180,60);
+  await stageButton.click();await page.getByRole("button",{name:"初始化场次 3D"}).click();await status("初始化场次 3D完成");
+  await retime("hold",{hold:45});await assertTimeline(45,60);
+  await page.getByRole("button",{name:"导出 MP4"}).click();await status("MP4 已导出");
+  const exported=JSON.parse(run(ffprobe,["-v","error","-count_frames","-show_streams","-of","json",output]));
+  assert.equal(Number(exported.streams.find(item=>item.codec_type==="video").nb_read_frames),105);
+  assert.equal(marker(output,"select=eq(n\\,44),scale=160:90:flags=neighbor"),1);
+  assert.equal(marker(output,"select=eq(n\\,45),scale=160:90:flags=neighbor"),1001);
+  await undo();await assertTimeline(180,60);
   console.log(JSON.stringify({ok:true,voiceRevisionRecovery:true,alphaPixels:[160,160,192],retimeFrames:[420,150,105],portableLanguages:manifest.variants.map(item=>item.language),portablePictures:manifest.pictures.length,remoteGeneration:false}));
  }finally{await app.close();}
 }finally{await rm(root,{recursive:true,force:true});}

@@ -107,6 +107,12 @@ try {
     await page.getByRole("button", { name: "关闭工程" }).click();
     await page.getByRole("heading", { name: "从剧本到成片" }).waitFor();
     await page.getByRole("button", { name: "重新打开" }).click();
+    await page.getByRole("status").filter({ hasText: "恢复工程完成" }).waitFor();
+    // Reopening the same project restores the last editing stage. Verify that
+    // separately from the persisted script and its four clips.
+    const stages = page.getByRole("navigation", { name: "制作阶段" });
+    assert.equal(await stages.getByRole("button", { name: /剪辑/ }).getAttribute("aria-current"), "step");
+    await stages.getByRole("button", { name: /剧本/ }).click();
     await page.getByRole("textbox", { name: "剧本原文" }).waitFor();
     assert.equal(await page.getByRole("textbox", { name: "剧本原文" }).inputValue(), "场次一：两镜。场次二：两镜。");
     await page.getByRole("navigation", { name: "制作阶段" }).getByRole("button", { name: /剪辑/ }).click();

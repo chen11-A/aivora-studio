@@ -217,7 +217,19 @@ async function nativeDriver(seeded){
   await choose([seeded.directory]);await click("打开工程");await status("打开工程完成");
   const resize=(width,height,content,apply=true)=>app.evaluate(({BrowserWindow},o)=>{
    const window=BrowserWindow.getAllWindows()[0];
-   if(o.apply){if(o.content)window.setContentSize(o.width,o.height);else window.setSize(o.width,o.height);}
+   if(o.apply){
+    if(o.content)window.setContentSize(o.width,o.height);
+    else{
+     window.setSize(o.width,o.height);
+     // A fractional-DPI frame can round the non-client border outward.
+     // Compensate through Electron's content bounds and still measure the
+     // exact native outer dimensions twice. Do not change the system DPI.
+     if(process.platform==="win32"){
+      const [w,h]=window.getSize(),[cw,ch]=window.getContentSize();
+      if(w!==o.width||h!==o.height)window.setContentSize(cw+o.width-w,ch+o.height-h);
+     }
+    }
+   }
    return {outer:window.getSize(),content:window.getContentSize(),min:window.getMinimumSize()};
   },{width,height,content,apply});
   return {snapshot,visual:()=>visualChecks({page,resize,snapshot,evidence,mode,sameProject,frameTick,clip,pageErrors}),adopt,undo:async()=>{await click("撤销");await status("撤销完成");},redo:async()=>{await click("重做");await status("重做完成");},

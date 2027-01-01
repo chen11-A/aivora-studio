@@ -127,7 +127,15 @@ try {
     await actionReview.waitFor();
     const literalReview=await actionReview.textContent();
     assert.ok(literalReview.includes(omittedRange)&&literalReview.includes(actionTail)&&literalReview.includes("不能据此认定漏拍"));
-    assert.equal(await page.locator(".beat-row").nth(2).locator("p").textContent(),actionText,"原文引文不应被草稿缩写改变");
+    // Scope the quotation to its original source range. The same beat also
+    // contains editable continuity notes in separate paragraphs.
+    const sourceRange = `节拍 03 · 原文 [${script.indexOf(actionText)}, ${omittedEnd})`;
+    const sourceBlock = page.locator(".beat-row").nth(2).locator(":scope > div").filter({
+      has:page.getByText(sourceRange,{exact:true}),
+    });
+    assert.equal(await sourceBlock.count(),1,"原文范围必须唯一定位到第 3 拍的引文");
+    const quotation = sourceBlock.locator(":scope > p");
+    assert.equal(await quotation.textContent(),actionText,"原文引文不应被草稿缩写改变");
     assert.equal(await confirmOutline.isEnabled(),true);
     await confirmOutline.click();
     await status("确认故事节拍完成");
@@ -294,6 +302,10 @@ try {
     await page.getByRole("button",{name:"关闭工程"}).click();
     await page.getByRole("heading",{name:"从剧本到成片"}).waitFor();
     await page.getByRole("button",{name:"重新打开"}).click();
+    await status("恢复工程完成");
+    const restoredStage=page.getByRole("navigation",{name:"制作阶段"}).getByRole("button",{name:/剪辑/});
+    assert.equal(await restoredStage.getAttribute("aria-current"),"step");
+    await stage("剧本");
     assert.equal(await page.getByRole("textbox",{name:"剧本原文"}).inputValue(),script+"\n她回头。");
     await stage("剪辑");
     assert.equal(await page.getByTestId("timeline-clips").getByRole("button").count(),1);

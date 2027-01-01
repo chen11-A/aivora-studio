@@ -99,20 +99,19 @@ export function App() {
     if (switched || previous?.snapshot.project.intent?.targetDurationSec !== next.snapshot.project.intent?.targetDurationSec) {
       setTargetDurDraft(next.snapshot.project.intent?.targetDurationSec ? String(next.snapshot.project.intent.targetDurationSec) : "");
     }
-    if (episodeSwitched) {
+    if (switched || episodeSwitched) {
       setSelectedScene(next.snapshot.scenes.find((scene) => scene.episodeId === next.snapshot.production.activeEpisodeId)?.id ?? "");
       setSelectedClip("");
       setFrame(0);
     }
     if (switched) {
-      setSelectedScene(next.snapshot.scenes.find((scene) => scene.episodeId === next.snapshot.production.activeEpisodeId)?.id ?? "");
-      setSelectedClip("");
-      setFrame(0);
       setStage(0);
       setShotView("cards");
     }
     if (switched || episodeSwitched || previous.snapshot.revision !== next.snapshot.revision || submitted?.kind==="reopen"||submitted?.kind==="open") {
-      setHandoff(undefined);setQuality(undefined);
+      // Edits make a receipt historical. Never carry it across workspaces.
+      if (switched || episodeSwitched || submitted?.kind === "reopen" || submitted?.kind === "open") setHandoff(undefined);
+      setQuality(undefined);
       const nextPlan = compileTimeline(next.snapshot.timeline);
       const moved =
         focus &&
@@ -283,7 +282,9 @@ export function App() {
         } else setStatus(`修订 ${result.revision} 的预览已过期，未覆盖当前画面。`);
       } else if (result.kind === "handoff") {
         const isCurrent = acceptsRender(latest.current?.snapshot, result);
-        setHandoff(result);
+        const current = latest.current;
+        if (current && current.directory === at.directory && current.instanceKey === at.instanceKey &&
+          current.snapshot.project.id === at.snapshot.project.id && current.snapshot.production.activeEpisodeId === at.snapshot.production.activeEpisodeId) setHandoff(result);
         setStatus(
           `${result.format === "kdenlive" ? "Kdenlive 兼容素材包已导出" : "可编辑素材包已导出"} · 修订 ${result.revision}${isCurrent ? "" : "（先前版本）"} · ${
             result.format === "kdenlive" ? "需在接收端核对" : "接收客户端未验证"
