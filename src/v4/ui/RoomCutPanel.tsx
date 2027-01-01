@@ -37,7 +37,7 @@ export function RoomCutPanel(props: Props) {
 }
 
 function RoomCutSession({ snapshot, busy, edit, plan }: Props & { plan: RoomInventory }) {
-  const { rows, spans, frameTick } = plan;
+  const { rows, spans } = plan;
   const best = spans.slice().sort((a,b) => (b.last - b.first) - (a.last - a.first))[0];
   const [first, setFirst] = useState(best?.first ?? 0);
   const [last, setLast] = useState(best?.last ?? -1);

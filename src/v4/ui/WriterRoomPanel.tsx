@@ -16,12 +16,12 @@ function DraftTable({draft,prior}:{draft:WriterDraft;prior?:WriterDraft}){
     <details><summary>逐镜核对原文、对白、持物与机位</summary>
       <div className="wr-shots">{draft.shots.map((shot,i)=>
         <article key={i}>
-          <strong>{String(i+1).padStart(2,"0")}　{shot.title} · {shot.seconds} 秒</strong>
+          <strong>{String(i+1).padStart(2,"0")} {shot.title} · {shot.seconds} 秒</strong>
           <p>{shot.location} · {shot.camera} · {shot.focus || "全场"}</p>
           <p>{shot.start} → {shot.action} → {shot.end}</p>
-          {shot.line&&<p><b>{shot.speaker}</b>　{shot.line}</p>}
-          {shot.props.length>0&&<p>画内道具　{shot.props.join("、")}　首件　{shot.holderIn||"未定"} → {shot.holderOut||"未定"}</p>}
-          <p>应交代　{shot.reveal||"待核"}{shot.withhold&&"　暂不交代　"+shot.withhold}</p>
+          {shot.line&&<p><b>{shot.speaker}</b> {shot.line}</p>}
+          {shot.props.length>0&&<p>画内道具 {shot.props.join("、")} 首件 {shot.holderIn||"未定"} → {shot.holderOut||"未定"}</p>}
+          <p>应交代 {shot.reveal||"待核"}{shot.withhold&&" 暂不交代 "+shot.withhold}</p>
           <blockquote>{shot.sourceQuote}</blockquote>
         </article>)}</div>
     </details>
@@ -30,13 +30,13 @@ function DraftTable({draft,prior}:{draft:WriterDraft;prior?:WriterDraft}){
         <article><b>第 {draft.round} 稿</b><pre>{writerScript(draft)}</pre></article></div>
     </details>
     {!!draft.art?.length&&<details><summary>人物造型、场景与道具</summary>
-      {draft.art.map((item,i)=><p key={i}><b>{item.name}</b>　{item.look}</p>)}</details>}
+      {draft.art.map((item,i)=><p key={i}><b>{item.name}</b> {item.look}</p>)}</details>}
   </>;
 }
 function RecordView({entry,prior}:{entry:WriterEntry;prior?: WriterDraft}){
   const res=entry.result;
   return <article className="wr-record">
-    <strong>{phases[res.round-1]}　{entry.model}</strong>
+    <strong>{phases[res.round-1]} {entry.model}</strong>
     {"invalid" in res?<div role="alert"><p>收到返回，但不能用于拍摄。{res.invalid}</p>
       <details><summary>保留的返回内容 · 不会重发</summary><pre>{JSON.stringify(res.received,null,2)}</pre></details></div>:
       <><ul>{res.analysis.map((t,i)=><li key={i}>{t}</li>)}</ul>
@@ -71,7 +71,7 @@ export function WriterRoomPanel({snapshot:w,busy,dirty,edit,act}:Props){
   return <section className="panel writer-room">
     <div className="row between wrap"><h2>AI 编剧与导演</h2><small>原文保留 · 两稿 · 三轮审看</small></div>
     <div className="wr-steps">{phases.map((p,i)=>
-      <span key={p} className={entries.some(e=>e.result.round===i+1&&!("invalid" in e.result))?"has-result":""}>{i+1}　{p}</span>)}</div>
+      <span key={p} className={entries.some(e=>e.result.round===i+1&&!("invalid" in e.result))?"has-result":""}>{i+1} {p}</span>)}</div>
     {dirty&&<p role="status">请保存文本后再核价，未保存的文字不会外发。</p>}
     {past.length>0&&<details><summary>历史原文及编导记录 · {past.length} 份</summary>
       {[...new Set(past.map(e=>e.sourceId))].map(id=><details key={id}><summary>阅读原文</summary>

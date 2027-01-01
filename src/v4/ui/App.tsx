@@ -1,7 +1,7 @@
 import { WorkspaceActions, recall, remember, useSettingsFocus } from "./WorkspaceActions";
 import { requestWithCloudReview } from "./CloudReviewDialog";
 import { CloudOrders } from "./CloudOrders";
-import { acceptsProjectRefresh } from "./project-refresh";
+import { acceptsProjectRefresh, episodeView } from "./project-refresh";
 import { AlertCircle, ArrowRight, CheckCircle2, Film, FolderOpen, GitBranch, LayoutGrid, Redo2, RotateCcw, Settings, Undo2, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AnimaticVoiceSelection } from "../animatic";
@@ -72,14 +72,7 @@ export function App() {
     document.documentElement.style.setProperty("--track-width",zoom*100+"%");
     if(project&&plan)remember(project,plan,{selectedScene,selectedClip,shotView,normalizeAudio,stage,zoom,frame});
   },[project,selectedScene,selectedClip,shotView,normalizeAudio,stage,zoom,frame]);
-  const adoptedProposal = snapshot?.film.proposals.find(
-    (item) => item.id === snapshot.film.adoptedProposalId && item.scriptRevision === snapshot.film.scriptRevision && item.outlineId === snapshot.film.outline?.id,
-  );
-  const activeEpisodeId = snapshot?.production.activeEpisodeId;
-  const episodeScenes = snapshot?.scenes.filter((scene) => scene.episodeId === activeEpisodeId) ?? [];
-  const effectiveSceneId = episodeScenes.some((scene) => scene.id === selectedScene) ? selectedScene : episodeScenes[0]?.id ?? "";
-  const visibleScenes = (adoptedProposal ? snapshot?.film.outline?.scenes ?? [] : episodeScenes).filter((scene) => scene.episodeId === activeEpisodeId);
-  const visibleShots = (adoptedProposal ? adoptedProposal.shots : snapshot?.shots ?? []).filter((shot) => visibleScenes.some((scene) => scene.id === shot.sceneId));
+  const {adoptedProposal, activeEpisodeId, episodeScenes, effectiveSceneId, visibleScenes, visibleShots}=episodeView(snapshot,selectedScene);
   const videoClips = timeline?.tracks.find((item) => item.kind === "video")?.clips ?? [];
   const shotName = (id: string) => snapshot?.shots.find((shot) => shot.id === (videoClips.find((clip) => clip.id === id)?.shotId ?? id))?.title ?? id;
 
@@ -431,7 +424,7 @@ export function App() {
             )}
             </>}
             {/* Only this scoped review/draft owner survives view-only navigation; all other stages unmount. */}
-            <RoomCutPanel key={JSON.stringify([project?.directory,snapshot.project.id,snapshot.revision,activeEpisodeId])} snapshot={snapshot} busy={!!activity} edit={edit} />
+            {stage === 2 && <RoomCutPanel key={JSON.stringify([project?.instanceKey,snapshot.project.id,snapshot.revision,activeEpisodeId])} snapshot={snapshot} busy={!!activity||!!rendering} edit={edit} />}
             <ShotGroupPanel key={JSON.stringify([project?.directory, snapshot.project.id, snapshot.revision, activeEpisodeId, groupSession])} snapshot={snapshot} busy={!!activity} active={stage === 2} edit={edit} />
             {stage === 2 && <>
             <BatchPanel key={JSON.stringify([project?.instanceKey,snapshot.revision,groupSession])} snapshot={snapshot} shotIds={visibleShots.map((shot) => shot.id)} busy={!!activity||!!rendering} act={act} />

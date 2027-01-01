@@ -23,10 +23,10 @@ export async function dispatchWriter(ctx: CloudGatewayContext,w: Snapshot,req:Wr
   const auth=authorizeCloudRequest(ctx,prepared,"director",{
     maxInputChars:2*(Buffer.byteLength(prepared.body)+512),maxOutputTokens:task.maxOutputTokens,
   },{now:clock()},seal,target.revision);
-  const result=await executeOpenAiText(prepared,{
+  const result=await executeOpenAiText<WriterEntry["result"]>(prepared,{
     ledger:ctx.runtimeStore.ledger, approval:auth.approval,verifyCreditOnly:()=>auth.credit,
     transport:guardedTransport(ctx,"director",seal,auth.credit.expiresAt),now:clock,timeoutMs:120_000,
-    currentCapability:()=>capability,currentScope:()=>scope,currentTarget:id=>id===target.targetId?target:null,
+    currentCapability:()=>capability,currentTarget:id=>id===target.targetId?target:null,
     resolveCredential:s=>ctx.providerSettings.resolveCredentialForScope({
       provider:"openai",accountId:s.accountId,credentialRevision:s.credentialRevision,
       billingScope:s.billingScope,remoteProjectId:s.remoteProjectId,
